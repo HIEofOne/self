@@ -223,6 +223,7 @@ both apps share the cluster safely.
 | `DIGITALOCEAN_TOKEN` | `dop_v1_...` | Required for DO API calls (agents, spaces, inference) |
 | `SPACES_AWS_ACCESS_KEY_ID` | `DO00...` | Same as production |
 | `SPACES_AWS_SECRET_ACCESS_KEY` | `f1Ru...` | Same as production |
+| `SPACES_BUCKET` | `maia-dev` | Separate bucket for local files. Unset, local runs use `maia`, the production bucket. |
 
 ### Why the Variables Differ Between Local and Cloud
 
