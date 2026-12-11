@@ -20,6 +20,54 @@ Each entry classifies its changes:
 
 ---
 
+## v4 — 2026-12-11 (app v2.0.12)
+
+The request vocabulary of [Blinded_Notary_Spec.md](Blinded_Notary_Spec.md)
+§3.2.1 (`server/request-vocabulary.js`): eight record categories
+(`allergies`, `clinical-notes`, `clinical-vitals`, `conditions`,
+`immunizations`, `lab-results`, `medication-records`, `procedures`) and the
+two verified documents (`patient-summary`, `meds-allergies`) as datatypes a
+request can name, several at once.
+
+- **Added** the scope value `categories` with the card element
+  `categories` (a list of those datatypes). *Compatible.* No stored card
+  has it. A request made of one `SCOPES` value (`POLICY_SCOPES`,
+  `READ_SCOPES`) never names it, so the older request paths are unchanged.
+- **Added** the action value `ask`: answer one question from the record.
+  A card about reading (no action, or `read`) also covers an `ask` for the
+  same scope; a card about `ask` never covers a read. *Consent-affecting,
+  with a mechanical equivalence:* a stored read card can now match an
+  `ask` request, but the answer is drawn only from what a read of the same
+  scope, by the same card, would have released, in the same filtered form.
+  The implementation must keep that true: an answer is never given more
+  context than the read it stands in for.
+- **Lattice, cards that share (`allow`).** A card covers a category
+  datatype only when it names it: a `categories` card, or an `ah-category`
+  card whose `ahCategory` is that category's name (`Lab Results` ↔
+  `lab-results`; with no `ahCategory`, all eight). *Compatible:* an
+  `ah-category` card already matched an `ah-category` request for the same
+  category, which is the same data under another spelling. `everything`,
+  `not-sensitive` and `patient-summary` do **not** cover a category when
+  they share: before v4 they released the Patient Summary, and no stored
+  card may start releasing category records the patient never saw named.
+- **Lattice, cards that refuse or ask first (`deny`, `ask`).**
+  `everything` and `not-sensitive` also cover every category.
+  *Narrowing* in effect: a stored card can only stop or hold more
+  requests than before, never share more.
+- A `categories` card that lists `patient-summary` covers `meds-allergies`
+  too, as the scope `patient-summary` always has.
+- `normalizeCard` refuses a `categories` card whose list is empty, repeats
+  a value or names an unknown one, and an `ask` card for
+  `notification-only`. It stamps a `categories` or `ask` card edition 4 at
+  least; every other card keeps the edition it was stamped with.
+- `policySentence` / `sentenceFor`: "…may receive my Conditions and Lab
+  Results for clinical use, privacy-filtered." and "…may get answers from
+  my Lab Results for clinical use, unfiltered."
+- GNAP access type: `urn:maia:access:record:v1` carries editions 1–3 and
+  is unchanged. `urn:maia:access:record:v2` carries edition 4's datatypes.
+  It is defined and parsed (`parseAccessV2`), but the request endpoint
+  does not accept it until the resource server can serve each category.
+
 ## v3 — 2026-09-26 (app v1.6.35)
 
 - **Added** the card element `action`, with values `read` and `add`, and the

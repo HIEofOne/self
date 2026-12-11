@@ -5,8 +5,9 @@
  */
 import { createHash, randomBytes } from 'crypto';
 import {
-  POLICY_SCOPES, POLICY_PURPOSES, evaluatePolicies, evaluationOptionsFor
+  POLICY_SCOPES, POLICY_PURPOSES, evaluateRequest, evaluationOptionsFor
 } from '../routes/policies.js';
+import { ACCESS_TYPE_V2, CATEGORY_KEYS } from '../request-vocabulary.js';
 import { applyPseudonymMapping } from '../privacyFilter.js';
 import { medsAllergiesArtifact } from '../utils/summary-sections.js';
 import { isAcceptableClientKey, publicJwk } from './httpsig.js';
@@ -151,12 +152,17 @@ export function parseMaiaOrigin(o) {
   };
 }
 
-/** The evaluator input (I-30: every route builds the same shape). */
+/**
+ * The evaluator input (I-30: every route builds the same shape). A v2
+ * access (request-vocabulary.js) names its datatypes as `scopes`, each
+ * evaluated on its own (evaluateRequest), and may ask a question.
+ */
 export const toPolicyRequest = (access, { verifiedEmail = false } = {}) => ({
   party: { type: 'anyone' },
   ...(isAddAccess(access) ? { action: 'add' } : {}),
+  ...(access.type === ACCESS_TYPE_V2 && access.actions[0] === 'ask' ? { action: 'ask' } : {}),
   purpose: access.purpose,
-  scope: access.datatypes[0],
+  ...(access.type === ACCESS_TYPE_V2 ? { scopes: [...access.datatypes] } : { scope: access.datatypes[0] }),
   ...(access.ahCategory ? { ahCategory: access.ahCategory } : {}),
   signature: verifiedEmail ? 'verified-email' : 'unverified',
   payment: 'none'
@@ -169,6 +175,9 @@ export const toPolicyRequest = (access, { verifiedEmail = false } = {}) => ({
  */
 export function artifactFor(userDoc, scope) {
   if (scope === 'notification-only') return { datatype: scope, text: '' };
+  // A record category has no verified artifact yet: it is never answered
+  // with the Patient Summary in its place.
+  if (CATEGORY_KEYS.includes(scope)) return null;
   if (scope === 'meds-allergies') {
     const text = medsAllergiesArtifact(userDoc, applyPseudonymMapping);
     return text ? { datatype: scope, text } : null;
@@ -183,14 +192,14 @@ export function artifactFor(userDoc, scope) {
  * sharing is off). → allow | ask | deny-respond | deny-silent
  */
 export function decideGrant(userDoc, policyRequest) {
-  const d = evaluatePolicies(userDoc?.sharingPolicies || [], policyRequest, evaluationOptionsFor(userDoc));
+  const d = evaluateRequest(userDoc?.sharingPolicies || [], policyRequest, evaluationOptionsFor(userDoc));
   if (d.outcome === 'deny') {
     return { outcome: d.decidedBy?.denyMode === 'respond' ? 'deny-respond' : 'deny-silent', policyId: d.decidedBy?.id || null };
   }
   // Adding has no artifact to check: allow means "accept it" (§10.12).
   if (d.outcome === 'allow' && policyRequest.action === 'add') return { outcome: 'allow', policyId: d.decidedBy?.id || null };
   if (d.outcome === 'allow') {
-    if (!artifactFor(userDoc, policyRequest.scope)) return { outcome: 'ask', policyId: null, reason: 'no-artifact' };
+    if (d.parts.some((p) => !artifactFor(userDoc, p.scope))) return { outcome: 'ask', policyId: null, reason: 'no-artifact' };
     return { outcome: 'allow', policyId: d.decidedBy?.id || null };
   }
   return { outcome: 'ask', policyId: d.decidedBy?.id || null, reason: d.reason || null };
@@ -205,7 +214,7 @@ export function decideGrant(userDoc, policyRequest) {
 export function mayStillRead(userDoc, grant) {
   const opts = evaluationOptionsFor(userDoc);
   if (opts.asState === 'paused') return false;
-  const d = evaluatePolicies(userDoc?.sharingPolicies || [], grant.policyRequest, { ...opts, asState: 'active' });
+  const d = evaluateRequest(userDoc?.sharingPolicies || [], grant.policyRequest, { ...opts, asState: 'active' });
   if (d.outcome === 'deny') return false;
   if (grant.decision?.by === 'patient') return true;
   return opts.asState === 'active' && d.outcome === 'allow';
@@ -220,7 +229,7 @@ export function mayStillRead(userDoc, grant) {
  */
 export function uploadVerdict(userDoc, grant, tokenKind) {
   const opts = evaluationOptionsFor(userDoc);
-  const d = evaluatePolicies(userDoc?.sharingPolicies || [], grant.policyRequest, { ...opts, asState: 'active' });
+  const d = evaluateRequest(userDoc?.sharingPolicies || [], grant.policyRequest, { ...opts, asState: 'active' });
   if (d.outcome === 'deny') return 'refuse';
   if (tokenKind === 'add' && opts.asState === 'active' && d.outcome === 'allow') return 'accept';
   return 'hold';

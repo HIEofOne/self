@@ -75,6 +75,7 @@ The README has a Deploy to DigitalOcean button. Hosting costs roughly $10–40 a
 - The welcome page's two diagrams: "How MAIA groups connect" (/MAIA_Group_Network.html) and "How MAIA handles requests" (/MAIA_Request_Map.html).
 - The community forum: https://forum.agropper.xyz. No personal health information there.
 - The code and documentation: https://github.com/HIEofOne/self.
+- Where MAIA is going: `Documentation/Blinded_Notary_Spec.md` is the working specification for one-time invitations, requests by record category (lab results, conditions, medications and so on), and a "Notary" that would let a clinician use one passkey for all their patients. Its last section says which parts MAIA already implements.
 - Essays on Substack: https://trustee.substack.com.
 - The paper: MAIA is published in The New England Journal of Medicine AI Journal as "The Medical AI Assistant as Publication, Not Device: Why Peer-Reviewed, Open-Source AI Belongs in the Standard of Care" (June 2026), with a free access link on the welcome page.
 

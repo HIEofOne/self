@@ -18,14 +18,44 @@
  *  Documentation/Policy_Vocab_Changelog.md entry (design doc §15.6).
  *  v1: original (incl. 'npi'); v2: 'npi' no longer authorable; v3: the
  *  `action` element (read / add) and the scope 'document' (§10.12). */
-export const POLICY_VOCAB_VERSION = 3;
+export const POLICY_VOCAB_VERSION = 4;
 
 export type PartyType = 'anyone' | 'group' | 'peer';
 export type Purpose = 'any' | 'peer-support' | 'clinical' | 'research' | 'public-health' | 'marketing';
-export type Scope = 'notification-only' | 'meds-allergies' | 'patient-summary' | 'not-sensitive' | 'everything' | 'ah-category' | 'document';
+export type Scope = 'notification-only' | 'meds-allergies' | 'patient-summary' | 'not-sensitive' | 'everything' | 'ah-category' | 'document' | 'categories';
 /** v3: 'add' (someone gives the patient a document) pairs only with the
- *  scope 'document'. Absent means 'read', so no older card ever adds (I-32). */
-export type Action = 'read' | 'add';
+ *  scope 'document'. Absent means 'read', so no older card ever adds (I-32).
+ *  v4: 'ask' answers a question from the record. A card about reading also
+ *  covers asking; a card about asking never covers a read. */
+export type Action = 'read' | 'add' | 'ask';
+
+/** v4: the request vocabulary's record categories and the two documents
+ *  the patient verifies (twin of server/request-vocabulary.js, parity-tested). */
+export const RECORD_CATEGORIES: Array<{ key: string; label: string }> = [
+  { key: 'allergies', label: 'Allergies' },
+  { key: 'clinical-notes', label: 'Clinical Notes' },
+  { key: 'clinical-vitals', label: 'Clinical Vitals' },
+  { key: 'conditions', label: 'Conditions' },
+  { key: 'immunizations', label: 'Immunizations' },
+  { key: 'lab-results', label: 'Lab Results' },
+  { key: 'medication-records', label: 'Medication Records' },
+  { key: 'procedures', label: 'Procedures' }
+];
+export const VERIFIED_DOCUMENTS: Array<{ key: string; label: string }> = [
+  { key: 'patient-summary', label: 'Patient Summary' },
+  { key: 'meds-allergies', label: 'Current Medications and Allergies' }
+];
+const CATEGORY_KEYS = RECORD_CATEGORIES.map((c) => c.key);
+export const datatypeLabel = (key: string): string =>
+  [...RECORD_CATEGORIES, ...VERIFIED_DOCUMENTS].find((d) => d.key === key)?.label || key;
+/** 'Lab Results' (as older cards store a category) → 'lab-results'; null when it is not one. */
+export const categoryKeyOf = (name?: string): string | null => {
+  const key = String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return CATEGORY_KEYS.includes(key) ? key : null;
+};
+const listWords = (words: string[]): string => (words.length <= 1
+  ? (words[0] || '')
+  : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`);
 export type Signature = 'unverified' | 'verified-email' | 'group-member' | 'npi' | 'doximity' | 'verified-by-me';
 export type Payment = 'none' | 'spam-deposit' | 'notification-deposit' | 'ai-prepay' | 'sharing-payment';
 
@@ -35,6 +65,7 @@ export interface PolicyElements {
   purpose: Purpose;
   scope: Scope;
   ahCategory?: string; // which Apple Health category, when scope === 'ah-category'
+  categories?: string[]; // v4: which categories and documents, when scope === 'categories'
   filtered: boolean;
   signature: Signature; // MINIMUM identity level the requester must present
   payment: Payment;
@@ -76,7 +107,8 @@ export interface PolicyRequest {
   party: { type: PartyType; groupId?: string; pairwiseId?: string };
   action?: Action;
   purpose: Purpose;
-  scope: Scope;
+  /** A scope, or (v4) one record category or verified document by its key. */
+  scope: Scope | string;
   ahCategory?: string;  // which Apple Health category, when scope === 'ah-category'
   signature: Signature; // level the requester actually presents
   payment: Payment;     // what the requester actually offers
@@ -110,7 +142,8 @@ const SCOPE_SENTENCES: Record<Scope, string> = {
   'not-sensitive': 'my record except sensitive categories',
   everything: 'everything in my record',
   'ah-category': 'a category of my Apple Health data',
-  document: 'documents'
+  document: 'documents',
+  categories: 'categories of my record'
 };
 
 export const SIGNATURE_OPTIONS: Array<{ value: Signature; label: string }> = [
@@ -272,7 +305,9 @@ const partyPhrase = (e: PolicyElements): string => {
 const scopePhrase = (e: PolicyElements): string =>
   e.scope === 'ah-category'
     ? `my ${e.ahCategory || 'Apple Health'} data`
-    : (SCOPE_SENTENCES[e.scope] || e.scope);
+    : e.scope === 'categories'
+      ? `my ${listWords((e.categories || []).map(datatypeLabel))}`
+      : (SCOPE_SENTENCES[e.scope] || e.scope);
 
 const paymentPhrase = (p: Payment): string =>
   PAYMENT_OPTIONS.find((o) => o.value === p)?.label || p;
@@ -284,6 +319,13 @@ const addVerb = (card: PolicyCard): string => (card.outcome === 'allow'
     ? 'needs my approval to add documents to my MAIA'
     : (card.denyMode === 'respond' ? 'is declined, with a reason, for adding documents to my MAIA' : 'is silently denied adding documents to my MAIA'));
 
+/** v4: what an ask card does (mirrors askVerb in server/routes/policies.js). */
+const askVerb = (card: PolicyCard): string => (card.outcome === 'allow'
+  ? 'may get answers from'
+  : card.outcome === 'ask'
+    ? 'needs my approval to get answers from'
+    : (card.denyMode === 'respond' ? 'is declined, with a reason, for answers from' : 'is silently denied answers from'));
+
 /** The deterministic plain-language projection of a card. */
 export const sentenceFor = (card: PolicyCard): string => {
   const e = card.elements;
@@ -294,7 +336,7 @@ export const sentenceFor = (card: PolicyCard): string => {
   const why = e.purpose === 'any' ? 'for any purpose' : `for ${PURPOSE_OPTIONS.find((o) => o.value === e.purpose)?.label} use`;
   const pay = e.payment === 'none' ? '' : `, if they provide ${paymentPhrase(e.payment)}`;
   if (e.action === 'add') return `${who} ${sig} ${addVerb(card)} ${why}${pay}.`;
-  const verb = card.outcome === 'allow'
+  const verb = e.action === 'ask' ? askVerb(card) : card.outcome === 'allow'
     ? 'may receive'
     : card.outcome === 'ask'
       ? 'needs my approval to receive'
@@ -319,10 +361,33 @@ const SCOPE_COVERS: Record<string, Scope[]> = {
   document: ['document']
 };
 
+/** v4: the record categories join the lattice in the direction that is safe
+ *  for each kind of card. A card that SHARES covers a category only when it
+ *  names it ('categories', or 'ah-category' for that category); a card that
+ *  REFUSES or ASKS FIRST with 'everything' or 'not-sensitive' covers every
+ *  category. Mirrors coveredScopes() in server/routes/policies.js. */
+const coveredScopes = (card: PolicyCard): string[] => {
+  const e = card.elements;
+  if (e.scope === 'categories') {
+    const list = e.categories || [];
+    return list.includes('patient-summary') ? [...list, 'meds-allergies'] : list;
+  }
+  const base: string[] = SCOPE_COVERS[e.scope] || [e.scope];
+  if (e.scope === 'ah-category') {
+    const key = categoryKeyOf(e.ahCategory);
+    return [...base, ...(e.ahCategory ? (key ? [key] : []) : CATEGORY_KEYS)];
+  }
+  if (card.outcome !== 'allow' && (e.scope === 'everything' || e.scope === 'not-sensitive')) return [...base, ...CATEGORY_KEYS];
+  return base;
+};
+
 const matches = (card: PolicyCard, req: PolicyRequest): boolean => {
   const e = card.elements;
-  // v3: reading and adding never match each other; no action means read (I-32).
-  if ((e.action || 'read') !== (req.action || 'read')) return false;
+  // v3: reading and adding never match each other; no action means read
+  // (I-32). v4: a card about reading also covers asking a question.
+  const cardAction = e.action || 'read';
+  const reqAction = req.action || 'read';
+  if (cardAction !== reqAction && !(cardAction === 'read' && reqAction === 'ask')) return false;
   // A card imported from a group (provenance 'group:<id>') belongs to THAT
   // group, whatever groupId its elements embed — heals cards imported with a
   // stale id from a recreated group's policy file (trustee-0zujj2 bug).
@@ -339,7 +404,7 @@ const matches = (card: PolicyCard, req: PolicyRequest): boolean => {
   // cover the Patient Summary, because the PS can carry sensitive-category
   // content. notification-only and ah-category stay exact-match.
   // Applies to allow AND deny alike ("deny everything" blocks any data ask).
-  if (!(SCOPE_COVERS[e.scope] || [e.scope]).includes(req.scope)) return false;
+  if (!coveredScopes(card).includes(req.scope)) return false;
   // Apple Health category: a category-specific card only covers a request
   // for that same category (when both name one).
   if (e.scope === 'ah-category' && e.ahCategory && req.ahCategory && e.ahCategory !== req.ahCategory) return false;
