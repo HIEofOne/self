@@ -9,6 +9,10 @@
  *     [--datatype patient-summary] [--purpose clinical] [--name "Dr. Test"] \
  *     [--message "text"] [--interact] [--key ~/.maia-gnap-client.json] [--max-wait 300]
  *
+ * Record categories, and a question about them (Blinded_Notary_Spec.md §3.2.1):
+ *     --categories lab-results,conditions [--from 2025-01-01] [--to 2025-12-31]
+ *     --categories lab-results --ask "What was the last TSH?"
+ *
  * The patient finds their address with GET /api/gnap/request-link while
  * signed in (P5 shows it on screen). The client key is Ed25519, kept in
  * --key (created on first use); it signs every request (RFC 9421).
@@ -20,6 +24,7 @@ import { generateKeyPairSync, randomBytes } from 'crypto';
 import { signRequest } from '../server/gnap/httpsig.js';
 
 const ACCESS_TYPE = 'urn:maia:access:record:v1';
+const ACCESS_TYPE_V2 = 'urn:maia:access:record:v2';
 
 const args = (() => {
   const out = { datatype: 'patient-summary', purpose: 'clinical', name: 'MAIA reference client', maxWait: 300 };
@@ -29,6 +34,11 @@ const args = (() => {
     const v = () => a[++i];
     if (k === '--as') out.as = v();
     else if (k === '--datatype') out.datatype = v();
+    else if (k === '--categories') out.categories = v().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (k === '--ask') out.ask = v();
+    else if (k === '--from') out.from = v();
+    else if (k === '--to') out.to = v();
+    else if (k === '--form') out.form = v();
     else if (k === '--purpose') out.purpose = v();
     else if (k === '--name') out.name = v();
     else if (k === '--message') out.message = v();
@@ -42,7 +52,7 @@ const args = (() => {
 })();
 
 if (args.help || !args.as) {
-  console.log('Usage: node scripts/gnap-client.mjs --as <grant endpoint URL> [--datatype patient-summary|meds-allergies|…] [--purpose clinical|…] [--name "…"] [--message "…"] [--interact] [--key file] [--max-wait seconds]');
+  console.log('Usage: node scripts/gnap-client.mjs --as <grant endpoint URL> [--datatype patient-summary|meds-allergies|…] [--categories lab-results,conditions,… [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--ask "question"]] [--purpose clinical|…] [--name "…"] [--message "…"] [--interact] [--key file] [--max-wait seconds]');
   process.exit(args.help ? 0 : 2);
 }
 
@@ -71,17 +81,39 @@ const sleep = (s) => new Promise((res) => setTimeout(res, s * 1000));
 
 const readArtifact = async (at) => {
   const loc = at.access?.[0]?.locations?.[0];
-  const r = await signedFetch('GET', loc, { token: at.value });
+  let r = await signedFetch('GET', loc, { token: at.value });
+  // An answer still being written: come back as told.
+  for (let tries = 0; r.status === 202 && tries < 60; tries++) {
+    console.log('The answer is being prepared…');
+    await sleep(r.data?.wait || 5);
+    r = await signedFetch('GET', loc, { token: at.value });
+  }
   if (r.status !== 200) {
     console.error(`Resource server said ${r.status}:`, r.data?.error || r.data);
     process.exit(1);
   }
-  console.log(`\n── ${r.data.datatype} (retrieved ${r.data.retrievedAt}) ──\n${r.data.text}\n\n${r.data.attribution}`);
+  const d = r.data;
+  const missing = d.unavailable?.length ? `\nNothing to share for: ${d.unavailable.join(', ')}` : '';
+  if (d.type === 'answer') {
+    console.log(`\n── Answer (${d.form}, ${d.model}, retrieved ${d.retrievedAt}) ──\nQ: ${d.question}\n\n${d.answer}\n\nFrom: ${d.basedOn.map((b) => `${b.label} (${b.count})`).join(', ')}${missing}\n\n${d.attribution}`);
+  } else if (d.type === 'records') {
+    for (const p of d.records) console.log(`\n── ${p.label}: ${p.count} (${d.form}, retrieved ${d.retrievedAt}) ──\n${p.text || '(none in the period asked for)'}`);
+    console.log(`${missing}\n\n${d.attribution}`);
+  } else {
+    console.log(`\n── ${d.datatype} (retrieved ${d.retrievedAt}) ──\n${d.text}\n\n${d.attribution}`);
+  }
 };
 
 const main = async () => {
+  const access = args.categories
+    ? {
+      type: ACCESS_TYPE_V2, actions: [args.ask ? 'ask' : 'read'], datatypes: args.categories, purpose: args.purpose,
+      ...(args.from || args.to ? { period: { ...(args.from ? { start: args.from } : {}), ...(args.to ? { end: args.to } : {}) } } : {}),
+      ...(args.ask ? { question: args.ask } : {}), ...(args.form ? { form: args.form } : {})
+    }
+    : { type: ACCESS_TYPE, actions: [args.datatype === 'notification-only' ? 'notify' : 'read'], datatypes: [args.datatype], purpose: args.purpose };
   const grant = {
-    access_token: { access: [{ type: ACCESS_TYPE, actions: [args.datatype === 'notification-only' ? 'notify' : 'read'], datatypes: [args.datatype], purpose: args.purpose }] },
+    access_token: { access: [access] },
     client: { key: { proof: 'httpsig', jwk: pub }, display: { name: args.name } },
     ...(args.interact ? { interact: { start: ['redirect'] } } : {}),
     ...(args.message ? { maia_message: args.message } : {})

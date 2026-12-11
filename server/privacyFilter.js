@@ -192,6 +192,27 @@ const makePseudonym = (original, used) => {
   return pseudonym;
 };
 
+/**
+ * The mapping for text that is about to leave: the patient's own, plus
+ * stand-ins for people the text names (with a credential, a title or "by")
+ * that the mapping lacks. The stand-ins are the same on every call and are
+ * not saved. A name the patient removed from the mapping stays as it is.
+ */
+export function releaseMapping(userDoc, text) {
+  const own = (userDoc?.privacyFilter?.pseudonymMapping || []).filter((m) => m && m.original && m.pseudonym);
+  const have = new Set(own.map((e) => String(e.original).toLowerCase()));
+  const suppressed = suppressedSet(userDoc || {});
+  const used = new Set(own.map((e) => String(e.pseudonym)));
+  const standIns = [];
+  for (const original of extractSummaryNames(text)) {
+    const key = original.toLowerCase();
+    if (have.has(key) || suppressed.has(key)) continue;
+    have.add(key);
+    standIns.push({ original, pseudonym: makePseudonym(original, used), source: 'release' });
+  }
+  return [...own, ...standIns];
+}
+
 export function seedPseudonymMappingFromSummary(userDoc, summaryText) {
   const existing = userDoc.privacyFilter?.pseudonymMapping || [];
   if (existing.length > 0) return false;

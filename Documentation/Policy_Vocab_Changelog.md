@@ -65,8 +65,12 @@ request can name, several at once.
   my Lab Results for clinical use, unfiltered."
 - GNAP access type: `urn:maia:access:record:v1` carries editions 1–3 and
   is unchanged. `urn:maia:access:record:v2` carries edition 4's datatypes.
-  It is defined and parsed (`parseAccessV2`), but the request endpoint
-  does not accept it until the resource server can serve each category.
+  It is defined and parsed (`parseAccessV2`). The direct request endpoint
+  accepts it since app v2.0.13, when the resource server began serving
+  each category and answering questions; that changed no card's meaning,
+  so the edition stays 4. The equivalence above is kept in
+  `server/gnap/answers.js`: the model that writes an answer is given only
+  what a read by the same grant would return, in the same form.
 
 ## v3 — 2026-09-26 (app v1.6.35)
 

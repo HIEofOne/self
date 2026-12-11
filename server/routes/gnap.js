@@ -14,7 +14,9 @@
  *   GET     /gnap/interact/:ix/credits  … the verified requester's balance here
  *   POST    /gnap/interact/:ix/finish   … attach credits (optional), then finish
  *   DELETE  /gnap/token/:tok            token management: revoke
- *   GET     /gnap/rs/:res               resource server: the filtered artifact
+ *   GET     /gnap/rs/:res               resource server: the filtered artifact, or for a
+ *                                        request that names record categories, the
+ *                                        records or an answer to its question
  *   PUT     /gnap/rs/:res               resource server: a document added on an
  *                                        add or offer token, sealed to the folder key
  * and, for the signed-in patient:
@@ -32,8 +34,10 @@ import { verifyGnapRequest, createNonceCache } from '../gnap/httpsig.js';
 import {
   GnapError, parseGrantRequest, toPolicyRequest, decideGrant, artifactFor, mayStillRead,
   newHandle, newTokenValue, hashToken, nextWait, interactionHash, isAddAccess, uploadVerdict,
-  GRANT_TTL_MS, TOKEN_TTL_S
+  isCategoryAccess, isAskAccess, answerForm, ACCESS_TYPE, ACCESS_TYPE_V2, GRANT_TTL_MS, TOKEN_TTL_S
 } from '../gnap/grants.js';
+import { readDatatypes, availableDatatypes } from '../gnap/records.js';
+import { requestWords } from '../request-vocabulary.js';
 import {
   MAX_DOCUMENT_BYTES, sha256Hex, matchesDeclaredType, sealDocument, hasFolderKey, holdKeyFor,
   capExceeded, createMemoryHoldStore, KIND_WORDS
@@ -51,6 +55,17 @@ const AS_REQUESTS_DB = 'maia_as_requests';
 const MAX_BODY = 64 * 1024;
 const MAX_PENDING_PER_AS = 50;
 const GRANTS_PER_IP_PER_10MIN = 30;
+/** One question is answered at most this many times (each is a model call). */
+const MAX_ANSWER_CALLS = 3;
+/** A read waits this long for an answer, then says "preparing: come back". */
+const ANSWER_WAIT_MS = 20000;
+const ANSWER_RETRY_S = 5;
+
+const ATTRIBUTION = {
+  pseudonymized: "Released by the patient's MAIA under the patient's sharing rules. Names are replaced with made-up ones.",
+  identified: "Released by the patient's MAIA under the patient's sharing rules, with real names."
+};
+const ANSWER_NOTE = ' An AI wrote this answer from the records named here; check it against them before relying on it.';
 
 export const SCOPE_WORDS = {
   'notification-only': 'a notification', 'meds-allergies': 'current medications and allergies',
@@ -61,8 +76,17 @@ export const SCOPE_WORDS = {
 export default function setupGnapRoutes(app, {
   cloudant, auditLog = { logEvent: () => {} }, sendEmail = async () => false,
   now = () => Date.now(), publicBaseUrl = () => process.env.PUBLIC_APP_URL, notices = null,
-  holds = createMemoryHoldStore()
+  holds = createMemoryHoldStore(),
+  // The patient's stored files (`get(key)`): record categories are read from
+  // `<userId>/Lists/`. The same storage as the holds unless given.
+  records = null,
+  // Answers a question from the records a request was granted
+  // (gnap/answers.js); without one, this host refuses questions.
+  answerer = null, answerWaitMs = ANSWER_WAIT_MS
 } = {}) {
+  const recordStore = records || holds;
+  const canAnswer = () => !!answerer && (typeof answerer.ready !== 'function' || answerer.ready());
+  const answerJobs = new Map(); // grant handle → { form, state, result, basedOn, unavailable, promise, at }
   const nonceCache = createNonceCache();
   const ipWindow = new Map(); // ip → [timestamps]
   const on = () => isFeatureEnabled('gnap');
@@ -136,6 +160,7 @@ export default function setupGnapRoutes(app, {
       _id: tokenId, type: 'gnap_token', grant: grant._id.slice(3), userId: grant.userId,
       clientKey: grant.clientKey, keyThumbprint: grant.keyThumbprint, rsHandle: grant.rsHandle,
       datatype: grant.access.datatypes[0], expiresAt, revoked: false,
+      ...(isCategoryAccess(grant.access) ? { datatypes: grant.access.datatypes } : {}),
       ...(kind !== 'read' ? { kind, document: grant.access.document, usedAt: null } : {}),
       manageHandle, manageTokenHash: hashToken(manage), createdAt: new Date(now()).toISOString()
     });
@@ -180,7 +205,14 @@ export default function setupGnapRoutes(app, {
         name: grant.displayName || null, nameVerified: false,
         email: grant.requester?.email || null, emailVerified: !!grant.requester?.emailVerified
       },
-      action: isAddAccess(grant.access) ? 'add' : 'request', resource: grant.access.datatypes[0], purpose: grant.access.purpose,
+      action: isAddAccess(grant.access) ? 'add' : isAskAccess(grant.access) ? 'ask' : 'request',
+      // A request that names record categories lists them; `formIfShared`
+      // is what the patient's own "Share" would release (grants.js answerForm).
+      resource: isCategoryAccess(grant.access) ? 'categories' : grant.access.datatypes[0], purpose: grant.access.purpose,
+      ...(isCategoryAccess(grant.access) ? {
+        datatypes: grant.access.datatypes, period: grant.access.period || null, question: grant.access.question || null,
+        formIfShared: answerForm(null, { ...grant, decision: { by: 'patient' } })
+      } : {}),
       payload: grant.message || '', receivedAt: doc.receivedAt || grant.createdAt,
       recognized: !!grant.recognized,
       // Sent by another MAIA for its user (self-reported, §10.13).
@@ -231,7 +263,10 @@ export default function setupGnapRoutes(app, {
     // Adding needs a verified email first (D15): until the interaction
     // step proves one, nothing is decided and nothing is recorded.
     if (adding && grant.policyRequest.signature === 'unverified') return { status: 200, body: await waitResponse(grant, extra) };
-    const d = decideGrant(userDoc, grant.policyRequest);
+    // A record category is shared only when the patient has that list (I-3).
+    const available = isCategoryAccess(grant.access)
+      ? await availableDatatypes({ store: recordStore, userDoc, datatypes: grant.access.datatypes }) : null;
+    const d = decideGrant(userDoc, grant.policyRequest, available ? { has: (scope) => available.has(scope) } : {});
     if (adding && (d.outcome === 'allow' || d.outcome === 'ask')) return uploadTokenResponse(grant, userDoc, d, extra);
     const at = new Date(now()).toISOString();
     if (d.outcome === 'allow') {
@@ -324,6 +359,7 @@ export default function setupGnapRoutes(app, {
       try { body = JSON.parse(String(r.body)); } catch { return { ok: false, error: 'bad body' }; }
       const parsed = parseGrantRequest(body);
       if (isAddAccess(parsed.access)) return { ok: false, error: 'a document is added on a personal link' };
+      if (isCategoryAccess(parsed.access)) return { ok: false, error: 'record categories are requested on a personal link' };
       if (!parsed.clientKey || !isX25519PublicJwk(body.maia_seal_jwk)) return { ok: false, error: 'no key' };
       const headers = Object.fromEntries(Object.entries(r.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
       const sig = verifyGnapRequest(
@@ -424,7 +460,11 @@ export default function setupGnapRoutes(app, {
       interaction_start_modes_supported: ['redirect'],
       interaction_finish_methods_supported: ['redirect', 'push'],
       key_proofs_supported: ['httpsig'],
-      key_rotation_supported: false
+      key_rotation_supported: false,
+      // MAIA's own: the access types this address takes, and whether it
+      // answers questions (`actions: ["ask"]`).
+      maia_access_types_supported: [ACCESS_TYPE, ACCESS_TYPE_V2],
+      maia_answers_questions: canAnswer()
     });
   });
 
@@ -448,6 +488,7 @@ export default function setupGnapRoutes(app, {
         // Adding always needs a verified email (D15): a new sender verifies one.
         if (!inst && !parsed.interact) throw new GnapError('invalid_request', 'Adding a document needs a verified email: include interact');
       }
+      if (isAskAccess(parsed.access) && !canAnswer()) throw new GnapError('invalid_request', 'Questions are not answered here');
       const userDoc = await cloudant.getDocument(USERS_DB, as.userId).catch(() => null);
       if (!userDoc) return next();
       // At most MAX_PENDING_PER_AS new requests to one address a day.
@@ -488,7 +529,10 @@ export default function setupGnapRoutes(app, {
         a.grants = [...(a.grants || []).filter((e) => Date.parse(e.at) > cutoff), { h: handle, at: createdAt }];
         return true;
       });
-      log('gnap_grant_received', { grant: handle, userId: as.userId, datatype: parsed.access.datatypes[0], purpose: parsed.access.purpose });
+      log('gnap_grant_received', {
+        grant: handle, userId: as.userId, purpose: parsed.access.purpose,
+        ...(isCategoryAccess(parsed.access) ? { datatypes: parsed.access.datatypes, action: parsed.access.actions[0] } : { datatype: parsed.access.datatypes[0] })
+      });
 
       // A verified email may change the outcome: with an interaction pending,
       // an allow for an unverified requester still answers at once.
@@ -579,7 +623,9 @@ export default function setupGnapRoutes(app, {
     if (!found) return next();
     const { grant } = found;
     const adding = isAddAccess(grant.access);
-    const what = adding ? (KIND_WORDS[grant.access.document?.kind] || 'a document') : (SCOPE_WORDS[grant.access.datatypes[0]] || grant.access.datatypes[0]);
+    const what = adding ? (KIND_WORDS[grant.access.document?.kind] || 'a document')
+      : isCategoryAccess(grant.access) ? requestWords({ ...grant.access, ask: isAskAccess(grant.access) })
+        : (SCOPE_WORDS[grant.access.datatypes[0]] || grant.access.datatypes[0]);
     res.set('Cache-Control', 'no-store');
     res.type('html').send(interactionPage({ what, purpose: grant.access.purpose, verified: !!grant.interact.verifiedAt, adding }));
   });
@@ -722,6 +768,77 @@ export default function setupGnapRoutes(app, {
     res.status(204).end();
   });
 
+  /**
+   * A request that names record categories, at the resource server (the
+   * token, the signature and the patient's current rules are already
+   * checked). The form, the period and the question are the grant's: the
+   * requester chooses none of them here. A question gets its answer and
+   * never the records (a rule about questions does not cover reading).
+   */
+  const sendCategories = async (req, res, tok, grant, userDoc) => {
+    const access = grant.access;
+    const asking = isAskAccess(access);
+    const one = typeof req.query.datatype === 'string' ? req.query.datatype : null;
+    if (one && (asking || !tok.datatypes.includes(one))) throw new GnapError('insufficient_access', 'Outside the granted access', 403);
+    const form = answerForm(userDoc, grant);
+    const { parts, unavailable } = await readDatatypes({
+      store: recordStore, userDoc, datatypes: one ? [one] : tok.datatypes, period: access.period || null, form
+    });
+    if (!parts.length) throw new GnapError('not_available', 'Nothing to share yet', 404);
+    const common = {
+      form, ...(access.period ? { period: access.period } : {}), unavailable, retrievedAt: new Date(now()).toISOString()
+    };
+    res.set('Cache-Control', 'no-store');
+    if (!asking) {
+      log('gnap_rs_read', { grant: tok.grant, userId: tok.userId, datatypes: parts.map((p) => p.datatype), form });
+      return res.json({
+        type: 'records',
+        records: parts.map(({ form: _form, ...p }) => p),
+        ...common, attribution: ATTRIBUTION[form]
+      });
+    }
+
+    // One answer per grant and form, kept in memory for the token's hour
+    // and never written down. A slow answer is collected on a later read.
+    for (const [h, j] of answerJobs) if (now() - j.at > TOKEN_TTL_S * 1000) answerJobs.delete(h);
+    let job = answerJobs.get(tok.grant);
+    if (job && (job.form !== form || job.state === 'failed')) job = null;
+    if (!job) {
+      if (!canAnswer()) throw new GnapError('not_available', 'Questions are not answered here', 503);
+      if ((grant.answerCalls || 0) >= MAX_ANSWER_CALLS) throw new GnapError('too_many_attempts', 'This question was already answered', 429);
+      await updateDoc(cloudant, grant._id, (g) => { g.answerCalls = (g.answerCalls || 0) + 1; return true; });
+      // What the answer rests on is what the model was given, not a later read.
+      const started = {
+        form, state: 'running', result: null, at: now(), unavailable,
+        basedOn: parts.map((p) => ({ datatype: p.datatype, label: p.label, count: p.count }))
+      };
+      started.promise = Promise.resolve()
+        .then(() => answerer({ userDoc, question: access.question, purpose: access.purpose, parts, form }))
+        .then((r) => {
+          started.result = r; started.state = 'done';
+          log('gnap_answer', { grant: tok.grant, userId: tok.userId, datatypes: parts.map((p) => p.datatype), form, model: r.model, truncated: !!r.truncated });
+        }, (e) => {
+          started.state = 'failed';
+          console.warn('[gnap] answer failed:', e?.message || e);
+        });
+      answerJobs.set(tok.grant, started);
+      job = started;
+    }
+    let timer;
+    await Promise.race([job.promise, new Promise((resolve) => { timer = setTimeout(resolve, answerWaitMs); })]);
+    clearTimeout(timer);
+    if (job.state === 'running') {
+      res.set('Retry-After', String(ANSWER_RETRY_S));
+      return res.status(202).json({ status: 'preparing', wait: ANSWER_RETRY_S });
+    }
+    if (job.state === 'failed') throw new GnapError('not_available', 'The answer could not be prepared; try again', 503);
+    return res.json({
+      type: 'answer', question: access.question, answer: job.result.text, basedOn: job.basedOn,
+      ...common, unavailable: job.unavailable, truncated: !!job.result.truncated, model: job.result.model,
+      attribution: ATTRIBUTION[form] + ANSWER_NOTE
+    });
+  };
+
   app.get('/gnap/rs/:res', async (req, res, next) => {
     if (!on()) return next();
     cors(res);
@@ -733,10 +850,11 @@ export default function setupGnapRoutes(app, {
       }
       checkSignature(req, tok.clientKey);
       const requested = typeof req.query.datatype === 'string' ? req.query.datatype : tok.datatype;
-      if (!scopeCovers(tok.datatype, requested)) throw new GnapError('insufficient_access', 'Outside the granted access', 403);
+      if (!tok.datatypes && !scopeCovers(tok.datatype, requested)) throw new GnapError('insufficient_access', 'Outside the granted access', 403);
       const grant = await getDoc(cloudant, `gr_${tok.grant}`);
       const userDoc = await cloudant.getDocument(USERS_DB, tok.userId).catch(() => null);
       if (!grant || !userDoc || !mayStillRead(userDoc, grant)) throw new GnapError('insufficient_access', 'No longer shared', 403);
+      if (tok.datatypes) return await sendCategories(req, res, tok, grant, userDoc);
       const artifact = artifactFor(userDoc, requested);
       if (!artifact) throw new GnapError('not_available', 'Nothing to share yet', 404);
       log('gnap_rs_read', { grant: tok.grant, userId: tok.userId, datatype: requested });

@@ -31,6 +31,7 @@ You need Chrome on a computer that only you use. On the welcome page you confirm
 Every request comes in through the same door, a public internet standard called GNAP (RFC 9635), and MAIA handles it the same way every time. It checks who is asking and what they can prove, such as a confirmed email or group membership, and what they want and why. Then your rules decide:
 
 - **Share**, if a rule allows it. Only the privacy-filtered copy leaves: names and other details that identify you are replaced.
+- **Answer a question**, if a rule allows it. Software acting for a clinician can ask for specific parts of your record (for example lab results or conditions, from your Apple Health file) or ask one question about them. Your MAIA's private AI writes the answer from only those parts, with people's names replaced by made-up ones, and marks it as written by an AI. The request pages don't offer this yet; it is the first piece of the "digital twin" work.
 - **Ask you**, if no rule decides. You get an email and decide in MAIA.
 - **Decline**, if a rule says no.
 

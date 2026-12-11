@@ -477,7 +477,7 @@ Testable claims. Suites that pin them are named in §14.1.
 
 - **I-1** Evaluation order is deny → explicit ask → allow → default ask; a deny card always wins; the uncovered case always escalates to the human.
 - **I-2** Client and server evaluators are semantically identical (parity suite).
-- **I-3** Only privacy-filtered artifacts leave autonomously; absent a filtered artifact, allow degrades to ask — never to sharing raw or empty content.
+- **I-3** Only privacy-filtered artifacts leave autonomously; absent a filtered artifact, allow degrades to ask — never to sharing raw or empty content. *(Since v2.0.13 a record category is such an artifact: the patient's own list for it, with names replaced as it leaves. A category with no list degrades to ask, and is never answered with the Patient Summary in its place. See I-34.)*
 - **I-4** Requester-visible outputs never disclose which policy card decided, in any outcome.
 - **I-5** Silent deny is observationally indistinguishable from absence to the requester.
 - **I-6** No identity claim evaluates above its actual proof (Doximity claims score as unverified today; removing a signature level from the vocabulary never weakens a legacy card that required it).
@@ -496,7 +496,7 @@ Testable claims. Suites that pin them are named in §14.1.
 - **I-19** A vouch elevates the signature to `verified-by-me` only in the envelope sealed to the vouching member; every other recipient of the same request sees at most the base level.
 - **I-20** Revocation beats possession: every send re-reads the vouch record, so a revoked credential fails even with an unexpired session token, and later assertions are refused.
 - **I-21** The registry never stores a vouch code (only its SHA-256, as the document id) nor the patient's label for the vouched person.
-- **I-22** A stronger identity buys automation, never more data: every autonomous release is privacy-filtered regardless of signature level.
+- **I-22** A stronger identity buys automation, never more data: every autonomous release is privacy-filtered regardless of signature level. *(One exception is built since v2.0.13 and cannot be reached yet: a requester the patient invited (`verified-by-me`) gets real names for a request that names record categories, under a rule that says unfiltered or by the patient's own Share (`answerForm`, Blinded_Notary_Spec.md §1.1). No request path proves an invitation until the invitation is built.)*
 - **I-23** Every card records the vocabulary edition it was authored under and its consent sentence as rendered at save (absent stamp = edition 1); a vocabulary change either provably preserves a card's semantics or returns it to the patient, failing closed to ask in between.
 
 Personal AS edition (§6.3; `group_requests.md` §3):
@@ -511,6 +511,7 @@ Personal AS edition (§6.3; `group_requests.md` §3):
 - **I-31** One exit: data leaves a patient's MAIA only as a response from the co-located resource server to a valid key-bound token; no email, relay message, notification or log line carries an artifact, and the group relay carries only signed requests, sealed answers and counts.
 - **I-33** A MAIA asks only as its user allows: it sends a GNAP request for its user only after the user's own click (never as a reaction to a request or answer it received); its private AI can draft but never send; what it collects is sealed to its user's folder key and delivered to `Received/`; and on the answering side a request from another MAIA gets no special standing.
 - **I-32** Adding is separate from reading, and arrives sealed: only a confirmed card with `action: 'add'` accepts a document, and a card without an action means read. A document someone else adds is stored by the server only as a box sealed to the patient's folder key, whose private half the server never holds in the clear (since v2.0.4 it may hold a copy encrypted with a key only the patient's passkey can derive, via WebAuthn PRF, so a phone can open member messages), and it is written only to the folder's `Received/` directory, never into the Patient Summary, the cards or the private AI's instructions.
+- **I-34** Record categories and answers: a request that names record categories (`urn:maia:access:record:v2`) is served only from the patient's own list for each category, within the period the grant fixed, and the patient's current rules are checked on every read. A question is answered by a model the host runs that is given only what a read by the same grant would return, in the same form, with no tools and no other part of the record; the answer is never stored, and a question's text never appears in an email. A rule that allows only questions never returns the entries themselves, but it is not a limit on what a requester can learn about those categories.
 
 ## Appendix B. Glossary
 

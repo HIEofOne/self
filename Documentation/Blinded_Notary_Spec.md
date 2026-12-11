@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.5 (2026-12-11) is the first revision made in this repository; v0.4 is the baseline as received. Text added or changed in v0.5 is marked "(v0.5)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.6 (2026-12-11). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)" or "(v0.6)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -17,6 +17,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.4:** Adds DoS mitigation and processing-cost protection for non-commercial, self-hosted Patient Agents via a Notary-escrowed Processing Deposit (Section 4.2, Step 4–6 updates, Listing 4, and Section 8).
 >
 > **New in v0.5:** Distinguishes invited users from other requesters and sets their defaults (Section 1.1); adds deployment profiles, including a first demonstration without a Notary (Section 1.2); defines one request vocabulary for GNAP, the patient's rules and UCAN (Section 3.2.1); makes the invitation single-use and says what redeeming it binds (Steps 1–3); specifies what happens when a request is not fulfilled automatically (Section 4.3) and outlines requests drafted from speech (Section 4.4); corrects the SD-JWT VC citation and the UCAN bearer mode; and records open issues (Section 8.1).
+>
+> **New in v0.6:** Says what a co-located Resource Server returns for record categories and for a question, and how an answer is written (Step 7, Listing 6); says exactly what "pseudonymized" covers and when an answer is identified (Section 1.1); states the limit of a rule that allows only questions (Section 3.2.1); and adds open issues 12–17 (Section 8.1).
 
 ## 1. Purpose & Design Principles
 
@@ -46,6 +48,10 @@ A Patient's Agent meets two kinds of requester and treats them differently by de
 | **Standing** | The patient's own act, recorded at the Patient's Agent and revocable there. | Whatever the request proves: a Notary credential, a verified email address, or nothing. |
 
 Both columns are defaults. The patient's rules can narrow either one, for example by pseudonymizing answers to an invited user or by asking the patient first. An invitation establishes that the patient chose this requester. It does not by itself establish that the requester is a licensed clinician; that claim comes from a Notary credential (Step 3).
+
+**When an answer is identified (v0.6).** An answer leaves with real names only when all of these hold: the requester is an invited user; the request did not ask for the pseudonymized form; and either the patient approved the request themselves, or rules that share unfiltered cover every category in it. In every other case the answer is pseudonymized. A rule cannot widen an other requester to identified answers: that takes an invitation.
+
+**What pseudonymized means (v0.6).** The names of people are replaced with made-up ones: every name in the patient's own list of names to replace, and any other person the records name with a credential, a title or as an author. A made-up name is the same each time, so answers stay consistent with each other. Dates, places, organizations and values are left as they are. Pseudonymized is therefore not de-identified in the sense of HIPAA Safe Harbor (open issue 15).
 
 ### 1.2 Deployment Profiles (v0.5)
 
@@ -98,6 +104,8 @@ One vocabulary is used in four places: the GNAP access request (Step 5), the pat
 
 **Commands.** A rule that allows read also allows ask for the same categories, because an answer discloses no more than the records it is drawn from. A rule that allows only ask never releases the records themselves.
 
+(v0.6) A rule that allows only ask limits the form of what leaves, not its content. An answer is written from the records in the named categories, so a requester who asks enough questions can learn most of what those categories hold. The patient should name in an ask rule only categories they would let that requester learn about (open issue 12).
+
 | **UCAN cmd** | **GNAP action** | **Meaning** |
 |---|---|---|
 | /record/read | read | Return the records in the named categories. |
@@ -110,7 +118,7 @@ One vocabulary is used in four places: the GNAP access request (Step 5), the pat
 | **Constraint (pol)** | **GNAP access member** | **Values** |
 |---|---|---|
 | Category | datatypes | One or more of the categories below. |
-| Period | period.start, period.end | Calendar dates. Either may be omitted. |
+| Period | period.start, period.end | Calendar dates. Either may be omitted. (v0.6) The period selects dated entries. An undated entry, such as an allergy list, is a standing fact: it is always included and marked undated. |
 | Purpose | purpose | clinical, research, public-health, peer-support, marketing. |
 | Form | form | identified or pseudonymized. The request states a preference; the patient's rules decide (Section 1.1). |
 
@@ -235,6 +243,45 @@ If the request is valid and non-abusive (whether approved or politely declined),
 No Passkey or Notary interaction occurs in this step. The User's Agent wraps the UCAN Delegation in a signed UCAN Invocation (specifying the concrete task, arguments, and replay-protection nonce) using its did:key and sends the UCAN Container to rs\_endpoint. The Resource Server verifies the UCAN signature chain offline against the bootstrapped Patient Agent DID (Section 3.1), checks expiration and any local revocation cache, and executes the capability on a best-effort basis.
 
 (v0.5) This step describes Profile B. Under Profile A the User's Agent presents its key-bound access token to the Patient's Agent, which re-evaluates the patient's rules on every read; no UCAN Invocation is needed, and a rule the patient changes takes effect on the next read.
+
+**What Profile A returns (v0.6).** The grant fixes the categories, the period, the question and the form; the read chooses none of them, except that a read request may name one of the granted categories instead of all.
+
+- *read* returns the entries of each category, newest first, one per line with its date (Listing 6). A category the patient has no records for is listed in unavailable. If a rule allows a category the patient has no records for, the request goes to the patient instead of being answered in part.
+- *ask* returns one answer and never the entries. The answer is written by a language model that the patient's host runs. The model is given only the granted categories, within the period, in the form the requester may see, and the question; it has no tools and no access to the rest of the record. The answer names the entries it rests on and says so when the records do not answer the question. It is marked as written by an AI.
+- An answer that takes long returns 202 with a wait, and is collected on a later read. An answer is kept in memory for the token's lifetime and is not stored. A question is answered at most three times.
+- A separate Resource Server (Profile B) returns its own format, for example FHIR resources, for the same categories.
+
+*Listing 6: What a co-located Resource Server returns for read, and for ask (v0.6).*
+
+```json
+{
+  "type": "records",
+  "records": [
+    { "datatype": "lab-results", "label": "Lab Results", "count": 1, "text": "- 2026-08-11: Hemoglobin A1c: 6.1 %", "undated": 0 }
+  ],
+  "form": "pseudonymized",
+  "period": { "start": "2026-01-01" },
+  "unavailable": ["medication-records"],
+  "retrievedAt": "2026-12-11T12:00:00.000Z",
+  "attribution": "Released by the patient's MAIA under the patient's sharing rules. Names are replaced with made-up ones."
+}
+```
+
+```json
+{
+  "type": "answer",
+  "question": "What was the most recent hemoglobin A1c?",
+  "answer": "The most recent hemoglobin A1c was 6.1 % on 2026-08-11.",
+  "basedOn": [{ "datatype": "lab-results", "label": "Lab Results", "count": 1 }],
+  "form": "pseudonymized",
+  "period": { "start": "2026-01-01" },
+  "unavailable": ["medication-records"],
+  "retrievedAt": "2026-12-11T12:00:00.000Z",
+  "truncated": false,
+  "model": "qwen3.8-max",
+  "attribution": "Released by the patient's MAIA under the patient's sharing rules. Names are replaced with made-up ones. An AI wrote this answer from the records named here; check it against them before relying on it."
+}
+```
 
 *Listing 1: Step 6 Portable Capability Bundle and Deposit Release returned by the Patient's Agent.*
 
@@ -446,6 +493,18 @@ Each item says what the problem is and what is proposed. None of the proposals i
 
 11. **Maturity of the building blocks.** SD-JWT VC is an Internet-Draft, and the GNAP assertion format for it is unregistered. UCAN 1.0 has few maintained implementations outside Go and Rust. An implementation may need a narrow profile of each.
 
+12. **(v0.6) A question can draw out the records.** A rule that allows only ask keeps the entries from being returned as such, but the answer is written from them. The model is told to refuse a request for a copy, and in testing it does; a requester can still ask many specific questions. *Still open:* whether an ask rule should limit how many questions one requester may ask in a period, and whether the patient should see each question before it is answered when no rule allows reading.
+
+13. **(v0.6) The patient's copy of what was said for them.** The patient's request list records each question and that it was answered, but not the answer, because the answer is not stored. A patient cannot yet review what their agent said in their name. *Proposal:* seal each answer to the patient's own key and keep it with the request, as documents others add are kept.
+
+14. **(v0.6) Who pays for an answer.** Each answer is a model call paid for by the patient's host. An invited user owes no deposit, and an other requester's deposit (Section 4.2) covers abuse, not cost. *Still open:* whether a rule can ask for prepayment of the cost of answers, and the limit on answers per requester.
+
+15. **(v0.6) Pseudonymized is names only.** Dates, places, organizations and rare values can identify a patient to someone who knows them. *Still open:* whether to offer a stronger form (shifted dates, places removed) for research and public-health purposes, and what to call each form so a requester knows what it holds.
+
+16. **(v0.6) An answer written by a model can be wrong.** The answer cites its entries and is marked as written by an AI, but a requester with only an ask grant cannot check it against the records. *Still open:* whether an answer should carry the cited entries in a structured form, and whether a clinical decision may rest on an answer alone.
+
+17. **(v0.6) Categories and questions through a group.** A request sent to a whole group still uses the earlier access type. Asking every member of a group a question about a category multiplies the cost of issue 14 and the exposure of issue 12.
+
 ## 9. Changes from v0.4
 
 - **Header and Section 5:** SD-JWT VC is cited as an Internet-Draft built on SD-JWT (RFC 9901). v0.4 cited RFC 9901 as SD-JWT VC.
@@ -464,6 +523,14 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1 (new):** open issues.
 - **Section 10 (new):** implementation status.
 
+### 9.1 Changes from v0.5 (v0.6)
+
+- **Section 1.1:** when an answer is identified, and what pseudonymized means.
+- **Section 3.2.1:** the limit of a rule that allows only ask; a period keeps undated entries.
+- **Step 7:** what a co-located Resource Server returns for read and for ask, and how an answer is written (Listing 6).
+- **Section 8.1:** open issues 12–17.
+- **Section 10:** the request endpoint accepts the vocabulary, and the co-located Resource Server serves categories and answers.
+
 ## 10. MAIA Implementation Status
 
 As of 2026-12-11. The plan follows the order in which the parts are needed for a first demonstration.
@@ -472,8 +539,8 @@ As of 2026-12-11. The plan follows the order in which the parts are needed for a
 |---|---|---|
 | GNAP authorization server, RFC 9421 key proof, key-bound tokens | Built ([group_requests.md](group_requests.md) §10). | |
 | The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server. | Showing them to the patient on their phone as the request arrives. |
-| Request vocabulary (Section 3.2.1) | The categories, the read and ask commands, their coverage by rules, and the v2 access object are defined and tested against this document. add and notify stay on the earlier access type. | Accepted at the request endpoint once the Resource Server can serve each category. Period and form are parsed but not yet applied. |
-| Co-located Resource Server (Profile A) | Serves the Patient Summary and the current medications and allergies, pseudonymized only. | Categories, answers to questions, and identified answers for invited users. |
+| Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | The requester's page still offers only the earlier requests: a v2 request is sent by software, such as the reference client. |
+| Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). Every answer is pseudonymized today, because no request path can yet prove an invitation; the identified form is built and tested for when one can. | Identified answers for invited users, with the invitation. Records beyond the health-record export. |
 | Single-use invitation and invited users (Profile H) | Not built. Today there is a reusable link, and a one-time code that works only through a group. | Next after the vocabulary. |
 | Requests drafted from speech (Section 4.4) | Not built. | After the invitation. |
 | UCAN delegations and a separate Resource Server (Profile B) | Not built. | After the encounter. |

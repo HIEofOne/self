@@ -58,6 +58,7 @@ import { recordFilesForLegend } from './advisor-context.js';
 import { createPrHistory } from './pr-history.js';
 import { migrateAgentInstructions, modernizeInstruction } from './utils/agent-instructions.js';
 import { createSpacesHoldStore, sweepExpiredHolds } from './gnap/documents.js';
+import { createAnswerer } from './gnap/answers.js';
 import { sweepExpiredGnapPayments } from './gnap/payments.js';
 import setupPolicyRoutes from './routes/policies.js';
 import setupEditionRoutes from './routes/edition.js';
@@ -1709,7 +1710,13 @@ const documentHolds = createSpacesHoldStore({
     }
   }))
 });
-Object.assign(gnapHooks, setupGnapRoutes(app, { cloudant, auditLog, sendEmail: sendPlainEmail, holds: documentHolds }));
+// A question about record categories is answered by a model DigitalOcean
+// hosts, once the model access key is known (set where it is resolved, below).
+let recordAnswersKey = null;
+Object.assign(gnapHooks, setupGnapRoutes(app, {
+  cloudant, auditLog, sendEmail: sendPlainEmail, holds: documentHolds,
+  answerer: createAnswerer({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) })
+}));
 // A member's MAIA asking its groups, after the member clicks Send (P6b).
 const { pollSentRequests } = setupGnapMemberRoutes(app, { cloudant, auditLog, sendEmail: sendPlainEmail });
 // The request log for the patient's folder, and what the notices know of it (P8).
@@ -15624,6 +15631,7 @@ if (isProduction) {
   if (inferenceKey) {
     const source = process.env.DO_INFERENCE_KEY ? 'DO_INFERENCE_KEY env var' : 'auto-created via DO API';
     console.log(`[DO Inference] Using key from ${source}`);
+    recordAnswersKey = inferenceKey;
     const modelsToCheck = [
       'anthropic-claude-4.6-sonnet', 'nvidia-nemotron-3-super-120b',
       'openai-gpt-5.5', 'openai-gpt-oss-120b',

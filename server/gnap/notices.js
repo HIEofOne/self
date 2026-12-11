@@ -18,6 +18,7 @@
  */
 import { GNAP_DB, getDoc, updateDoc } from './store.js';
 import { KIND_WORDS, isLiveHold } from './documents.js';
+import { requestWords } from '../request-vocabulary.js';
 
 const USERS_DB = 'maia_users';
 const AS_REQUESTS_DB = 'maia_as_requests';
@@ -38,10 +39,16 @@ const SCOPE_WORDS = {
   everything: 'your whole record',
   'ah-category': 'Apple Health data'
 };
-const scopeWords = (s) => SCOPE_WORDS[s] || 'information';
+/** `r` is the patient's record of a request; one that names record categories lists them. */
+const whatWords = (r) => (Array.isArray(r.datatypes) && r.datatypes.length
+  ? `your ${requestWords({ datatypes: r.datatypes, period: r.period })}`
+  : SCOPE_WORDS[r.resource] || 'information');
 /** A document's kind, never its title: a title can carry health information (I-31). */
 const kindWords = (r) => KIND_WORDS[r.document?.kind] || 'a document';
-const askWords = (r) => (r.document ? `wants to add ${kindWords(r)}` : `asks for ${scopeWords(r.resource)} for ${purposeWords(r.purpose)}`);
+/** A question's text is never in a notice: it can carry health information (I-31). */
+const askWords = (r) => (r.document ? `wants to add ${kindWords(r)}`
+  : r.action === 'ask' ? `asks a question about ${whatWords(r)} for ${purposeWords(r.purpose)}`
+    : `asks for ${whatWords(r)} for ${purposeWords(r.purpose)}`);
 const purposeWords = (p) => (p && p !== 'any' ? `${String(p).replace(/-/g, ' ')} use` : 'any purpose');
 
 /** "Dr. Test, Local Clinic (email verified: dr@x.org)" — who asked, and how sure. */
@@ -76,7 +83,7 @@ export function renderShared(r, appUrl) {
   return {
     subject: 'Your MAIA shared information',
     text: [
-      `Your MAIA shared ${scopeWords(r.resource)} for ${purposeWords(r.purpose)} with ${requesterLine(r)}, under one of your sharing rules.`,
+      `Your MAIA ${r.action === 'ask' ? 'answered a question about' : 'shared'} ${whatWords(r)} for ${purposeWords(r.purpose)} ${r.action === 'ask' ? 'for' : 'with'} ${requesterLine(r)}, under one of your sharing rules.`,
       'Only the privacy-filtered copy leaves your MAIA, and you can stop sharing at any time in Requests.',
       '',
       `See it in MAIA: ${appUrl}`
@@ -155,14 +162,14 @@ export function renderDigest(s, { appUrl, sharing }) {
   if (s.expired) lines.push(`- ${s.expired} expired without an answer`);
   if (s.waiting.length) {
     lines.push('', `Waiting for your decision (${s.waiting.length}):`);
-    for (const r of s.waiting.slice(0, 10)) lines.push(`- ${requesterLine(r)}: ${r.document ? `wants to add ${kindWords(r)}` : `${scopeWords(r.resource)} for ${purposeWords(r.purpose)}`}`);
+    for (const r of s.waiting.slice(0, 10)) lines.push(`- ${requesterLine(r)}: ${r.document ? `wants to add ${kindWords(r)}` : `${r.action === 'ask' ? 'a question about ' : ''}${whatWords(r)} for ${purposeWords(r.purpose)}`}`);
   }
   if (s.documentsUnsaved) {
     lines.push('', `${s.documentsUnsaved} accepted document${s.documentsUnsaved === 1 ? ' is' : 's are'} waiting to be saved in your MAIA folder. Open MAIA to save ${s.documentsUnsaved === 1 ? 'it' : 'them'}: documents not saved within 90 days are deleted.`);
   }
   if (s.autoShares.length) {
     lines.push('', 'Shared automatically:');
-    for (const r of s.autoShares.slice(0, 10)) lines.push(`- ${scopeWords(r.resource)} with ${requesterLine(r)}`);
+    for (const r of s.autoShares.slice(0, 10)) lines.push(`- ${r.action === 'ask' ? 'an answer about ' : ''}${whatWords(r)} with ${requesterLine(r)}`);
   }
   if (s.topRequesters.length) {
     lines.push('', 'Who asked most:');

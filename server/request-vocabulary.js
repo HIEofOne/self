@@ -55,6 +55,15 @@ export const listWords = (words) => (words.length <= 1
   ? (words[0] || '')
   : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`);
 
+/** ' since 2024-01-01', ' up to 2024-12-31', ' from … to …', or nothing. */
+export const periodWords = (period) => (!period ? ''
+  : period.start && period.end ? ` from ${period.start} to ${period.end}`
+    : period.start ? ` since ${period.start}` : ` up to ${period.end}`);
+
+/** What a request asks for: 'Lab Results and Conditions since 2024-01-01', or 'an answer from Lab Results'. */
+export const requestWords = ({ datatypes, period = null, ask = false }) =>
+  `${ask ? 'an answer from ' : ''}${listWords((datatypes || []).map(datatypeLabel))}${periodWords(period)}`;
+
 /** Datatypes in vocabulary order, without repeats; null when any is unknown or the list is empty. */
 export const canonicalDatatypes = (list) => {
   if (!Array.isArray(list) || !list.length || list.some((d) => !REQUEST_DATATYPES.includes(d))) return null;

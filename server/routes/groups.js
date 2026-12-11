@@ -23,6 +23,7 @@ import { forgetRequester } from '../gnap/instances.js';
 import { isVerified as emailTokenVerified } from '../emailVerification.js';
 import { sealTo, openFrom, isSealedBox, isX25519PublicJwk } from '../utils/sealed-box.js';
 import { GNAP_COPY } from '../gnap/group.js';
+import { requestWords } from '../request-vocabulary.js';
 import { CREDIT_PRICES, holdCredits, chargeCredits, resolveHold, getAccount } from '../credits.js';
 import {
   generateRegistrationOptions, verifyRegistrationResponse,
@@ -3797,6 +3798,12 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           decidedAt: r.decidedAt || null,
           autonomous: !!r.autonomous,
           resource: r.resource,
+          // A request that names record categories (GNAP `…:v2`): what it
+          // asks for in words, its question, and the form "Share" releases.
+          ...(Array.isArray(r.datatypes) && r.datatypes.length ? {
+            datatypes: r.datatypes, period: r.period || null, question: r.question || null,
+            what: requestWords({ datatypes: r.datatypes, period: r.period }), formIfShared: r.formIfShared || 'pseudonymized'
+          } : {}),
           payload: r.payload,
           receivedAt: r.receivedAt,
           status: r.status,

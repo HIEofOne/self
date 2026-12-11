@@ -7,14 +7,15 @@ import { createHash, randomBytes } from 'crypto';
 import {
   POLICY_SCOPES, POLICY_PURPOSES, evaluateRequest, evaluationOptionsFor
 } from '../routes/policies.js';
-import { ACCESS_TYPE_V2, CATEGORY_KEYS } from '../request-vocabulary.js';
+import { ACCESS_TYPE_V2, CATEGORY_KEYS, parseAccessV2 } from '../request-vocabulary.js';
 import { applyPseudonymMapping } from '../privacyFilter.js';
 import { medsAllergiesArtifact } from '../utils/summary-sections.js';
 import { isAcceptableClientKey, publicJwk } from './httpsig.js';
 import { parseDocumentDescriptor } from './documents.js';
 
-/** MAIA's access type (§10.3, D8). */
+/** MAIA's access type (§10.3, D8). `…:v2` (request-vocabulary.js) names record categories and may ask a question. */
 export const ACCESS_TYPE = 'urn:maia:access:record:v1';
+export { ACCESS_TYPE_V2 };
 
 export const GRANT_TTL_MS = 30 * 24 * 60 * 60 * 1000; // same as relay / tally
 /** A client instance that verified an email is recognized this long (§10.6). */
@@ -59,7 +60,14 @@ export function parseGrantRequest(body) {
   if (flags.some((f) => f !== 'bearer')) throw new GnapError('invalid_flag', 'Unknown flag');
   if (!Array.isArray(at.access) || at.access.length !== 1) throw new GnapError('invalid_request', 'Exactly one access object is supported');
   const a = at.access[0];
-  if (!a || typeof a !== 'object' || a.type !== ACCESS_TYPE) throw new GnapError('invalid_request', `access type must be ${ACCESS_TYPE}`);
+  if (a && typeof a === 'object' && a.type === ACCESS_TYPE_V2) {
+    const v2 = parseAccessV2(a);
+    if (!v2.ok) throw new GnapError('invalid_request', v2.error);
+    return { ...parseClient(body), access: v2.access };
+  }
+  if (!a || typeof a !== 'object' || a.type !== ACCESS_TYPE) {
+    throw new GnapError('invalid_request', `access type must be ${ACCESS_TYPE} or ${ACCESS_TYPE_V2}`);
+  }
   if (!Array.isArray(a.datatypes) || a.datatypes.length !== 1 || !POLICY_SCOPES.includes(a.datatypes[0])) {
     throw new GnapError('invalid_request', `datatypes must be exactly one of: ${POLICY_SCOPES.join(', ')}`);
   }
@@ -83,7 +91,17 @@ export function parseGrantRequest(body) {
     }
     ahCategory = a.ahCategory.trim();
   }
+  return {
+    ...parseClient(body),
+    access: {
+      type: ACCESS_TYPE, actions: [action], datatypes: [scope], purpose: a.purpose,
+      ...(ahCategory ? { ahCategory } : {}), ...(document ? { document } : {})
+    }
+  };
+}
 
+/** Who is asking, how they may be sent to verify an email, and their note: the same for every access type. */
+function parseClient(body) {
   // A returning client presents the instance_id it was given (RFC 9635
   // §2.3); the route looks up its key and checks the signature with it.
   const client = body.client;
@@ -123,10 +141,6 @@ export function parseGrantRequest(body) {
   const message = typeof body.maia_message === 'string' ? body.maia_message.trim().slice(0, MAX_MESSAGE) : '';
   return {
     origin: parseMaiaOrigin(body.maia_origin),
-    access: {
-      type: ACCESS_TYPE, actions: [action], datatypes: [scope], purpose: a.purpose,
-      ...(ahCategory ? { ahCategory } : {}), ...(document ? { document } : {})
-    },
     clientKey: clientInstance ? null : publicJwk(client.key.jwk),
     clientInstance,
     displayName,
@@ -136,6 +150,10 @@ export function parseGrantRequest(body) {
 }
 
 export const isAddAccess = (access) => access?.actions?.[0] === 'add';
+/** A request that names record categories (`…:v2`). */
+export const isCategoryAccess = (access) => access?.type === ACCESS_TYPE_V2;
+/** A request for an answer to a question, not for the records. */
+export const isAskAccess = (access) => isCategoryAccess(access) && access.actions[0] === 'ask';
 
 /**
  * A request another MAIA sent for its user says so (§10.13): self-reported,
@@ -190,8 +208,12 @@ export function artifactFor(userDoc, scope) {
  * Decide with the patient's current cards — the same evaluator and options
  * as every route (I-24: confirmed cards only, and nothing decides while
  * sharing is off). → allow | ask | deny-respond | deny-silent
+ *
+ * `has(scope)` says whether the patient has something to share there. A
+ * record category is read from storage, so its caller passes
+ * gnap/records.js availableDatatypes; without it a category has nothing.
  */
-export function decideGrant(userDoc, policyRequest) {
+export function decideGrant(userDoc, policyRequest, { has = (scope) => !!artifactFor(userDoc, scope) } = {}) {
   const d = evaluateRequest(userDoc?.sharingPolicies || [], policyRequest, evaluationOptionsFor(userDoc));
   if (d.outcome === 'deny') {
     return { outcome: d.decidedBy?.denyMode === 'respond' ? 'deny-respond' : 'deny-silent', policyId: d.decidedBy?.id || null };
@@ -199,7 +221,7 @@ export function decideGrant(userDoc, policyRequest) {
   // Adding has no artifact to check: allow means "accept it" (§10.12).
   if (d.outcome === 'allow' && policyRequest.action === 'add') return { outcome: 'allow', policyId: d.decidedBy?.id || null };
   if (d.outcome === 'allow') {
-    if (d.parts.some((p) => !artifactFor(userDoc, p.scope))) return { outcome: 'ask', policyId: null, reason: 'no-artifact' };
+    if (d.parts.some((p) => !has(p.scope))) return { outcome: 'ask', policyId: null, reason: 'no-artifact' };
     return { outcome: 'allow', policyId: d.decidedBy?.id || null };
   }
   return { outcome: 'ask', policyId: d.decidedBy?.id || null, reason: d.reason || null };
@@ -218,6 +240,27 @@ export function mayStillRead(userDoc, grant) {
   if (d.outcome === 'deny') return false;
   if (grant.decision?.by === 'patient') return true;
   return opts.asState === 'active' && d.outcome === 'allow';
+}
+
+/**
+ * The form an answer leaves in: 'identified' (real names) or
+ * 'pseudonymized' (made-up names). Identified needs all of these (spec
+ * §1.1, replacing I-22 for this one case):
+ *   - a request that names record categories (`…:v2`) and did not ask for
+ *     the pseudonymized form,
+ *   - a requester the patient invited (`verified-by-me`), and
+ *   - the patient's approval by hand, or rules that share every part of
+ *     the request unfiltered.
+ * Everything else, including every `…:v1` request, is pseudonymized.
+ */
+export function answerForm(userDoc, grant) {
+  const req = grant?.policyRequest || {};
+  if (!isCategoryAccess(grant?.access) || grant.access.form === 'pseudonymized') return 'pseudonymized';
+  if (req.signature !== 'verified-by-me') return 'pseudonymized';
+  if (grant.decision?.by === 'patient') return 'identified';
+  const d = evaluateRequest(userDoc?.sharingPolicies || [], req, { ...evaluationOptionsFor(userDoc), asState: 'active' });
+  return d.outcome === 'allow' && d.parts.every((p) => p.decidedBy?.elements?.filtered === false)
+    ? 'identified' : 'pseudonymized';
 }
 
 /**

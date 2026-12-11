@@ -189,6 +189,16 @@ describe('a request to a whole group', () => {
     expect(first.body.continue).toBeTruthy();
   });
 
+  it('record categories are not asked of a whole group: nothing is relayed', async () => {
+    const c = newRequester();
+    const r = await groupRequest(c, {
+      access_token: { access: [{ type: 'urn:maia:access:record:v2', actions: ['read'], datatypes: ['lab-results'], purpose: 'clinical' }] }
+    });
+    expect(r.status).toBe(400);
+    expect(r.body.error.description).toMatch(/use the person’s own request link/);
+    expect([...cloudant.db('maia_relay').values()]).toHaveLength(0);
+  });
+
   it("a member's AS refuses a copy whose request was altered", async () => {
     user('pat01').sharingPolicies = [card('pol_allow', 'allow')];
     const c = newRequester();

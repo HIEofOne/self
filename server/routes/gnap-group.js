@@ -28,7 +28,7 @@ import { isFeatureEnabled } from '../edition.js';
 import * as emailVerification from '../emailVerification.js';
 import { verifyGnapRequest, createNonceCache } from '../gnap/httpsig.js';
 import {
-  GnapError, parseGrantRequest, newHandle, newTokenValue, hashToken, nextWait, interactionHash, GRANT_TTL_MS
+  GnapError, parseGrantRequest, newHandle, newTokenValue, hashToken, nextWait, interactionHash, GRANT_TTL_MS, ACCESS_TYPE_V2
 } from '../gnap/grants.js';
 import { getDoc, updateDoc } from '../gnap/store.js';
 import { attachPayment, settleGrantPayment, creditsFor } from '../gnap/payments.js';
@@ -177,6 +177,8 @@ export default function setupGnapGroupRoutes(app, {
       const parsed = parseGrantRequest(req.body);
       // A document is about one person: it is added on their personal link (§10.12).
       if (parsed.access.actions[0] === 'add') throw new GnapError('invalid_request', 'A document can’t be sent to a whole group: use the person’s own request link');
+      // Record categories and questions are about one person too, for now.
+      if (parsed.access.type === ACCESS_TYPE_V2) throw new GnapError('invalid_request', 'Record categories can’t be asked of a whole group yet: use the person’s own request link');
       if (!parsed.clientKey) throw new GnapError('invalid_client', 'A group request presents its key, not an instance', 400);
       if (!isX25519PublicJwk(req.body?.maia_seal_jwk)) throw new GnapError('invalid_request', 'maia_seal_jwk must be a public X25519 JWK');
       // A member asking? Its key is one the group registered for an active member.
