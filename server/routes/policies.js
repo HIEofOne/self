@@ -16,6 +16,7 @@
  */
 
 import { getEdition } from '../edition.js';
+import { CATEGORY_KEYS, canonicalDatatypes, categoryKeyOf, datatypeLabel, listWords } from '../request-vocabulary.js';
 
 const USERS_DB = 'maia_users';
 const MAX_POLICIES = 200;
@@ -51,15 +52,26 @@ export const evaluationOptionsFor = (userDoc) => ({
  *      and the scope 'document' that pairs with 'add' (group_requests.md
  *      §10.12). A card without an action means read, so no stored card
  *      changes meaning and none of them accepts an add (I-32).
+ *   v4 (2.0.12): the scope 'categories' with a `categories` list (the
+ *      request vocabulary, request-vocabulary.js), and the action 'ask'
+ *      (answer a question from the record). A rule that lets someone read
+ *      also lets them ask; a rule to refuse or to ask first that covers
+ *      'everything' or 'not-sensitive' also covers every category, and no
+ *      stored rule that shares gains a category it does not name.
  */
-export const POLICY_VOCAB_VERSION = 3;
+export const POLICY_VOCAB_VERSION = 4;
 
 const PURPOSES = ['any', 'peer-support', 'clinical', 'research', 'public-health', 'marketing'];
 const SCOPES = ['notification-only', 'meds-allergies', 'patient-summary', 'not-sensitive', 'everything', 'ah-category', 'document'];
+// v4: what a CARD can say. 'categories' names record categories in a list;
+// a single-scope request (SCOPES) never names it.
+const CARD_SCOPES = [...SCOPES, 'categories'];
 // v3: 'add' pairs only with the scope 'document', and 'document' only with
 // 'add'. Adding always needs at least a verified email (D15), so an add card
 // that asks for no identity check is refused rather than stored.
-const ACTIONS = ['read', 'add'];
+// v4: 'ask' — answer a question from the record — goes with any scope that
+// holds record data.
+const ACTIONS = ['read', 'add', 'ask'];
 // 'npi' was removed from the AUTHORABLE vocabulary (v1.5.173) — no UI
 // offers it — but stays accepted here so legacy stored cards remain
 // editable/toggleable, and stays ranked so they keep their strict meaning.
@@ -81,13 +93,18 @@ export const normalizeCard = (raw) => {
   if (!OUTCOMES.includes(raw.outcome)) return null;
   if (!PARTY_TYPES.includes(party.type)) return null;
   if (!PURPOSES.includes(e.purpose)) return null;
-  if (!SCOPES.includes(e.scope)) return null;
+  if (!CARD_SCOPES.includes(e.scope)) return null;
   if (!SIGNATURES.includes(e.signature)) return null;
   if (!PAYMENTS.includes(e.payment)) return null;
   const action = e.action === undefined ? 'read' : e.action;
   if (!ACTIONS.includes(action)) return null;
   if ((action === 'add') !== (e.scope === 'document')) return null;
   if (action === 'add' && e.signature === 'unverified') return null;
+  // v4: a question needs record data to answer from.
+  if (action === 'ask' && e.scope === 'notification-only') return null;
+  // v4: a categories card names at least one, each a known one, none twice.
+  const categories = e.scope === 'categories' ? canonicalDatatypes(e.categories) : null;
+  if (e.scope === 'categories' && (!categories || categories.length !== e.categories.length)) return null;
   const card = {
     outcome: raw.outcome,
     // For deny cards: 'respond' sends a reason for the decline; anything
@@ -109,10 +126,11 @@ export const normalizeCard = (raw) => {
           alias: String(party.alias || '').slice(0, 60)
         } : {})
       },
-      ...(action === 'add' ? { action: 'add' } : {}),
+      ...(action !== 'read' ? { action } : {}),
       purpose: e.purpose,
       scope: e.scope,
       ...(e.scope === 'ah-category' && e.ahCategory ? { ahCategory: String(e.ahCategory).slice(0, 60) } : {}),
+      ...(categories ? { categories } : {}),
       filtered: e.filtered !== false, // privacy-filtered response is the safe default
       signature: e.signature,
       payment: e.payment
@@ -128,10 +146,10 @@ export const normalizeCard = (raw) => {
   const incomingVocab = Number.isInteger(raw.vocabVersion)
     && raw.vocabVersion >= 1 && raw.vocabVersion <= POLICY_VOCAB_VERSION
     ? raw.vocabVersion : null;
-  // An add card exists only from edition 3.
+  // An add card exists only from edition 3; a categories or ask card from 4.
+  const since = (categories || action === 'ask') ? 4 : action === 'add' ? 3 : 1;
   card.vocabVersion = card.elements.signature === 'npi' ? 1
-    : action === 'add' ? Math.max(3, incomingVocab ?? POLICY_VOCAB_VERSION)
-      : (incomingVocab ?? POLICY_VOCAB_VERSION);
+    : Math.max(since, incomingVocab ?? POLICY_VOCAB_VERSION);
   // Consent-language snapshot: the sentence for these elements as rendered
   // at last write. Request docs already snapshot the DECIDING sentence at
   // decision time; this preserves what the card said when the patient
@@ -174,12 +192,14 @@ export const policySentence = (card) => {
     : e.party.type === 'peer' ? (e.party.alias || 'This member') : 'Anyone';
   const sig = e.signature === 'unverified' ? '(no identity check)' : `with ${e.signature} identity or stronger`;
   if (e.action === 'add') return `${who} ${sig} ${addVerb(card)} ${purposeWords(e.purpose)}${paymentWords(e.payment)}.`;
-  const verb = card.outcome === 'allow'
+  const verb = e.action === 'ask' ? askVerb(card) : card.outcome === 'allow'
     ? 'may receive'
     : card.outcome === 'ask'
       ? 'needs my approval to receive'
       : (card.denyMode === 'respond' ? 'is declined, with a reason, for' : 'is silently denied');
-  const what = e.scope === 'ah-category' ? `my ${e.ahCategory || 'Apple Health'} data` : (SCOPE_LABELS[e.scope] || e.scope);
+  const what = e.scope === 'ah-category' ? `my ${e.ahCategory || 'Apple Health'} data`
+    : e.scope === 'categories' ? categoriesWords(e.categories)
+      : (SCOPE_LABELS[e.scope] || e.scope);
   const filt = card.outcome === 'allow' ? (e.filtered !== false ? ', privacy-filtered' : ', unfiltered') : '';
   return `${who} ${sig} ${verb} ${what} ${purposeWords(e.purpose)}${filt}${paymentWords(e.payment)}.`;
 };
@@ -191,6 +211,15 @@ const addVerb = (card) => (card.outcome === 'allow'
   : card.outcome === 'ask'
     ? 'needs my approval to add documents to my MAIA'
     : (card.denyMode === 'respond' ? 'is declined, with a reason, for adding documents to my MAIA' : 'is silently denied adding documents to my MAIA'));
+
+/** v4: what an ask card does, in the sentence (mirrors utils/policyCards.ts). */
+const askVerb = (card) => (card.outcome === 'allow'
+  ? 'may get answers from'
+  : card.outcome === 'ask'
+    ? 'needs my approval to get answers from'
+    : (card.denyMode === 'respond' ? 'is declined, with a reason, for answers from' : 'is silently denied answers from'));
+/** v4: "my Lab Results and Conditions" (mirrors utils/policyCards.ts). */
+const categoriesWords = (list) => `my ${listWords((list || []).map(datatypeLabel))}`;
 
 // Scope containment for card matching (kept in sync with utils/policyCards.ts).
 const SCOPE_COVERS = {
@@ -207,31 +236,69 @@ const SCOPE_COVERS = {
  *  (The same lattice the cards use; GNAP's resource server, §10.7.) */
 export const scopeCovers = (granted, requested) => (SCOPE_COVERS[granted] || [granted]).includes(requested);
 
-const cardMatches = (card, req) => {
+/**
+ * v4 — the request vocabulary's datatypes (request-vocabulary.js) join the
+ * lattice, in the direction that is safe for each kind of card. A card
+ * that SHARES covers a category only when it names it: a 'categories'
+ * card, or an 'ah-category' card for that category. Before v4 'everything'
+ * released the Patient Summary, so no stored card may quietly start
+ * releasing category records. A card that REFUSES or ASKS FIRST errs the
+ * other way: 'everything' and 'not-sensitive' also cover every category.
+ * Mirrors coveredScopes() in utils/policyCards.ts.
+ */
+const coveredScopes = (card) => {
   const e = card.elements;
-  // v3: reading and adding never match each other; no action means read (I-32).
-  if ((e.action || 'read') !== (req.action || 'read')) return false;
+  if (e.scope === 'categories') {
+    const list = e.categories || [];
+    return list.includes('patient-summary') ? [...list, 'meds-allergies'] : list;
+  }
+  const base = SCOPE_COVERS[e.scope] || [e.scope];
+  if (e.scope === 'ah-category') {
+    const key = categoryKeyOf(e.ahCategory);
+    return [...base, ...(e.ahCategory ? (key ? [key] : []) : CATEGORY_KEYS)];
+  }
+  if (card.outcome !== 'allow' && (e.scope === 'everything' || e.scope === 'not-sensitive')) return [...base, ...CATEGORY_KEYS];
+  return base;
+};
+
+/** v3: reading and adding never match each other, and no action means read
+ *  (I-32). v4: a card about reading also covers asking a question — an
+ *  answer discloses no more than the records it is drawn from — but a card
+ *  about asking never covers a read. */
+const actionCovers = (cardAction = 'read', reqAction = 'read') =>
+  cardAction === reqAction || (cardAction === 'read' && reqAction === 'ask');
+
+/**
+ * The elements of a card that a request fails, in the order they are
+ * checked: 'action', 'party', 'purpose', 'scope', 'signature', 'payment'.
+ * None means the card matches. (policy-explain.js tells the patient which.)
+ */
+export const cardBlockers = (card, req) => {
+  const e = card.elements;
+  const out = [];
+  if (!actionCovers(e.action, req.action)) out.push('action');
   // A card imported from a group (provenance 'group:<id>') belongs to THAT
   // group, whatever groupId its elements embed — heals cards imported with a
   // stale id from a recreated group's policy file (trustee-0zujj2 bug).
   const cardGroupId = (typeof card.provenance === 'string' && card.provenance.startsWith('group:'))
     ? card.provenance.slice(6)
     : e.party.groupId;
-  if (e.party.type === 'group' && (req.party.type !== 'group' || req.party.groupId !== cardGroupId)) return false;
-  if (e.party.type === 'peer' && req.party.pairwiseId !== e.party.pairwiseId) return false;
-  if (e.purpose !== 'any' && e.purpose !== req.purpose) return false;
+  if (e.party.type === 'group' && (req.party.type !== 'group' || req.party.groupId !== cardGroupId)) out.push('party');
+  else if (e.party.type === 'peer' && req.party.pairwiseId !== e.party.pairwiseId) out.push('party');
+  if (e.purpose !== 'any' && e.purpose !== req.purpose) out.push('purpose');
   // Scope subsumption (Cedar-style, downward; mirrors utils/policyCards.ts):
   // a card covers a request asking for the SAME scope or a CONTAINED one.
   // "everything" ⊇ {not-sensitive, patient-summary, meds-allergies};
   // not-sensitive and patient-summary each cover meds-allergies but NOT each
   // other (the PS may contain sensitive-category content). notification-only
   // and ah-category stay exact-match. Applies to allow AND deny alike.
-  if (!(SCOPE_COVERS[e.scope] || [e.scope]).includes(req.scope)) return false;
-  if (e.scope === 'ah-category' && e.ahCategory && req.ahCategory && e.ahCategory !== req.ahCategory) return false;
-  if ((SIGNATURE_RANK[req.signature] ?? 0) < (SIGNATURE_RANK[e.signature] ?? 0)) return false;
-  if (e.payment !== 'none' && req.payment !== e.payment) return false;
-  return true;
+  if (!coveredScopes(card).includes(req.scope)
+    || (e.scope === 'ah-category' && e.ahCategory && req.ahCategory && e.ahCategory !== req.ahCategory)) out.push('scope');
+  if ((SIGNATURE_RANK[req.signature] ?? 0) < (SIGNATURE_RANK[e.signature] ?? 0)) out.push('signature');
+  if (e.payment !== 'none' && req.payment !== e.payment) out.push('payment');
+  return out;
 };
+const cardMatches = (card, req) => cardBlockers(card, req).length === 0;
 
 /** Deterministic, Cedar-style: enabled DENY wins, then an explicit ASK
  *  ("ask me first" — beats allow so it can carve an approval requirement
@@ -251,6 +318,26 @@ export const evaluatePolicies = (cards, req, { requireConfirmed = false, asState
   const allow = active.find((c) => c.outcome === 'allow' && cardMatches(c, req));
   if (allow) return { outcome: 'allow', decidedBy: allow };
   return { outcome: 'ask', decidedBy: null };
+};
+
+const STRICTEST_FIRST = ['deny', 'ask', 'allow'];
+/**
+ * A request for several scopes at once (`req.scopes`, the v2 access
+ * request of request-vocabulary.js): each scope is evaluated as its own
+ * request and the strictest result decides the whole — refuse, then ask,
+ * then share. `parts` says what each scope came to, so the patient can be
+ * told which part the rules already allow. With one scope this is
+ * evaluatePolicies().
+ */
+export const evaluateRequest = (cards, req, opts = {}) => {
+  const scopes = Array.isArray(req.scopes) && req.scopes.length ? req.scopes : [req.scope];
+  const parts = scopes.map((scope) => {
+    const d = evaluatePolicies(cards, { ...req, scope }, opts);
+    return { scope, outcome: d.outcome, decidedBy: d.decidedBy, ...(d.reason ? { reason: d.reason } : {}) };
+  });
+  const outcome = STRICTEST_FIRST.find((o) => parts.some((p) => p.outcome === o));
+  const deciding = parts.find((p) => p.outcome === outcome && p.decidedBy) || parts.find((p) => p.outcome === outcome);
+  return { outcome, decidedBy: deciding.decidedBy, ...(deciding.reason ? { reason: deciding.reason } : {}), parts };
 };
 
 export default function setupPolicyRoutes(app, cloudant, auditLog) {

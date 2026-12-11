@@ -153,11 +153,16 @@ describe('vocabulary v3: adding is separate from reading (I-32)', () => {
     }
   });
 
-  it('normalizeCard: add pairs only with document, needs a verified email, and is stamped edition 3', () => {
+  it('normalizeCard: add pairs only with document, needs a verified email, and is stamped edition 3 at least', () => {
     const raw = (el) => ({ outcome: 'allow', elements: { party: { type: 'anyone' }, purpose: 'clinical', filtered: true, payment: 'none', ...el } });
-    const ok = normalizeCard(raw({ action: 'add', scope: 'document', signature: 'verified-email' }));
+    const add = raw({ action: 'add', scope: 'document', signature: 'verified-email' });
+    const ok = normalizeCard(add);
     expect(ok.elements.action).toBe('add');
-    expect(ok.vocabVersion).toBe(3);
+    // A card that arrives stamped 3 stays 3; an older stamp is raised to
+    // the edition that introduced adding; a new card gets the current one.
+    expect(normalizeCard({ ...add, vocabVersion: 3 }).vocabVersion).toBe(3);
+    expect(normalizeCard({ ...add, vocabVersion: 1 }).vocabVersion).toBe(3);
+    expect(ok.vocabVersion).toBeGreaterThanOrEqual(3);
     expect(normalizeCard(raw({ action: 'add', scope: 'patient-summary', signature: 'verified-email' }))).toBeNull();
     expect(normalizeCard(raw({ scope: 'document', signature: 'verified-email' }))).toBeNull();
     expect(normalizeCard(raw({ action: 'add', scope: 'document', signature: 'unverified' }))).toBeNull();

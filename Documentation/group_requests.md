@@ -545,6 +545,7 @@ RFC 9635 §8 leaves the fields inside an access object to its `type` and recomme
 - `actions`: `read`, or `notify` for `notification-only`, or `add` with `datatypes: ["document"]` (§10.12). An `add` access object also carries a `document` descriptor: `{ kind, title, mediaType, size, sha256 }`. `kind` is a small fixed list (`radiology-report`, `lab-report`, `visit-note`, `discharge-summary`, `imaging`, `other`), and `title` is size-capped free text, treated as data. A single access object can't mix `add` with `read`.
 - Unknown values are rejected with `invalid_request`, never coerced (the `normalizeCard` philosophy).
 - The type carries the policy vocabulary edition (`…:v1` ↔ `POLICY_VOCAB_VERSION` mapping recorded in `Policy_Vocab_Changelog.md`). A vocabulary bump that changes the type's semantics mints `…:v2`.
+- `urn:maia:access:record:v2` (vocabulary v4, December 2026) is that next type: one or more record categories or verified documents in `datatypes`, the actions `read` and `ask`, and an optional `period`, `question` and `form`. It is specified in [Blinded_Notary_Spec.md](Blinded_Notary_Spec.md) §3.2.1 and parsed by `server/request-vocabulary.js`. The request endpoint accepts only `…:v1` until the resource server can serve each category.
 
 ### 10.4 Key proofing: RFC 9421 `httpsig`
 
