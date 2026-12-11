@@ -117,9 +117,12 @@ describe('a v2 access request', () => {
     expect(parseAccessV2(ok(over)).ok).toBe(false);
   });
 
-  it('the request endpoint does not accept it yet (the resource server cannot serve categories)', () => {
-    const body = { access_token: { access: [ok()] }, client: { key: { proof: 'httpsig', jwk: {} } } };
-    expect(() => parseGrantRequest(body)).toThrow(/access type must be urn:maia:access:record:v1/);
+  it('the request endpoint reads it with the same rules (gnap-categories.test.js follows it to the resource server)', () => {
+    const body = (access) => ({ access_token: { access: [access] }, client: { key: { proof: 'httpsig', jwk: {} } } });
+    // A request the vocabulary refuses is refused for the vocabulary's reason, before the client is looked at.
+    expect(() => parseGrantRequest(body(ok({ datatypes: ['everything'] })))).toThrow(/datatypes must be one or more of/);
+    expect(() => parseGrantRequest(body(ok()))).toThrow(/client\.key\.jwk must be a public Ed25519 JWK/);
+    expect(() => parseGrantRequest(body(ok({ type: 'urn:maia:access:record:v9' })))).toThrow(/access type must be urn:maia:access:record:v1 or urn:maia:access:record:v2/);
   });
 
   it('becomes an evaluator request with one scope per datatype', () => {
@@ -395,6 +398,10 @@ describe.each(EDITIONS)('deciding a grant, edition "%s"', (edition) => {
     // The rules allow it, but there is nothing verified to send yet, so it asks.
     const labs = { party: { type: 'anyone' }, purpose: 'clinical', scopes: ['lab-results'], signature: 'verified-email', payment: 'none' };
     expect(decideGrant(doc, labs)).toEqual({ outcome: 'ask', policyId: null, reason: 'no-artifact' });
+    // With the patient's Lab Results list in storage (gnap/records.js), the rule shares it.
+    expect(decideGrant(doc, labs, { has: (scope) => scope === 'lab-results' }).outcome).toBe('allow');
+    expect(decideGrant(doc, { ...labs, scopes: ['lab-results', 'procedures'] }, { has: (scope) => scope === 'lab-results' }))
+      .toEqual({ outcome: 'ask', policyId: null, reason: 'no-artifact' });
     const summary = { ...labs, scopes: ['patient-summary'] };
     expect(decideGrant(doc, summary).outcome).toBe('allow');
   });

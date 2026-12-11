@@ -182,7 +182,8 @@
         <div class="col" style="min-width: 0">
           <div class="text-body2">
             <strong>{{ reqWho(r) }}</strong>
-            <span class="text-grey-8"> asked for {{ reqScopeLabel(r.resource) }}</span>
+            <span v-if="r.what" class="text-grey-8"> asked {{ r.action === 'ask' ? 'a question about' : 'for' }} your {{ r.what }}</span>
+            <span v-else class="text-grey-8"> asked for {{ reqScopeLabel(r.resource) }}</span>
             <span v-if="r.purpose && r.purpose !== 'any'" class="text-grey-8"> for {{ r.purpose }} use</span>
             <span class="text-caption text-grey-6"> · {{ r.groupName }}</span>
           </div>
@@ -822,6 +823,9 @@ interface LoggedRequest {
   requester: { name?: string; email?: string; organization?: string | null } | null;
   purpose: string;
   resource: string;
+  // A request that names record categories: what it asked for, in words.
+  what?: string;
+  action?: string;
   status: string;
   autonomous: boolean;
   decidedBySentence: string | null;

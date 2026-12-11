@@ -72,7 +72,7 @@
 
       <div v-for="r in ordered" :key="r.id" class="rp__item" :class="{ 'rp__item--pending': r.status === 'pending' }">
         <div class="row items-center no-wrap">
-          <q-badge :color="STATUS[r.status]?.color || 'grey'" :label="r.document && r.status === 'accepted' ? 'Accepted' : (STATUS[r.status]?.label || r.status)" />
+          <q-badge :color="STATUS[r.status]?.color || 'grey'" :label="r.status === 'accepted' && (r.document || r.action === 'ask') ? (r.document ? 'Accepted' : 'Answered') : (STATUS[r.status]?.label || r.status)" />
           <span class="text-caption text-grey-7 q-ml-sm">{{ when(r.receivedAt) }} · {{ r.groupName || 'Direct request' }}</span>
         </div>
         <div class="q-mt-xs">
@@ -83,7 +83,16 @@
             wants to add <strong>{{ kindLabel(r.document.kind) }}</strong><template v-if="r.document.title">: “{{ r.document.title }}”</template>
             for <strong>{{ purposeLabel(r.purpose) }}</strong>.
           </template>
-          <template v-else>asks for <strong>{{ scopeLabel(r.resource) }}</strong> for <strong>{{ purposeLabel(r.purpose) }}</strong>.</template>
+          <!-- A request that names record categories; a question is quoted. -->
+          <template v-else-if="r.what && r.action === 'ask'">
+            asks a question about your <strong>{{ r.what }}</strong> for <strong>{{ purposeLabel(r.purpose) }}</strong>: “{{ r.question }}”
+          </template>
+          <template v-else-if="r.what">
+            asks for your <strong>{{ r.what }}</strong> for <strong>{{ purposeLabel(r.purpose) }}</strong>.
+          </template>
+          <template v-else>
+            asks for <strong>{{ scopeLabel(r.resource) }}</strong> for <strong>{{ purposeLabel(r.purpose) }}</strong>.
+          </template>
         </div>
         <div v-if="r.document" class="text-caption text-grey-7 q-mt-xs">
           <q-icon name="description" size="14px" /> {{ TYPE_WORDS[r.document.mediaType || ''] || 'File' }}, {{ sizeText(r.document.size) }}
@@ -126,8 +135,10 @@
           </q-btn>
         </div>
         <div v-else-if="r.status === 'pending'" class="q-mt-sm q-gutter-sm">
-          <q-btn dense unelevated no-caps size="sm" color="primary" label="Share" :loading="busyId === r.id" @click="decide(r, 'accept')">
-            <q-tooltip>Share your privacy-filtered {{ scopeLabel(r.resource) }}. Names are replaced before anything leaves.</q-tooltip>
+          <q-btn dense unelevated no-caps size="sm" color="primary" :label="r.what && r.action === 'ask' ? 'Answer' : 'Share'" :loading="busyId === r.id" @click="decide(r, 'accept')">
+            <q-tooltip v-if="r.what && r.action === 'ask'">Your MAIA answers this question from your {{ r.what }}, using a private AI. {{ namesNote(r) }}</q-tooltip>
+            <q-tooltip v-else-if="r.what">Share your {{ r.what }}. {{ namesNote(r) }}</q-tooltip>
+            <q-tooltip v-else>Share your privacy-filtered {{ scopeLabel(r.resource) }}. Names are replaced before anything leaves.</q-tooltip>
           </q-btn>
           <q-btn dense flat no-caps size="sm" color="grey-8" label="Decline" :disable="busyId === r.id" @click="decide(r, 'decline')">
             <q-tooltip>They are told the request was declined.</q-tooltip>
@@ -350,6 +361,13 @@ interface RequestRow {
   fromAlias?: string | null;
   requester?: { name?: string | null; email?: string | null; emailVerified?: boolean } | null;
   resource: string;
+  action?: string;
+  // A request that names record categories: what it asks for in words, its
+  // question, and whether "Share" releases real names or made-up ones.
+  datatypes?: string[];
+  what?: string;
+  question?: string | null;
+  formIfShared?: 'identified' | 'pseudonymized';
   purpose: string;
   payload?: unknown;
   receivedAt: string;
@@ -407,6 +425,9 @@ const post = (url: string, body: Record<string, unknown> = {}) => fetch(url, {
 });
 
 const scopeLabel = (v: string) => SCOPE_OPTIONS.find((o) => o.value === v)?.label || v;
+const namesNote = (r: RequestRow) => (r.formIfShared === 'identified'
+  ? 'They see real names, because you invited them.'
+  : 'Names are replaced before anything leaves.');
 const purposeLabel = (v: string) => (PURPOSE_OPTIONS.find((o) => o.value === v)?.label || v).toLowerCase();
 const when = (iso: string) => { try { return new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch { return iso; } };
 
@@ -558,9 +579,12 @@ const ruleCard = (r: RequestRow, choice: RuleChoice): PolicyCard => {
       party: member ? { type: 'group', groupId: r.groupId || '', groupName: r.groupName || '' } : { type: 'anyone' },
       // A document: an add card (vocabulary v3), never weaker than a verified email.
       ...(r.document ? { action: 'add' as const } : {}),
+      // A question about record categories: a rule about answering (vocabulary v4).
+      ...(r.datatypes?.length && r.action === 'ask' ? { action: 'ask' as const } : {}),
       purpose: (r.purpose || 'any') as PolicyCard['elements']['purpose'],
-      scope: (r.document ? 'document' : r.resource) as PolicyCard['elements']['scope'],
-      filtered: true,
+      scope: (r.document ? 'document' : r.datatypes?.length ? 'categories' : r.resource) as PolicyCard['elements']['scope'],
+      ...(r.datatypes?.length ? { categories: r.datatypes } : {}),
+      filtered: r.formIfShared !== 'identified',
       signature: member ? 'group-member' : (r.requester?.emailVerified || r.document ? 'verified-email' : 'unverified'),
       payment: (r.gnapPayment?.type || 'none') as PolicyCard['elements']['payment']
     }
