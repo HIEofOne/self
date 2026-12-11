@@ -89,6 +89,7 @@ Chat provider keys (`ANTHROPIC_API_KEY`, `CHATGPT_API_KEY`, `DEEPSEEK_API_KEY`) 
 | `DIGITALOCEAN_TOKEN` | `dop_v1_...` | Required for DO API calls |
 | `SPACES_AWS_ACCESS_KEY_ID` | `DO00...` | Same as production |
 | `SPACES_AWS_SECRET_ACCESS_KEY` | `f1Ru...` | Same as production |
+| `SPACES_BUCKET` | `maia-dev` | Separate bucket for local files. Unset, local runs use `maia`, the production bucket |
 
 For detailed environment documentation, see `Documentation/Environment.md`.
 

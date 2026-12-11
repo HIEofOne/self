@@ -2,7 +2,8 @@ node_modules/
 dist/
 *.log
 .env
-.env.local
+.env.*
+!.env.example
 .couchdb-droplet-credentials
 .DS_Store
 *.swp
