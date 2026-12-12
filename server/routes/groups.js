@@ -15,9 +15,10 @@
  */
 import { evaluatePolicies, evaluationOptionsFor, policySentence, normalizeCard, READ_SCOPES, POLICY_PURPOSES } from './policies.js';
 import { isLocalDevRequest } from '../utils/api-guard.js';
-import { applyPseudonymMapping } from '../privacyFilter.js';
+import { applyPseudonymMapping, summaryPatientName } from '../privacyFilter.js';
 import { medsAllergiesArtifact } from '../utils/summary-sections.js';
 import { recordPatientDecision as recordGnapDecision, stopSharing as stopGnapSharing, MAX_REPLY } from '../gnap/store.js';
+import { isThreadId } from '../gnap/grants.js';
 import { settleGrantPayment } from '../gnap/payments.js';
 import { forgetRequester } from '../gnap/instances.js';
 import { isVerified as emailTokenVerified } from '../emailVerification.js';
@@ -3788,8 +3789,8 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
       // options, from the rules as they are now (policy-explain.js).
       const explained = new Map();
       const waiting = mine.filter((r) => r.status === 'pending' && r.gnapGrant && !r.document);
+      const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
       if (waiting.length && typeof gnapHooks.explainRequest === 'function') {
-        const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
         for (const r of waiting) {
           const x = userDoc ? await gnapHooks.explainRequest(r, userDoc).catch(() => null) : null;
           if (x) explained.set(r._id, x);
@@ -3823,6 +3824,8 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           } : {}),
           ...(explained.has(r._id) ? { explain: explained.get(r._id) } : {}),
           payload: r.payload,
+          // The conversation it belongs to (spec §3.2.3), when the requester's client named one.
+          thread: r.thread || null,
           receivedAt: r.receivedAt,
           status: r.status,
           route: r.route || null,
@@ -3840,7 +3843,8 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           } : null,
           aiSummary: r.aiSummary || null
         }));
-      res.json({ success: true, requests });
+      // The patient's name as their summary gives it: for the Mobile Preview's physician phone.
+      res.json({ success: true, requests, patientName: summaryPatientName(userDoc?.patientSummary) || null });
     } catch (error) {
       console.error('[user-groups] requests list failed:', error);
       res.status(500).json({ success: false, error: 'Failed to load requests' });
@@ -3968,45 +3972,95 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
     ].join('\n')).catch((e) => console.warn('[gnap] answer-ready email failed:', e?.message || e));
   };
 
+  /**
+   * A request the patient can send something on: theirs, direct, not a
+   * document, still waiting or shared. → { reqDoc } or { status, error }.
+   */
+  const openForEntry = async (req, userId) => {
+    const reqDoc = await cloudant.getDocument(AS_REQUESTS_DB, req.params.id).catch(() => null);
+    if (!reqDoc || reqDoc.type !== 'as_request' || reqDoc.userId !== userId) return { status: 404, error: 'Request not found' };
+    if (!reqDoc.gnapGrant || reqDoc.route !== 'gnap-direct' || reqDoc.document || !['pending', 'accepted'].includes(reqDoc.status)) {
+      return { status: 409, error: 'NOT_OPEN' };
+    }
+    return { reqDoc };
+  };
+  /** The words of an entry, checked: 1 to MAX_REPLY characters. An optional conversation id. */
+  const entryInput = (body) => {
+    const text = typeof body?.text === 'string' ? body.text.replace(/\r\n/g, '\n').trim() : '';
+    if (!text || text.length > MAX_REPLY) return { error: `A message is 1 to ${MAX_REPLY} characters` };
+    if (body?.thread !== undefined && body.thread !== null && !isThreadId(body.thread)) return { error: 'thread is not a conversation id' };
+    return { text, thread: body?.thread || null };
+  };
+  /** The patient's row follows the grant: what they sent, and the decision when it answered a waiting request. */
+  const recordEntry = async (reqDoc, out, rowEntry, userId, req, type) => {
+    const at = out.entry.at;
+    reqDoc.replies = [...(Array.isArray(reqDoc.replies) ? reqDoc.replies : []), { at, ...rowEntry, ...(out.entry.thread ? { thread: out.entry.thread } : {}) }];
+    if (out.decided) {
+      reqDoc.status = 'accepted';
+      reqDoc.decidedAt = at;
+      reqDoc.replyOnly = true;
+    }
+    await cloudant.saveDocument(AS_REQUESTS_DB, reqDoc);
+    // The words themselves are not logged.
+    auditLog.logEvent({ type, userId, ip: req.ip, details: { grant: reqDoc.gnapGrant, decided: out.decided } });
+    if (out.decided) {
+      await settleGrantPayment(cloudant, reqDoc.gnapGrant, 'accepted');
+      tellRequesterAnswered(out.grant);
+    }
+  };
+
   // The patient writes back in their own words (Blinded_Notary_Spec.md
   // Step 7). On a waiting request the reply is the answer, and nothing from
   // the records is released; on a shared one it is added to what is read.
   // It leaves only from the resource server, like everything else (I-31).
+  // `thread` puts it in another conversation than the request's own (§3.2.3).
   app.post('/api/user-groups/requests/:id/reply', async (req, res) => {
     const userId = requireMatchingUser(req, res);
     if (!userId) return;
     try {
-      const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
-      if (!text || text.length > MAX_REPLY) {
-        return res.status(400).json({ success: false, error: `A reply is 1 to ${MAX_REPLY} characters` });
-      }
-      const reqDoc = await cloudant.getDocument(AS_REQUESTS_DB, req.params.id).catch(() => null);
-      if (!reqDoc || reqDoc.type !== 'as_request' || reqDoc.userId !== userId) {
-        return res.status(404).json({ success: false, error: 'Request not found' });
-      }
-      if (!reqDoc.gnapGrant || reqDoc.route !== 'gnap-direct' || reqDoc.document || !['pending', 'accepted'].includes(reqDoc.status)) {
-        return res.status(409).json({ success: false, error: 'NOT_OPEN' });
-      }
-      const out = typeof gnapHooks.patientReply === 'function' ? await gnapHooks.patientReply(reqDoc.gnapGrant, text) : { ok: false, error: 'NOT_OPEN' };
+      const input = entryInput(req.body);
+      if (input.error) return res.status(400).json({ success: false, error: input.error });
+      const found = await openForEntry(req, userId);
+      if (found.error) return res.status(found.status).json({ success: false, error: found.error });
+      const { reqDoc } = found;
+      const out = typeof gnapHooks.patientReply === 'function'
+        ? await gnapHooks.patientReply(reqDoc.gnapGrant, input.text, { thread: input.thread }) : { ok: false, error: 'NOT_OPEN' };
       if (!out.ok) return res.status(409).json({ success: false, error: out.error });
-      const at = out.grant.replies[out.grant.replies.length - 1].at;
-      reqDoc.replies = [...(Array.isArray(reqDoc.replies) ? reqDoc.replies : []), { at, text }];
-      if (out.decided) {
-        reqDoc.status = 'accepted';
-        reqDoc.decidedAt = at;
-        reqDoc.replyOnly = true;
-      }
-      await cloudant.saveDocument(AS_REQUESTS_DB, reqDoc);
-      // The words themselves are not logged.
-      auditLog.logEvent({ type: 'gnap_replied', userId, ip: req.ip, details: { grant: reqDoc.gnapGrant, decided: out.decided } });
-      if (out.decided) {
-        await settleGrantPayment(cloudant, reqDoc.gnapGrant, 'accepted');
-        tellRequesterAnswered(out.grant);
-      }
+      await recordEntry(reqDoc, out, { text: input.text }, userId, req, 'gnap_replied');
       return res.json({ success: true, status: reqDoc.status, replyOnly: !!reqDoc.replyOnly, replies: reqDoc.replies });
     } catch (e) {
       console.error('[groups] reply failed:', e?.message || e);
       return res.status(500).json({ success: false, error: 'Reply failed' });
+    }
+  });
+
+  // The patient asks their MAIA twin in front of the requester ("Ask MAIA",
+  // Blinded_Notary_Spec.md Step 7): the requester sees the question and the
+  // twin's answer, which an AI writes from the categories the words name,
+  // in the form this requester may be told. The patient's own choice, so
+  // no rule is consulted; on a waiting request it is the answer, as a reply
+  // is. The question is kept; the answer is held in memory, never stored.
+  app.post('/api/user-groups/requests/:id/ask', async (req, res) => {
+    const userId = requireMatchingUser(req, res);
+    if (!userId) return;
+    try {
+      const input = entryInput(req.body);
+      if (input.error) return res.status(400).json({ success: false, error: input.error });
+      const found = await openForEntry(req, userId);
+      if (found.error) return res.status(found.status).json({ success: false, error: found.error });
+      const { reqDoc } = found;
+      const out = typeof gnapHooks.patientAsk === 'function'
+        ? await gnapHooks.patientAsk(reqDoc.gnapGrant, { text: input.text, thread: input.thread }) : { ok: false, error: 'NO_ANSWERS' };
+      if (!out.ok) {
+        const status = ['NOT_OPEN', 'TOO_LATE', 'TOO_MANY'].includes(out.error) ? 409
+          : ['NOT_A_QUESTION', 'NOTHING_ON_FILE'].includes(out.error) ? 422 : 503;
+        return res.status(status).json({ success: false, error: out.error, ...(out.what ? { what: out.what } : {}) });
+      }
+      await recordEntry(reqDoc, out, { kind: 'twin', question: out.entry.question }, userId, req, 'gnap_patient_asked');
+      return res.json({ success: true, status: reqDoc.status, replyOnly: !!reqDoc.replyOnly, entry: out.entry });
+    } catch (e) {
+      console.error('[groups] ask failed:', e?.message || e);
+      return res.status(500).json({ success: false, error: 'Asking failed' });
     }
   });
 

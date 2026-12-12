@@ -4,8 +4,8 @@
       <div class="col">
         <div class="text-subtitle2">Mobile Preview</div>
         <div class="text-caption text-grey-7">
-          Each request is a short conversation between the physician, your MAIA twin and you. Each phone scrolls left and right on its own.
-          Both entry boxes work: the physician's sends a real request to your MAIA, and yours replies in your own words.
+          A conversation between the physician, your MAIA twin and you, as in an exam room. Each phone pages through the conversations on its own, and + starts a new one.
+          Each Send asks whether it goes to the other person or to MAIA. Both phones are real: the physician's sends real requests to your MAIA.
         </div>
       </div>
       <q-input v-model="clinician" dense outlined class="mp__name" label="Physician's name" maxlength="60" :disable="!!known" @blur="saveClinician">
@@ -17,7 +17,7 @@
       <div v-for="side in SIDES" :key="side" class="mp__col">
         <div class="mp__who">
           <template v-if="side === 'patient'"><strong>Patient</strong> · you</template>
-          <template v-else><strong>Physician</strong><template v-if="shown(side)"> · {{ nameOf(shown(side)!) }}</template></template>
+          <template v-else><strong>Physician</strong> · {{ askingAs }}</template>
         </div>
         <div class="mp__fit" :style="fitStyle">
           <div class="mp__phone" :style="phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
@@ -29,125 +29,160 @@
                   <div class="mp__apptitle">{{ titleOf(side) }}</div>
                   <div class="mp__appsub">{{ subtitleOf(side) }}</div>
                 </div>
-                <div v-if="rows.length > 1" class="mp__pager">
-                  <button type="button" class="mp__nav" :disabled="at[side] <= 0" aria-label="Earlier request" @click="goTo(side, at[side] - 1)"><q-icon name="chevron_left" size="22px" /></button>
-                  <span>{{ at[side] + 1 }} of {{ rows.length }}</span>
-                  <button type="button" class="mp__nav" :disabled="at[side] >= rows.length - 1" aria-label="Later request" @click="goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
+                <div class="mp__pager">
+                  <template v-if="pagesOf(side).length > 1">
+                    <button type="button" class="mp__nav" :disabled="at[side] <= 0" aria-label="Earlier conversation" @click="goTo(side, at[side] - 1)"><q-icon name="chevron_left" size="22px" /></button>
+                    <span>{{ at[side] + 1 }} of {{ pagesOf(side).length }}</span>
+                    <button type="button" class="mp__nav" :disabled="at[side] >= pagesOf(side).length - 1" aria-label="Later conversation" @click="goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
+                  </template>
+                  <button type="button" class="mp__nav mp__plus" :disabled="!canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
+                    <q-icon name="add" size="22px" />
+                    <q-tooltip v-if="!canStart(side)">{{ side === 'patient' ? 'A new conversation needs a physician who can still read what you send.' : 'Asking needs your request link (Requests tab).' }}</q-tooltip>
+                  </button>
                 </div>
               </div>
 
               <div class="mp__viewport">
-                <div v-if="!rows.length" class="mp__empty">
+                <div v-if="!pagesOf(side).length" class="mp__empty">
                   <q-icon :name="side === 'patient' ? 'forum' : 'chat_bubble_outline'" size="40px" color="grey-5" />
-                  <div>{{ side === 'patient' ? 'No requests yet.' : 'Nothing asked yet.' }}</div>
-                  <div class="mp__n">{{ side === 'patient' ? 'When a physician asks, the conversation appears here.' : 'Type a question below to ask this patient\'s MAIA twin.' }}</div>
+                  <div>{{ side === 'patient' ? 'No conversations yet.' : 'Nothing asked yet.' }}</div>
+                  <div class="mp__n">{{ side === 'patient' ? 'When a physician writes or asks, the conversation appears here.' : `Type below to write to ${patientLabel} or to ask their MAIA twin.` }}</div>
                 </div>
-                <div :ref="trackRef[side]" class="mp__track" @scroll.passive="onScroll(side)" @pointerdown="onDown(side, $event)">
-                  <section v-for="r in rows" :key="r.id" class="mp__page">
-                    <!-- The request and the responses: who wrote each one, and whether a person or the model did -->
-                    <div v-for="b in bubblesOf(r, side)" :key="b.key" class="mp__msg" :class="b.mine ? 'mp__msg--mine' : 'mp__msg--theirs'">
-                      <div class="mp__label">
-                        <q-icon :name="b.icon" size="15px" />
-                        <span>{{ b.label }}</span><span v-if="b.tag" class="mp__tag">{{ b.tag }}</span><span v-if="b.at" class="mp__label-time">{{ timeOf(b.at) }}</span>
-                      </div>
-                      <div class="mp__bubble" :class="b.model ? 'mp__bubble--model' : 'mp__bubble--human'">
-                        <template v-if="b.records">
-                          <div v-for="p in b.records" :key="p.datatype" class="mp__rec">
-                            <div class="mp__rec-title">{{ p.label }} <span>{{ p.count }} {{ p.count === 1 ? 'entry' : 'entries' }}</span></div>
-                            <div v-if="p.text" class="mp__rec-text" v-html="answerToHtml(p.text)"></div>
-                            <div v-else class="mp__rec-text">No entries in the period asked for.</div>
-                          </div>
-                        </template>
-                        <div v-else-if="b.html" v-html="b.html"></div>
-                        <template v-else>{{ b.text }}</template>
-                      </div>
-                      <div v-if="b.caption" class="mp__cap">{{ b.caption }}</div>
+                <div :ref="trackRef[side]" class="mp__track" @scroll.passive="onScroll(side)" @pointerdown="onDown(side, $event)" @click="onPageLink">
+                  <section v-for="c in pagesOf(side)" :key="c.id" class="mp__page">
+                    <div v-if="c.blank" class="mp__blank">
+                      <q-icon name="add_comment" size="36px" color="grey-5" />
+                      <div>New conversation</div>
+                      <div class="mp__n">{{ side === 'patient' ? `Write to ${c.physician || 'the physician'} or ask your twin below.` : `Write to ${patientLabel} or ask their twin below.` }}</div>
                     </div>
-
-                    <!-- Status, alerts and prompts: small, and never drawn like a message -->
-                    <div class="mp__notes">
-                      <div v-for="(n, i) in notesOf(r, side)" :key="i" class="mp__n" :class="`mp__n--${n.tone}`">
-                        <q-spinner-dots v-if="n.spin" size="16px" class="mp__n-icon" />
-                        <q-icon v-else-if="n.icon" :name="n.icon" size="15px" class="mp__n-icon" />
-                        <span>{{ n.text }}<template v-if="n.since"> · {{ elapsed(n.since) }}</template></span>
+                    <template v-for="it in itemsOf(c, side)" :key="it.key">
+                      <!-- A message: who wrote it, to whom, and whether a person or the twin did -->
+                      <div v-if="it.bubble" class="mp__msg" :class="it.bubble.mine ? 'mp__msg--mine' : 'mp__msg--theirs'">
+                        <div class="mp__label">
+                          <q-icon :name="it.bubble.icon" size="15px" />
+                          <span>{{ it.bubble.label }}</span><span v-if="it.bubble.tag" class="mp__tag">{{ it.bubble.tag }}</span><span v-if="it.bubble.at" class="mp__label-time">{{ timeOf(it.bubble.at) }}</span>
+                        </div>
+                        <div class="mp__bubble" :class="it.bubble.model ? 'mp__bubble--model' : 'mp__bubble--human'">
+                          <template v-if="it.bubble.records">
+                            <div v-for="p in it.bubble.records" :key="p.datatype" class="mp__rec">
+                              <div class="mp__rec-title">{{ p.label }} <span>{{ p.count }} {{ p.count === 1 ? 'entry' : 'entries' }}</span></div>
+                              <div v-if="p.text" class="mp__rec-text" v-html="richText(p.text)"></div>
+                              <div v-else class="mp__rec-text">No entries in the period asked for.</div>
+                            </div>
+                          </template>
+                          <div v-else-if="it.bubble.html" v-html="it.bubble.html"></div>
+                          <template v-else>{{ it.bubble.text }}</template>
+                        </div>
+                        <div v-if="it.bubble.caption" class="mp__cap">{{ it.bubble.caption }}</div>
                       </div>
-                    </div>
 
-                    <!-- The patient's choices -->
-                    <template v-if="side === 'patient' && r.status === 'pending' && r.route && !r.document">
-                      <div class="mp__actions">
-                        <button type="button" class="mp__btn mp__btn--primary" :disabled="busyId === r.id" @click="decide(r, 'accept')">{{ onceLabel(r) }}</button>
-                        <button v-for="(o, i) in optionsOf(r, 'less')" :key="`less${i}`" type="button" class="mp__btn mp__btn--outline" :disabled="busyId === r.id" @click="decide(r, 'accept', o.scopes)">{{ o.label }}</button>
-                        <div class="mp__pair">
-                          <button type="button" class="mp__btn mp__btn--plain" :disabled="busyId === r.id" @click="decide(r, 'decline')">Decline</button>
-                          <button type="button" class="mp__btn mp__btn--plain mp__btn--danger" :disabled="busyId === r.id" @click="decide(r, 'block')">Ignore</button>
+                      <!-- A note on its own: small, never drawn like a message -->
+                      <div v-else-if="it.note" class="mp__notes">
+                        <div class="mp__n" :class="`mp__n--${it.note.tone}`">
+                          <q-icon v-if="it.note.icon" :name="it.note.icon" size="15px" class="mp__n-icon" /><span>{{ it.note.text }}</span>
                         </div>
                       </div>
-                      <!-- A rule MAIA suggests: boxed and square, apart from the conversation -->
-                      <div v-for="(o, i) in optionsOf(r, 'rule')" :key="`rule${i}`" class="mp__policy">
-                        <div class="mp__policy-head"><q-icon name="policy" size="16px" /> Suggested rule</div>
-                        <div class="mp__policy-rule">“{{ o.sentence }}”</div>
-                        <div v-if="o.broad" class="mp__policy-warn">No identity check: it covers anyone who has your request link.</div>
-                        <template v-if="confirming === `${r.id}:${i}`">
-                          <div class="mp__policy-warn">Add it? Later requests like this one are then answered without asking you.<template v-if="sharingOff"> Sharing is turned off now, so that starts when you turn sharing on.</template></div>
-                          <div v-if="ruleError" class="mp__n mp__n--error">{{ ruleError }}</div>
-                          <div class="mp__pair">
-                            <button type="button" class="mp__btn mp__btn--primary" :disabled="ruleSaving" @click="saveRule(r, o)">Add rule and {{ r.action === 'ask' ? 'answer' : 'share' }}</button>
-                            <button type="button" class="mp__btn mp__btn--plain" :disabled="ruleSaving" @click="confirming = ''">Cancel</button>
-                          </div>
-                        </template>
-                        <button v-else type="button" class="mp__btn mp__btn--outline" :disabled="busyId === r.id" @click="openRule(`${r.id}:${i}`)">{{ o.label }}</button>
-                      </div>
-                      <div class="mp__n mp__n--plain">{{ r.formIfShared === 'identified' ? 'They see real names, because you invited them.' : 'Names are replaced before anything from your records leaves.' }}</div>
-                    </template>
-                    <div v-if="side === 'patient' && r.status === 'pending' && (r.document || !r.route)" class="mp__n mp__n--plain mp__n--hint">Decide this one in the Requests tab.</div>
-                    <div v-if="side === 'patient' && error && errorRow === r.id" class="mp__n mp__n--error">{{ error }}</div>
 
-                    <!-- The physician's own waiting request can be taken back -->
-                    <div v-if="side === 'physician' && mineByRow.get(r.id)?.status === 'waiting' && seen(r) === 'waiting'" class="mp__actions">
-                      <button type="button" class="mp__btn mp__btn--plain" @click="withdrawMine(r)">Withdraw this request</button>
-                    </div>
+                      <!-- What happened to a request, and what the patient can do: right below it -->
+                      <template v-else-if="it.row">
+                        <div v-if="notesOf(it.row, side).length" class="mp__notes">
+                          <div v-for="(n, i) in notesOf(it.row, side)" :key="i" class="mp__n" :class="`mp__n--${n.tone}`">
+                            <q-spinner-dots v-if="n.spin" size="16px" class="mp__n-icon" />
+                            <q-icon v-else-if="n.icon" :name="n.icon" size="15px" class="mp__n-icon" />
+                            <span>{{ n.text }}<template v-if="n.since"> · {{ elapsed(n.since) }}</template></span>
+                          </div>
+                        </div>
+
+                        <template v-if="side === 'patient' && decidable(it.row)">
+                          <div class="mp__actions">
+                            <button type="button" class="mp__btn mp__btn--primary" :disabled="busyId === it.row.id" @click="decide(it.row, 'accept')">{{ onceLabel(it.row) }}</button>
+                            <button v-for="(o, i) in optionsOf(it.row, 'less')" :key="`less${i}`" type="button" class="mp__btn mp__btn--outline" :disabled="busyId === it.row.id" @click="decide(it.row, 'accept', o.scopes)">{{ o.label }}</button>
+                            <div class="mp__pair">
+                              <button type="button" class="mp__btn mp__btn--plain" :disabled="busyId === it.row.id" @click="decide(it.row, 'decline')">Decline</button>
+                              <button type="button" class="mp__btn mp__btn--plain mp__btn--danger" :disabled="busyId === it.row.id" @click="decide(it.row, 'block')">Ignore</button>
+                            </div>
+                          </div>
+                          <!-- A rule MAIA suggests: boxed and square, apart from the conversation -->
+                          <div v-for="(o, i) in optionsOf(it.row, 'rule')" :key="`rule${i}`" class="mp__policy">
+                            <div class="mp__policy-head"><q-icon name="policy" size="16px" /> Suggested rule</div>
+                            <div class="mp__policy-rule">“{{ o.sentence }}”</div>
+                            <div v-if="o.broad" class="mp__policy-warn">No identity check: it covers anyone who has your request link.</div>
+                            <template v-if="confirming === `${it.row.id}:${i}`">
+                              <div class="mp__policy-warn">Add it? Later requests like this one are then answered without asking you.<template v-if="sharingOff"> Sharing is turned off now, so that starts when you turn sharing on.</template></div>
+                              <div v-if="ruleError" class="mp__n mp__n--error">{{ ruleError }}</div>
+                              <div class="mp__pair">
+                                <button type="button" class="mp__btn mp__btn--primary" :disabled="ruleSaving" @click="saveRule(it.row, o)">Add rule and {{ it.row.action === 'ask' ? 'answer' : 'share' }}</button>
+                                <button type="button" class="mp__btn mp__btn--plain" :disabled="ruleSaving" @click="confirming = ''">Cancel</button>
+                              </div>
+                            </template>
+                            <button v-else type="button" class="mp__btn mp__btn--outline" :disabled="busyId === it.row.id" @click="openRule(`${it.row.id}:${i}`)">{{ o.label }}</button>
+                          </div>
+                          <div class="mp__n mp__n--plain mp__n--after">{{ it.row.formIfShared === 'identified' ? 'They see real names, because you invited them.' : 'Names are replaced before anything from your records leaves.' }}</div>
+                        </template>
+                        <div v-if="side === 'patient' && it.row.status === 'pending' && (it.row.document || !it.row.route)" class="mp__n mp__n--plain mp__n--after">Decide this one in the Requests tab.</div>
+                        <div v-if="side === 'patient' && error && errorRow === it.row.id" class="mp__n mp__n--error">{{ error }}</div>
+
+                        <!-- The physician's own waiting request can be taken back -->
+                        <div v-if="side === 'physician' && mineByRow.get(it.row.id)?.status === 'waiting' && seen(it.row) === 'waiting'" class="mp__actions">
+                          <button type="button" class="mp__btn mp__btn--plain" @click="withdrawMine(it.row)">Withdraw this {{ isMessage(it.row) ? 'message' : 'request' }}</button>
+                        </div>
+                      </template>
+                    </template>
                   </section>
                 </div>
-                <button v-if="fresh[side] && at[side] < rows.length - 1" type="button" class="mp__fresh" @click="goTo(side, rows.length - 1)">
-                  {{ fresh[side] === 1 ? 'New request' : `${fresh[side]} new requests` }} <q-icon name="chevron_right" size="16px" />
+                <button v-if="fresh[side] && at[side] < pagesOf(side).length - 1" type="button" class="mp__fresh" @click="goTo(side, pagesOf(side).length - 1)">
+                  {{ fresh[side] === 1 ? 'New conversation' : `${fresh[side]} new conversations` }} <q-icon name="chevron_right" size="16px" />
                 </button>
               </div>
 
-              <!-- The entry area: a question from the physician, a reply from the patient -->
+              <!-- The entry area: to the other person, or to MAIA, chosen on Send -->
               <div class="mp__composer">
                 <template v-if="side === 'physician'">
                   <div v-if="ask.stage === 'review' && ask.draft" class="mp__n mp__n--prompt">
                     <span>MAIA will ask for <strong>{{ draftWords(ask.draft) }}</strong>. {{ ask.draft.action === 'ask' ? 'It reworded your question: check it, then send.' : 'Your words go along as a message. Send when ready.' }}</span>
                     <button type="button" class="mp__link" :disabled="ask.busy" @click="cancelReview">Start over</button>
                   </div>
-                  <div v-if="ask.note" class="mp__n mp__n--warn">{{ ask.note }}</div>
+                  <div v-if="ask.note" class="mp__n mp__n--warn">
+                    <span>{{ ask.note }}</span>
+                    <button v-if="ask.offerMessage" type="button" class="mp__link" :disabled="ask.busy" @click="sendToPatient">Send it to {{ patientLabel }}</button>
+                  </div>
                   <div v-if="ask.error" class="mp__n mp__n--error">{{ ask.error }}</div>
                   <div class="mp__entry">
                     <textarea v-model="ask.text" class="mp__input" :rows="rowsFor(ask.text)" maxlength="1000" :disabled="!asId" :readonly="ask.busy"
-                              :placeholder="asId ? `Ask as ${askingAs}` : 'Asking needs your request link (Requests tab)'" aria-label="Ask this patient's MAIA twin"
-                              @keydown.enter.exact="onEnter($event, sendAsk)"></textarea>
-                    <button type="button" class="mp__send" :disabled="!ask.text.trim() || ask.busy || !asId" :aria-label="ask.stage === 'review' ? 'Send the request' : 'Draft the request'" @click="sendAsk">
+                              :placeholder="physicianPlaceholder" aria-label="Write to the patient or ask their MAIA twin"
+                              @input="ask.note = ''; ask.offerMessage = false" @keydown.enter.exact="onEnter($event, () => onSend('physician'))"></textarea>
+                    <button type="button" class="mp__send" :disabled="!ask.text.trim() || ask.busy || !asId" :aria-label="ask.stage === 'review' ? 'Send the request to MAIA' : 'Send'" @click="onSend('physician')">
                       <q-spinner v-if="ask.busy" size="18px" color="white" />
-                      <q-icon v-else :name="ask.stage === 'review' ? 'arrow_upward' : 'arrow_forward'" size="20px" />
-                    </button>
-                  </div>
-                </template>
-                <template v-else>
-                  <div v-if="canReply(shown('patient')) && shown('patient')!.status === 'pending' && reply.text.trim()" class="mp__n mp__n--prompt">
-                    <span>Sending this answers the request with your words only. Nothing from your records is sent.</span>
-                  </div>
-                  <div v-if="reply.error" class="mp__n mp__n--error">{{ reply.error }}</div>
-                  <div class="mp__entry">
-                    <textarea v-model="reply.text" class="mp__input" :rows="rowsFor(reply.text)" maxlength="1000" :disabled="!canReply(shown('patient'))" :readonly="reply.busy"
-                              :placeholder="replyPlaceholder" aria-label="Reply in your own words"
-                              @keydown.enter.exact="onEnter($event, sendReply)"></textarea>
-                    <button type="button" class="mp__send" :disabled="!reply.text.trim() || reply.busy || !canReply(shown('patient'))" aria-label="Send your reply" @click="sendReply">
-                      <q-spinner v-if="reply.busy" size="18px" color="white" />
                       <q-icon v-else name="arrow_upward" size="20px" />
                     </button>
                   </div>
                 </template>
+                <template v-else>
+                  <div v-if="say.busy && say.asking" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Your twin is writing the answer · {{ elapsed(say.since) }}</span></div>
+                  <div v-if="say.error" class="mp__n mp__n--error">{{ say.error }}</div>
+                  <div v-if="!patientChannel && pagesOf('patient').length" class="mp__n mp__n--plain">{{ noChannelWords }}</div>
+                  <div class="mp__entry">
+                    <textarea v-model="say.text" class="mp__input" :rows="rowsFor(say.text)" maxlength="1000" :disabled="!patientChannel" :readonly="say.busy"
+                              :placeholder="patientPlaceholder" aria-label="Write to the physician or ask your MAIA twin"
+                              @keydown.enter.exact="onEnter($event, () => onSend('patient'))"></textarea>
+                    <button type="button" class="mp__send" :disabled="!say.text.trim() || say.busy || !patientChannel" aria-label="Send" @click="onSend('patient')">
+                      <q-spinner v-if="say.busy" size="18px" color="white" />
+                      <q-icon v-else name="arrow_upward" size="20px" />
+                    </button>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Send: to the other person, or to MAIA -->
+              <div v-if="sheet[side]" class="mp__sheet-back" @click.self="sheet[side] = false">
+                <div class="mp__sheet" role="dialog" :aria-label="`Send to`">
+                  <div class="mp__sheet-title">Send to</div>
+                  <button v-for="o in sheetOptions(side)" :key="o.key" type="button" class="mp__sheet-opt" :disabled="o.disabled" @click="choose(side, o.key)">
+                    <q-icon :name="o.icon" size="22px" class="mp__sheet-icon" />
+                    <span class="mp__sheet-text"><span class="mp__sheet-label">{{ o.label }}</span><span class="mp__sheet-sub">{{ o.sub }}</span></span>
+                  </button>
+                  <button type="button" class="mp__sheet-cancel" @click="sheet[side] = false">Cancel</button>
+                </div>
               </div>
               <div class="mp__home"></div>
             </div>
@@ -156,33 +191,40 @@
         <div class="mp__note">{{ noteOf(side) }}</div>
       </div>
     </div>
+    <PdfViewerModal v-model="pdf.show" :file="pdf.file || undefined" :initial-page="pdf.page" />
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * Mobile Preview (a Workbook tab the patient turns on in More features): two phone screens, the patient's and the physician's, showing each request to this MAIA live as a short conversation between the physician, the MAIA twin and the patient.
+ * Mobile Preview (a Workbook tab the patient turns on in More features): two phone screens, the patient's and the physician's, showing a live three-way conversation between the physician, the patient's MAIA twin and the patient, as in an exam room.
  *
- * One request is one page: the request, what the twin answered, anything the
- * patient wrote back, then status lines and buttons. Each phone scrolls its
- * pages left and right on its own. Both entry areas are real. The
- * physician's drafts a request from typed words and sends it to this
- * patient's request endpoint with the browser GNAP client (src/gnap), as an
- * unverified requester; the patient's sends a reply in their own words
- * (POST …/requests/:id/reply). What the physician's phone shows is what the
- * server would tell the requester (GET …/requests/:id/requester-view): a
- * request the patient ignored still looks like waiting there.
+ * A conversation is a page: the requests one `maia_thread` names (spec
+ * §3.2.3), what the twin answered, and what the patient sent, in time
+ * order, each request's status lines and buttons right below it. Each phone
+ * pages on its own; + starts a new conversation. Every Send asks where it
+ * goes:
+ *   physician → MAIA     a request drafted from the words (src/gnap), sent on a second tap
+ *   physician → patient  a message: a `notify` request MAIA never answers
+ *   patient → physician  their own words (POST …/requests/:id/reply)
+ *   patient → MAIA       the twin answers from the records, and the physician sees it (POST …/requests/:id/ask)
+ * The physician's phone shows what the server would tell the requester
+ * (GET …/requests/:id/requester-view): a request the patient ignored still
+ * looks like waiting there.
  *
  * A bubble is white when a person wrote it and light gray when the twin
  * did; status, alerts and prompts are small and never drawn as bubbles; a
- * rule MAIA suggests is in a square box.
+ * rule MAIA suggests is in a square box. A page of the source file an
+ * answer cites, "(p. 12)", opens in the PDF viewer on either phone.
  */
 import { ref, computed, reactive, onMounted, onUnmounted, watch, nextTick, type ComponentPublicInstance } from 'vue';
+import { useQuasar } from 'quasar';
+import PdfViewerModal from './PdfViewerModal.vue';
 import { SCOPE_OPTIONS, PURPOSE_OPTIONS, type PolicyCard } from '../utils/policyCards';
 import { answerToHtml, draftWords } from '../gnap/requestForm';
 import {
   draftRequest, startRequest, loadRequests, loadInstance, saveRequest, poll, withdraw, readAnswer,
-  type SavedRequest, type SavedInstance, type Draft, type Answer
+  type SavedRequest, type SavedInstance, type Draft, type Answer, type PatientEntry
 } from '../gnap/client';
 import { syncRequestLog } from '../utils/requestLog';
 import { useFolderPdfs } from '../composables/useFolderPdfs';
@@ -190,12 +232,12 @@ import { useFolderPdfs } from '../composables/useFolderPdfs';
 const props = defineProps<{ userId: string }>();
 const emit = defineEmits<{ changed: [] }>();
 const { saveSharingPoliciesPdf } = useFolderPdfs();
+const $q = useQuasar();
 
 type Side = 'patient' | 'physician';
 const SIDES: Side[] = ['patient', 'physician'];
 
 interface ExplainOption { kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now'; label: string; sentence?: string; broad?: boolean; scopes?: string[]; card?: PolicyCard }
-interface Reply { at: string; text: string }
 interface Row {
   id: string;
   fromAlias?: string | null;
@@ -210,6 +252,8 @@ interface Row {
   explain?: { reasons: Array<{ code: string; sentence: string }>; options: ExplainOption[] };
   purpose: string;
   payload?: unknown;
+  /** The conversation the requester's client put it in (`maia_thread`). */
+  thread?: string | null;
   receivedAt: string;
   decidedAt?: string | null;
   status: string;
@@ -217,8 +261,8 @@ interface Row {
   autonomous?: boolean;
   decidedBySentence?: string | null;
   document?: { title: string } | null;
-  /** What the patient wrote back; `replyOnly` when that was the whole answer. */
-  replies?: Reply[];
+  /** What the patient sent: their own words, or a question they asked their twin. `replyOnly` when that was the whole answer. */
+  replies?: PatientEntry[];
   replyOnly?: boolean;
 }
 interface RecordPart { datatype: string; label: string; count: number; text: string }
@@ -231,28 +275,35 @@ interface RequesterView {
     form?: 'identified' | 'pseudonymized';
     basedOn?: Array<{ label: string; count: number }>;
     records?: RecordPart[];
-    replies?: Reply[];
+    replies?: PatientEntry[];
     attribution?: string;
   };
 }
-/** One message on a phone: who wrote it, and whether a person or the twin did. */
+/** One conversation: its requests, and what the patient sent into it (from any request of theirs). */
+interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; start: number; blank?: boolean; physician?: string }
+/** One message on a phone: who wrote it, to whom, and whether a person or the twin did. */
 interface Bubble {
-  key: string; mine: boolean; model: boolean; icon: string; label: string; tag?: string; at?: string | null;
+  mine: boolean; model: boolean; icon: string; label: string; tag?: string; at?: string | null;
   text?: string; html?: string; records?: RecordPart[]; caption?: string;
 }
-/** A status line, alert or prompt: small, below the messages. `since` adds a running time. */
+/** A status line, alert or prompt: small. `since` adds a running time. */
 interface Note { text: string; tone: 'plain' | 'wait' | 'ok' | 'warn' | 'off'; icon?: string; spin?: boolean; since?: string | null }
+/** A page is these, in time order. */
+interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note }
 
-/** The most requests kept side by side: the newest ones. */
-const MAX_ROWS = 40;
+/** The most requests kept: the newest ones. */
+const MAX_ROWS = 80;
 const LIVE_MS = 4000;
 const MAX_REPLIES = 10;
 /** A token is good for an hour: after that the requester can read nothing more of a request. */
 const READ_MS = 60 * 60 * 1000;
 /** The preview's own requests are kept apart from the request page's (`/r/<asId>`). */
 const STORE = 'preview';
+const ROW_PREFIX = 'asreq_gnap_';
 
 const rows = ref<Row[]>([]);
+const patientName = ref('');
+const patientLabel = computed(() => patientName.value || 'the patient');
 const views = reactive<Record<string, RequesterView | undefined>>({});
 const viewFor = new Map<string, string>(); // request id → what its view was loaded for
 const busyId = ref('');
@@ -265,21 +316,55 @@ const post = (url: string, body: Record<string, unknown> = {}) => fetch(url, {
   method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ userId: props.userId, ...body })
 });
+const ms = (iso?: string | null) => { const n = Date.parse(iso || ''); return Number.isFinite(n) ? n : 0; };
+const newThread = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+// ── Conversations ───────────────────────────────────────────────────────
+const isMessage = (r: Row) => r.resource === 'notification-only';
+/** A request is in the conversation its client named; one sent without a name is a conversation of its own, named by its grant. */
+const convOf = (r: Row) => r.thread || (r.id.startsWith(ROW_PREFIX) ? r.id.slice(ROW_PREFIX.length) : r.id);
+const convs = computed<Conv[]>(() => {
+  const map = new Map<string, Conv>();
+  const get = (id: string, t: number) => {
+    let c = map.get(id);
+    if (!c) { c = { id, rows: [], entries: [], start: t }; map.set(id, c); } else c.start = Math.min(c.start, t);
+    return c;
+  };
+  for (const r of rows.value) get(convOf(r), ms(r.receivedAt)).rows.push(r);
+  // What the patient sent goes where they sent it: its request's conversation, or the one they named.
+  for (const r of rows.value) (r.replies || []).forEach((e, i) => get(e.thread || convOf(r), ms(e.at)).entries.push({ row: r, e, i }));
+  return [...map.values()].sort((a, b) => a.start - b.start);
+});
+const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
+const physicianOf = (c: Conv | null) => (!c ? '' : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row) : c.physician || '');
+
+/** A conversation + just started on one phone: empty until something is sent in it. */
+const blank = reactive<Record<Side, { id: string; physician?: string } | null>>({ patient: null, physician: null });
+const pagesOf = (side: Side): Conv[] => {
+  const b = blank[side];
+  return b && !convs.value.some((c) => c.id === b.id)
+    ? [...convs.value, { id: b.id, rows: [], entries: [], start: Infinity, blank: true, physician: b.physician }]
+    : convs.value;
+};
 
 // ── Each phone is on its own page ───────────────────────────────────────
 const at = reactive<Record<Side, number>>({ patient: 0, physician: 0 });
-/** Requests that arrived while this phone was on an earlier page. */
+/** Conversations that started while this phone was on an earlier page. */
 const fresh = reactive<Record<Side, number>>({ patient: 0, physician: 0 });
 const tracks: Record<Side, HTMLElement | null> = { patient: null, physician: null };
 const trackRef: Record<Side, (el: Element | ComponentPublicInstance | null) => void> = {
   patient: (el) => { tracks.patient = el as HTMLElement | null; },
   physician: (el) => { tracks.physician = el as HTMLElement | null; }
 };
-const shown = (side: Side): Row | null => rows.value[at[side]] || null;
+const shown = (side: Side): Conv | null => pagesOf(side)[at[side]] || null;
 const place = (side: Side, i: number, smooth = true) => {
-  const n = Math.min(Math.max(0, i), Math.max(0, rows.value.length - 1));
+  const count = pagesOf(side).length;
+  const n = Math.min(Math.max(0, i), Math.max(0, count - 1));
   at[side] = n;
-  if (n >= rows.value.length - 1) fresh[side] = 0;
+  if (n >= count - 1) fresh[side] = 0;
   const el = tracks[side];
   if (el) el.scrollTo({ left: n * el.clientWidth, behavior: smooth && !reducedMotion ? 'smooth' : 'auto' });
 };
@@ -288,9 +373,10 @@ const onScroll = (side: Side) => {
   const el = tracks[side];
   if (!el || !el.clientWidth) return;
   const n = Math.round(el.scrollLeft / el.clientWidth);
-  if (n === at[side] || n < 0 || n >= rows.value.length) return;
+  const count = pagesOf(side).length;
+  if (n === at[side] || n < 0 || n >= count) return;
   at[side] = n;
-  if (n >= rows.value.length - 1) fresh[side] = 0;
+  if (n >= count - 1) fresh[side] = 0;
 };
 const reducedMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -323,13 +409,23 @@ const onUp = () => {
   place(d.side, n);
 };
 
+/** + : a new conversation on this phone. The patient's goes to the physician of the conversation they are on. */
+const canStart = (side: Side) => (side === 'physician' ? !!asId.value : !!channelFor(blankFor('patient')));
+const blankFor = (side: Side): Conv => ({ id: '', rows: [], entries: [], start: Infinity, blank: true, physician: side === 'patient' ? physicianOf(shown('patient')) : '' });
+const startNew = async (side: Side) => {
+  if (shown(side)?.blank) return;
+  blank[side] = { id: newThread(), ...(side === 'patient' ? { physician: physicianOf(shown('patient')) } : {}) };
+  if (side === 'physician') { cancelReview(); ask.note = ''; ask.error = ''; } else { say.error = ''; }
+  await nextTick();
+  place(side, pagesOf(side).length - 1);
+};
+
 // ── Words ───────────────────────────────────────────────────────────────
 const scopeLabel = (v: string) => SCOPE_OPTIONS.find((o) => o.value === v)?.label || v;
 const purposeLabel = (v: string) => {
   const label = (PURPOSE_OPTIONS.find((o) => o.value === v)?.label || v).toLowerCase();
   return /care|support|research|health|marketing/.test(label) ? label : `${label} use`;
 };
-const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
 const timeOf = (iso: string) => {
   try {
     const d = new Date(iso);
@@ -338,9 +434,9 @@ const timeOf = (iso: string) => {
   } catch { return ''; }
 };
 /** How long something has been pending, counting up each second. */
-const elapsed = (iso: string) => {
-  const s = Math.max(0, Math.floor((now.value - Date.parse(iso)) / 1000));
-  if (!Number.isFinite(s)) return '';
+const elapsed = (iso?: string | null) => {
+  const s = Math.max(0, Math.floor((now.value - ms(iso)) / 1000));
+  if (!iso || !Number.isFinite(s)) return '';
   const two = (n: number) => String(n).padStart(2, '0');
   if (s < 3600) return `${Math.floor(s / 60)}:${two(s % 60)}`;
   if (s < 86400) return `${Math.floor(s / 3600)}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`;
@@ -358,13 +454,16 @@ const requestText = (r: Row) => {
   const message = messageOf(r);
   if (r.question) return message && message !== r.question ? `${r.question}\n\n${message}` : r.question;
   if (message) return message;
-  return r.resource === 'notification-only' ? "I'd like to be in touch." : `Please share ${whatOf(r)}.`;
+  return isMessage(r) ? "I'd like to be in touch." : `Please share ${whatOf(r)}.`;
 };
 const requestCaption = (r: Row) => {
-  if (r.document || r.resource === 'notification-only') return `For ${purposeLabel(r.purpose)}`;
+  if (isMessage(r)) return '';
+  if (r.document) return `For ${purposeLabel(r.purpose)}`;
   return `${r.action === 'ask' ? 'A question about' : 'Asks for'} ${whatOf(r)} · for ${purposeLabel(r.purpose)}`;
 };
 const namesNote = (form?: string) => (form === 'identified' ? 'real names' : 'names replaced with made-up ones');
+/** An answer or list as HTML, with each page of the source file it cites as a link: "(p. 12)". */
+const richText = (text: string) => answerToHtml(text).replace(/\bp\.\s?(\d{1,5})\b/g, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`);
 
 // ── What the other phone shows ──────────────────────────────────────────
 /** The state on the requester's screen. Before the server says, a decided request is read from its status. */
@@ -375,58 +474,121 @@ const viewKey = (r: Row) => `${r.status}:${r.replies?.length || 0}`;
 const loadView = async (r: Row | null, again = false) => {
   if (!r || !r.route) return;
   const had = views[r.id]?.response;
-  // Loaded already, and nothing more can arrive: an answer can, until their phone has it or MAIA no longer holds it.
+  // An answer can still arrive until their phone has it or MAIA no longer holds it; so can the twin's answer to the patient.
   const answerDue = had?.type === 'answer' && !had.kept && (!had.collected || !!had.preparing);
-  if (!again && viewFor.get(r.id) === viewKey(r) && !answerDue) return;
+  const twinDue = (r.replies || []).some((e) => e.kind === 'twin' && !(had?.replies || []).some((x) => x.at === e.at));
+  if (!again && viewFor.get(r.id) === viewKey(r) && !answerDue && !twinDue) return;
   try {
     const res = await fetch(`/api/user-groups/requests/${encodeURIComponent(r.id)}/requester-view?${q()}`, { credentials: 'include' });
     const d = await res.json();
     if (res.ok && d.success && d.view) { views[r.id] = d.view; viewFor.set(r.id, viewKey(r)); }
   } catch { /* the next refresh tries again */ }
 };
-/** The pages in view on either phone, and the ones a swipe away. */
+/** The requests on the pages in view on either phone, and a swipe away, and the ones whose entries are there. */
 const loadViews = () => {
-  const want = new Set<number>();
-  for (const side of SIDES) for (const i of [at[side] - 1, at[side], at[side] + 1]) want.add(i);
-  for (const i of want) void loadView(rows.value[i] || null);
+  const want = new Set<Row>();
+  for (const side of SIDES) {
+    const pages = pagesOf(side);
+    for (const i of [at[side] - 1, at[side], at[side] + 1]) {
+      const c = pages[i];
+      if (!c) continue;
+      c.rows.forEach((r) => want.add(r));
+      c.entries.forEach(({ row }) => want.add(row));
+    }
+  }
+  for (const r of want) void loadView(r);
 };
 /** An answer this browser read for its own request: its phone has it even after MAIA lets go of it. Kept in memory only. */
 const got = reactive<Record<string, Answer | undefined>>({});
 const answerText = (r: Row) => views[r.id]?.response?.answer || got[r.id]?.text || '';
+/** What the twin answered when the patient asked it here: from the ask itself, until the view has it. */
+const twinGot = reactive<Record<string, PatientEntry | undefined>>({});
 
-// ── A page: the messages, then the status lines ─────────────────────────
-const bubblesOf = (r: Row, side: Side): Bubble[] => {
-  const asker = side === 'physician';
-  const out: Bubble[] = [{
-    key: 'ask', mine: asker, model: false, icon: 'person', label: asker ? 'You' : nameOf(r), tag: 'physician',
+// ── A page: messages, and each request's notes right below it ───────────
+const RANK = { request: 0, response: 1, entry: 2, twin: 3, block: 4 } as const;
+const requestBubble = (r: Row, side: Side): Bubble => {
+  const mine = side === 'physician';
+  const to = isMessage(r) ? (mine ? patientLabel.value : 'you') : (mine ? 'MAIA twin' : 'your MAIA twin');
+  return {
+    mine, model: false, icon: 'person', label: mine ? 'You' : nameOf(r), tag: `physician, to ${to}`,
     at: r.receivedAt, text: requestText(r), caption: requestCaption(r)
-  }];
+  };
+};
+const responseBubble = (r: Row, side: Side): Bubble | null => {
+  const asker = side === 'physician';
   const v = r.route ? views[r.id] : undefined;
   const resp = v?.state === 'ready' ? v.response : null;
   if (resp?.type === 'answer' && answerText(r)) {
-    out.push({
-      key: 'answer', mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: r.decidedAt,
-      html: answerToHtml(answerText(r)),
+    return {
+      mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: r.decidedAt,
+      html: richText(answerText(r)),
       caption: `${resp.basedOn?.length ? `From ${listWords(resp.basedOn.map((b) => `${b.label} (${b.count})`))} · ` : ''}${namesNote(resp.form)}`
-    });
-  } else if (resp?.type === 'records') {
-    out.push({
-      key: 'records', mine: false, model: true, icon: 'folder_shared', label: 'MAIA twin', tag: asker ? 'from the records' : 'from your records',
-      at: r.decidedAt, records: resp.records || [], caption: `Copied from the records, not written by AI · ${namesNote(resp.form)}`
-    });
-  } else if (resp?.type === 'document') {
-    out.push({
-      key: 'document', mine: false, model: true, icon: 'folder_shared', label: 'MAIA twin', tag: asker ? 'from the records' : 'from your records',
-      at: r.decidedAt, html: answerToHtml(resp.text || ''), caption: namesNote('pseudonymized')
-    });
+    };
   }
-  // The patient's own words: on their phone as soon as they are sent, on the physician's once it can read them.
-  const replies = asker ? (resp?.replies || []) : (r.replies || []);
-  replies.forEach((p, i) => out.push({
-    key: `reply${i}`, mine: !asker, model: false, icon: 'person', label: asker ? 'Patient' : 'You', tag: asker ? 'in their own words' : 'patient',
-    at: p.at, text: p.text
-  }));
+  if (resp?.type === 'records') {
+    return {
+      mine: false, model: true, icon: 'folder_shared', label: 'MAIA twin', tag: asker ? 'from the records' : 'from your records',
+      at: r.decidedAt, records: resp.records || [], caption: `Copied from the records, not written by AI · ${namesNote(resp.form)}`
+    };
+  }
+  if (resp?.type === 'document') {
+    return {
+      mine: false, model: true, icon: 'folder_shared', label: 'MAIA twin', tag: asker ? 'from the records' : 'from your records',
+      at: r.decidedAt, html: richText(resp.text || ''), caption: namesNote('pseudonymized')
+    };
+  }
+  return null;
+};
+/** An entry as this phone has it: the patient's own list on theirs; on the physician's, only what a read would give them now. */
+const entryFor = (r: Row, e: PatientEntry, side: Side): PatientEntry | null => {
+  const fromView = views[r.id]?.state === 'ready' ? (views[r.id]?.response?.replies || []).find((x) => x.at === e.at) : undefined;
+  if (side === 'physician') return fromView || null;
+  if (e.kind !== 'twin') return e;
+  const local = twinGot[`${r.id}|${e.at}`];
+  return { ...e, answer: fromView?.answer ?? local?.answer ?? null, basedOn: fromView?.basedOn || local?.basedOn, form: fromView?.form || local?.form };
+};
+const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number): Item[] => {
+  const mine = side === 'patient';
+  const twin = e.kind === 'twin';
+  const to = twin ? (mine ? 'your MAIA twin' : 'their MAIA twin') : (mine ? nameOf(r) : 'you');
+  const t = ms(e.at);
+  const out: Item[] = [{
+    key: `${r.id}:e${i}`, t, rank: RANK.entry, seq,
+    bubble: {
+      mine, model: false, icon: 'person', label: mine ? 'You' : (patientName.value || 'Patient'), tag: `patient, to ${to}`, at: e.at,
+      text: twin ? e.question : e.text, caption: twin && mine ? `${nameOf(r)} sees your question and the answer` : ''
+    }
+  }];
+  if (!twin) return out;
+  if (e.answer) {
+    out.push({
+      key: `${r.id}:e${i}:a`, t, rank: RANK.twin, seq,
+      bubble: {
+        mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: e.at, html: richText(e.answer),
+        caption: `Asked by ${mine ? 'you' : 'the patient'} · ${e.basedOn?.length ? `From ${listWords(e.basedOn.map((b) => `${b.label} (${b.count})`))} · ` : ''}${namesNote(e.form)}`
+      }
+    });
+  } else {
+    out.push({ key: `${r.id}:e${i}:gone`, t, rank: RANK.twin, seq, note: { tone: 'off', icon: 'info', text: "The twin's answer was shown when it was written. MAIA keeps no copy." } });
+  }
   return out;
+};
+const itemsOf = (c: Conv, side: Side): Item[] => {
+  const out: Item[] = [];
+  c.rows.forEach((r, seq) => {
+    const tr = ms(r.receivedAt);
+    const td = r.decidedAt ? Math.max(tr, ms(r.decidedAt)) : tr;
+    out.push({ key: `${r.id}:ask`, t: tr, rank: RANK.request, seq, bubble: requestBubble(r, side) });
+    const resp = responseBubble(r, side);
+    if (resp) out.push({ key: `${r.id}:resp`, t: td, rank: RANK.response, seq, bubble: resp });
+    // Its notes and buttons stay with it: after the request while it waits, after the answer once there is one.
+    out.push({ key: `${r.id}:block`, t: r.status === 'pending' ? tr : td, rank: RANK.block, seq, row: r });
+  });
+  c.entries.forEach(({ row, e, i }, n) => {
+    const shownE = entryFor(row, e, side);
+    if (shownE) out.push(...entryItems(row, shownE, i, side, 1000 + n));
+  });
+  return out.sort((a, b) => a.t - b.t || a.rank - b.rank || a.seq - b.seq);
 };
 
 const notesOf = (r: Row, side: Side): Note[] => {
@@ -437,14 +599,14 @@ const notesOf = (r: Row, side: Side): Note[] => {
 
   if (side === 'physician') {
     const state = seen(r);
-    if (state === 'waiting') return [{ tone: 'wait', spin: true, text: 'Waiting for the patient', since: r.receivedAt }];
-    if (state === 'declined') return [{ tone: 'off', icon: 'block', text: 'The patient declined this request.' }];
+    if (state === 'waiting') return [{ tone: 'wait', spin: true, text: `Waiting for ${patientLabel.value}`, since: r.receivedAt }];
+    if (state === 'declined') return [{ tone: 'off', icon: 'block', text: `${isMessage(r) ? 'The patient declined this message.' : 'The patient declined this request.'}` }];
     if (state === 'stopped') return [{ tone: 'off', icon: 'info', text: 'No longer available: the patient stopped sharing it.' }];
-    if (state === 'withdrawn') return [{ tone: 'off', icon: 'undo', text: 'You withdrew this request.' }];
+    if (state === 'withdrawn') return [{ tone: 'off', icon: 'undo', text: `You withdrew this ${isMessage(r) ? 'message' : 'request'}.` }];
     if (state === 'expired') return [{ tone: 'off', icon: 'info', text: 'This request is no longer open.' }];
     if (!resp) return [];
-    if (resp.type === 'reply') return [{ tone: 'ok', icon: 'check_circle', text: 'The patient answered in their own words. Nothing from the records was sent.' }];
-    if (resp.type === 'notice') return [{ tone: 'ok', icon: 'check_circle', text: "Their MAIA let them know you'd like to be in touch." }];
+    if (resp.type === 'reply') return isMessage(r) ? [] : [{ tone: 'ok', icon: 'check_circle', text: 'The patient answered with what they sent here, not what you asked for. Nothing else from the records was sent.' }];
+    if (resp.type === 'notice') return [{ tone: 'ok', icon: 'check_circle', text: isMessage(r) ? `Delivered to ${patientLabel.value}.` : "Their MAIA let them know you'd like to be in touch." }];
     if (resp.type === 'nothing') return [{ tone: 'off', icon: 'info', text: 'The patient has nothing of this kind to share yet.' }];
     if (resp.type === 'document-added') return [{ tone: 'ok', icon: 'check_circle', text: 'Your document was accepted.' }];
     if (resp.type === 'answer' && !answerText(r)) {
@@ -458,25 +620,27 @@ const notesOf = (r: Row, side: Side): Note[] => {
 
   const out: Note[] = [];
   if (r.status === 'pending') {
+    if (isMessage(r)) return [{ tone: 'wait', icon: 'schedule', text: 'Waiting for your reply', since: r.receivedAt }];
     out.push({ tone: 'wait', icon: 'schedule', text: 'Waiting for you', since: r.receivedAt });
     for (const reason of r.explain?.reasons || []) out.push({ tone: 'warn', icon: 'info', text: reason.sentence });
   } else if (r.status === 'accepted') {
-    if (r.replyOnly) out.push({ tone: 'ok', icon: 'check_circle', text: 'You answered in your own words. Nothing from your records was sent.' });
-    else if (r.autonomous) out.push({ tone: 'ok', icon: 'bolt', text: r.decidedBySentence ? `Your rule answered: “${r.decidedBySentence}”` : 'Your rules answered this without asking you.' });
-    else out.push({ tone: 'ok', icon: 'check_circle', text: r.document ? 'You accepted this document.' : r.sharedWhat ? `You shared only ${r.sharedWhat}.` : r.action === 'ask' && r.what ? 'You let your twin answer this.' : 'You shared this.' });
+    if (r.replyOnly) {
+      if (!isMessage(r)) out.push({ tone: 'ok', icon: 'check_circle', text: 'You answered with what you sent here, not what they asked for. Nothing else from your records was sent.' });
+    } else if (r.autonomous) {
+      out.push({ tone: 'ok', icon: 'bolt', text: isMessage(r) ? 'Your rules let this message through.' : r.decidedBySentence ? `Your rule answered: “${r.decidedBySentence}”` : 'Your rules answered this without asking you.' });
+    } else out.push({ tone: 'ok', icon: 'check_circle', text: r.document ? 'You accepted this document.' : r.sharedWhat ? `You shared only ${r.sharedWhat}.` : r.action === 'ask' && r.what ? 'You let your twin answer this.' : 'You shared this.' });
     if (resp?.type === 'answer' && !answerText(r)) {
       if (resp.preparing) out.push(writing);
       else out.push(resp.collected
         ? { tone: 'off', icon: 'info', text: 'The answer was delivered. MAIA keeps no copy, so it can no longer be shown here.' }
         : { tone: 'plain', icon: 'schedule', text: 'Your twin writes the answer when their phone asks for it.' });
     } else if (resp?.type === 'nothing') out.push({ tone: 'off', icon: 'info', text: 'You have nothing of this kind to share yet.' });
-    else if (resp?.type === 'notice') out.push({ tone: 'plain', icon: 'info', text: 'They were told you got their note. Nothing from your records was sent.' });
     else if (v?.state === 'stopped') out.push({ tone: 'off', icon: 'info', text: 'Your rules no longer allow this, so they can no longer read it.' });
   } else {
     const said: Record<string, string> = {
       declined: 'You declined this. They were told.',
       blocked: 'You ignored this. They are not told.',
-      withdrawn: 'They withdrew this request.',
+      withdrawn: `They withdrew this ${isMessage(r) ? 'message' : 'request'}.`,
       stopped: 'You stopped sharing this.',
       expired: 'This request ran out before it was decided.'
     };
@@ -484,32 +648,37 @@ const notesOf = (r: Row, side: Side): Note[] => {
   }
   return out;
 };
+/** A waiting request the patient decides with buttons: a message is answered by writing back. */
+const decidable = (r: Row) => r.status === 'pending' && !!r.route && !r.document && !isMessage(r);
 
-const titleOf = (side: Side) => (side === 'physician' ? 'MAIA twin' : shown('patient') ? nameOf(shown('patient')!) : 'MAIA');
+const titleOf = (side: Side) => (side === 'physician' ? (patientName.value || 'Patient') : physicianOf(shown('patient')) || 'MAIA');
 const subtitleOf = (side: Side) => {
-  if (side === 'physician') return 'Answers for the patient, under their rules';
-  const r = shown('patient');
-  if (!r) return 'Your digital twin';
+  if (side === 'physician') return 'Patient, with their MAIA twin';
+  const c = shown('patient');
+  if (!c) return 'Your digital twin';
+  if (c.blank) return 'New conversation';
+  const r = c.rows[0] || c.entries[0]?.row;
+  if (!r) return '';
   if (r.route === 'gnap-group' && r.groupName) return `Through ${r.groupName}`;
   return r.requester?.emailVerified ? `Email verified · ${r.requester.email || ''}` : 'Email not verified';
 };
 /** Under each phone: what the other side is and isn't told. */
 const noteOf = (side: Side) => {
-  const r = shown(side);
-  if (!r || !r.route) return '';
-  if (side === 'patient') return r.status !== 'pending' && r.autonomous ? 'Your rules answered. Your phone only shows what happened.' : '';
-  const v = views[r.id];
-  if (v?.silent) return r.status === 'blocked' ? 'They are not told you ignored it. Their screen keeps waiting.' : 'Your rule declined this without telling them. Their screen keeps waiting.';
-  return '';
+  const c = shown(side);
+  if (!c || c.blank) return '';
+  if (side === 'patient') return c.rows.some((r) => r.status !== 'pending' && r.autonomous && !isMessage(r)) ? 'Your rules answered some of this. Your phone only shows what happened.' : '';
+  const quiet = c.rows.find((r) => views[r.id]?.silent);
+  if (!quiet) return '';
+  return quiet.status === 'blocked' ? 'They are not told you ignored a request. Their screen keeps waiting.' : 'Your rule declined a request without telling them. Their screen keeps waiting.';
 };
 
 // ── Loading, live ───────────────────────────────────────────────────────
 let first = true;
-/** A row this phone should turn to once it is listed (the physician's own new request). */
-let turnTo = '';
-const target = (list: Row[]) => {
-  for (let i = list.length - 1; i >= 0; i--) if (list[i].status === 'pending') return i;
-  return Math.max(0, list.length - 1);
+/** The conversation a phone should turn to once it is listed (what it just sent into). */
+const turnTo = reactive<Record<Side, string>>({ patient: '', physician: '' });
+const firstPage = (pages: Conv[]) => {
+  for (let i = pages.length - 1; i >= 0; i--) if (pages[i].rows.some((r) => r.status === 'pending')) return i;
+  return Math.max(0, pages.length - 1);
 };
 const load = async () => {
   if (!props.userId) return;
@@ -520,26 +689,27 @@ const load = async () => {
     const list: Row[] = ((d.requests || []) as Row[])
       .sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)))
       .slice(-MAX_ROWS);
-    const known = new Set(rows.value.map((r) => r.id));
-    const arrived = list.filter((r) => !known.has(r.id)).length;
+    const before = { patient: pagesOf('patient').map((c) => c.id), physician: pagesOf('physician').map((c) => c.id) };
     const stay = { patient: shown('patient')?.id, physician: shown('physician')?.id };
-    const onLast = { patient: at.patient >= rows.value.length - 1, physician: at.physician >= rows.value.length - 1 };
-    const resized = list.length !== rows.value.length;
+    const onLast = { patient: at.patient >= before.patient.length - 1, physician: at.physician >= before.physician.length - 1 };
+    patientName.value = typeof d.patientName === 'string' ? d.patientName : '';
     rows.value = list;
+    // A conversation + started is no longer blank once something was sent in it.
+    for (const side of SIDES) if (blank[side] && convs.value.some((c) => c.id === blank[side]!.id)) blank[side] = null;
     await nextTick();
     for (const side of SIDES) {
-      const mineNow = side === 'physician' && turnTo ? list.findIndex((r) => r.id === turnTo) : -1;
-      if (first) place(side, side === 'patient' ? target(list) : list.length - 1, false);
-      else if (mineNow >= 0) place(side, mineNow);
-      // A request that just arrived slides in, unless the patient is in the middle of writing.
-      else if (arrived && onLast[side] && !(side === 'patient' && reply.text.trim())) place(side, list.length - 1);
+      const ids = pagesOf(side).map((c) => c.id);
+      const arrived = ids.filter((id) => !before[side].includes(id)).length;
+      if (first) place(side, side === 'patient' ? firstPage(pagesOf(side)) : ids.length - 1, false);
+      else if (turnTo[side] && ids.includes(turnTo[side])) { place(side, ids.indexOf(turnTo[side])); turnTo[side] = ''; }
+      // A conversation that just started slides in, unless this phone is in the middle of writing.
+      else if (arrived && onLast[side] && !shown(side)?.blank && !(side === 'patient' ? say.text.trim() : ask.text.trim())) place(side, ids.length - 1);
       else {
-        const i = list.findIndex((r) => r.id === stay[side]);
-        if (i >= 0 && (i !== at[side] || resized)) place(side, i, false);
+        const i = ids.indexOf(stay[side] || '');
+        if (i >= 0) place(side, i, false);
         if (arrived) fresh[side] += arrived;
       }
     }
-    if (list.some((r) => r.id === turnTo)) turnTo = '';
     first = false;
     loadViews();
   } catch { /* the next refresh tries again */ }
@@ -548,7 +718,7 @@ watch(() => [at.patient, at.physician], loadViews);
 
 // A message that just appeared on the page a phone is showing is brought into view.
 const counts = new Map<string, number>();
-watch(() => SIDES.map((side) => { const r = shown(side); return r ? `${side}|${r.id}|${bubblesOf(r, side).length}` : ''; }), async (sigs) => {
+watch(() => SIDES.map((side) => { const c = shown(side); return c ? `${side}|${c.id}|${itemsOf(c, side).length}` : ''; }), async (sigs) => {
   await nextTick();
   sigs.forEach((sig, i) => {
     if (!sig) return;
@@ -609,43 +779,138 @@ const saveRule = async (r: Row, o: ExplainOption) => {
   } finally { ruleSaving.value = false; }
 };
 
-// ── The patient's entry area: a reply in their own words ────────────────
-const reply = reactive({ text: '', busy: false, error: '' });
-const canReply = (r: Row | null) => !!r && r.route === 'gnap-direct' && !r.document && (r.replies?.length || 0) < MAX_REPLIES
-  && (r.status === 'pending' || (r.status === 'accepted' && now.value - Date.parse(r.decidedAt || r.receivedAt) < READ_MS));
-const replyPlaceholder = computed(() => {
-  const r = shown('patient');
-  if (!r) return 'Your replies go here';
-  return canReply(r) ? `Reply to ${nameOf(r)} in your own words` : 'This request is closed';
+// ── Send: to the other person, or to MAIA ───────────────────────────────
+const sheet = reactive<Record<Side, boolean>>({ patient: false, physician: false });
+interface SheetOption { key: 'person' | 'maia'; icon: string; label: string; sub: string; disabled?: boolean }
+const sheetOptions = (side: Side): SheetOption[] => {
+  if (side === 'physician') {
+    return [
+      { key: 'maia', icon: 'smart_toy', label: 'Ask their MAIA twin', sub: 'MAIA drafts a request from your words. You check it, then send.' },
+      { key: 'person', icon: 'person', label: `Send to ${patientName.value || 'the patient'}`, sub: 'Your words only. MAIA doesn’t answer it.' }
+    ];
+  }
+  const ch = patientChannel.value;
+  const to = ch?.to || 'the physician';
+  const real = ch?.row.formIfShared === 'identified';
+  const instead = ch?.decides && !isMessage(ch.row) ? ' This answers their waiting request instead of sharing what they asked for.' : '';
+  return [
+    { key: 'person', icon: 'person', label: `Send to ${to}`, sub: `Your words only. Nothing from your records is sent.${instead}`, disabled: !ch },
+    { key: 'maia', icon: 'smart_toy', label: 'Ask your MAIA twin', sub: `Your twin answers from your records, and ${to} sees your question and its answer${real ? ', with real names' : ', with names replaced'}.${instead}`, disabled: !ch }
+  ];
+};
+const onSend = (side: Side) => {
+  if (side === 'physician') {
+    if (!ask.text.trim() || ask.busy || !asId.value) return;
+    // A drafted request being checked: this tap sends it.
+    if (ask.stage === 'review') { void sendAsk(); return; }
+  } else if (!say.text.trim() || say.busy || !patientChannel.value) return;
+  sheet[side] = true;
+};
+const choose = (side: Side, key: SheetOption['key']) => {
+  sheet[side] = false;
+  if (side === 'physician') void (key === 'maia' ? sendAsk() : sendToPatient());
+  else void (key === 'maia' ? askTwin() : sendWords());
+};
+const onEnter = (e: KeyboardEvent, send: () => void) => {
+  if (e.isComposing) return;
+  e.preventDefault();
+  send();
+};
+const rowsFor = (text: string) => Math.min(4, Math.max(1, text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 30)), 0)));
+
+// ── The patient's side: their own words, or a question to their twin ───
+/**
+ * Where what the patient sends in a conversation goes: a request of that
+ * physician's the patient can still send on, and the conversation it
+ * belongs to. A waiting message first (writing back answers it), then one
+ * already shared that they can still read, then a waiting request (what is
+ * sent then answers it instead). A conversation the patient started, or one
+ * whose requests are closed, goes through that physician's newest request
+ * they can still read, named as this conversation.
+ */
+interface Channel { row: Row; decides: boolean; thread: string | null; to: string }
+const open = (r: Row) => r.route === 'gnap-direct' && !r.document && (r.replies?.length || 0) < MAX_REPLIES;
+const readable = (r: Row) => r.status === 'accepted' && now.value - ms(r.decidedAt || r.receivedAt) < READ_MS;
+const channelFor = (c: Conv | null): Channel | null => {
+  if (!c) return null;
+  const last = (list: Row[]) => list[list.length - 1];
+  const pick = (r: Row | undefined, decides: boolean): Channel | null => (r ? { row: r, decides, thread: convOf(r) === c.id ? null : c.id || null, to: nameOf(r) } : null);
+  const here = c.rows.filter(open);
+  const found = pick(last(here.filter((r) => r.status === 'pending' && isMessage(r))), true)
+    || pick(last(here.filter(readable)), false)
+    || pick(last(here.filter((r) => r.status === 'pending')), true);
+  if (found) return found;
+  const who = physicianOf(c);
+  return pick(last(rows.value.filter((r) => open(r) && readable(r) && (!who || nameOf(r) === who))), false);
+};
+const patientChannel = computed(() => {
+  const c = shown('patient');
+  return c ? channelFor(c) : null;
 });
-const sendReply = async () => {
-  const r = shown('patient');
-  const text = reply.text.trim();
-  if (!r || !text || reply.busy || !canReply(r)) return;
-  reply.busy = true;
-  reply.error = '';
+const noChannelWords = computed(() => {
+  const who = physicianOf(shown('patient')) || 'They';
+  return `${who} can't get anything new in this conversation: it was closed, or their hour to read has passed. They can write again.`;
+});
+const patientPlaceholder = computed(() => {
+  const ch = patientChannel.value;
+  return ch ? `Write to ${ch.to} or ask your twin` : 'Nobody to send to here';
+});
+const say = reactive({ text: '', busy: false, asking: false, since: '', error: '' });
+const afterSent = async (ch: Channel) => {
+  say.text = '';
+  nudge(ch.row.id);
+  viewFor.delete(ch.row.id);
+  if (ch.thread) turnTo.patient = ch.thread;
+  await load();
+  emit('changed');
+  void syncRequestLog(props.userId).catch(() => null);
+};
+const sentError = (code: string, what = '') => (
+  code === 'TOO_LATE' ? 'Their hour to read has passed, so it would not reach them.'
+    : code === 'NOT_OPEN' ? 'This conversation is closed.'
+      : code === 'TOO_MANY' ? 'This request has as many messages as it can take. They can write again.'
+        : code === 'NOT_A_QUESTION' ? "Your twin didn't find a question about your records in those words."
+          : code === 'NOTHING_ON_FILE' ? `You have no ${what || 'records of that kind'} on file to answer from.`
+            : code === 'NO_ANSWERS' ? "Your twin can't answer questions on this server right now."
+              : code === 'ANSWER_FAILED' ? "Your twin couldn't write an answer. Try again."
+                : "That couldn't be sent. Try again.");
+const sendWords = async () => {
+  const ch = patientChannel.value;
+  const text = say.text.trim();
+  if (!ch || !text || say.busy) return;
+  say.busy = true;
+  say.error = '';
   try {
-    const res = await post(`/api/user-groups/requests/${encodeURIComponent(r.id)}/reply`, { text });
+    const res = await post(`/api/user-groups/requests/${encodeURIComponent(ch.row.id)}/reply`, { text, ...(ch.thread ? { thread: ch.thread } : {}) });
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.success) throw new Error(String(d.error || ''));
-    reply.text = '';
-    nudge(r.id);
-    viewFor.delete(r.id);
-    await load();
-    emit('changed');
-    void syncRequestLog(props.userId).catch(() => null);
+    await afterSent(ch);
   } catch (e) {
-    const code = e instanceof Error ? e.message : '';
-    reply.error = code === 'TOO_LATE' ? 'Their hour to read this has passed, so a reply would not reach them.'
-      : code === 'NOT_OPEN' ? 'This request is closed.'
-        : code === 'TOO_MANY' ? 'This request has as many replies as it can take.'
-          : "Your reply couldn't be sent. Try again.";
-  } finally { reply.busy = false; }
+    say.error = sentError(e instanceof Error ? e.message : '');
+  } finally { say.busy = false; }
 };
-// A reply belongs to the request it was written under.
-watch(() => shown('patient')?.id, () => { reply.text = ''; reply.error = ''; });
+const askTwin = async () => {
+  const ch = patientChannel.value;
+  const text = say.text.trim();
+  if (!ch || !text || say.busy) return;
+  say.busy = true;
+  say.asking = true;
+  say.since = new Date().toISOString();
+  say.error = '';
+  try {
+    const res = await post(`/api/user-groups/requests/${encodeURIComponent(ch.row.id)}/ask`, { text, ...(ch.thread ? { thread: ch.thread } : {}) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.success) { say.error = sentError(String(d.error || ''), d.what); return; }
+    if (d.entry?.at) twinGot[`${ch.row.id}|${d.entry.at}`] = d.entry;
+    await afterSent(ch);
+  } catch {
+    say.error = sentError('');
+  } finally { say.busy = false; say.asking = false; }
+};
+// What is typed belongs to the conversation it was typed in.
+watch(() => shown('patient')?.id, () => { say.text = ''; say.error = ''; sheet.patient = false; });
 
-// ── The physician's entry area: this browser asks for real ──────────────
+// ── The physician's side: this browser asks for real ───────────────────
 const asId = ref('');
 const known = ref<SavedInstance | null>(null);
 const NAME_KEY = 'maia.preview.clinician';
@@ -655,7 +920,7 @@ const saveClinician = () => { try { localStorage.setItem(NAME_KEY, clinician.val
 const askingAs = computed(() => known.value?.displayName || clinician.value.trim() || 'Dr. Preview');
 /** This browser's own requests, with the patient's row for each where it can tell. */
 const mine = ref<SavedRequest[]>([]);
-const rowIdOf = (m: SavedRequest) => (m.continueUri ? `asreq_gnap_${m.continueUri.split('/').pop()}` : (m.row || ''));
+const rowIdOf = (m: SavedRequest) => (m.continueUri ? `${ROW_PREFIX}${m.continueUri.split('/').pop()}` : (m.row || ''));
 const mineByRow = computed(() => {
   const map = new Map<string, SavedRequest>();
   for (const m of mine.value) { const id = rowIdOf(m); if (id) map.set(id, m); }
@@ -674,20 +939,53 @@ const setUpAsking = async () => {
     mine.value = await loadRequests(d.asId, STORE).catch(() => []);
   } catch { /* asking stays off */ }
 };
+const physicianPlaceholder = computed(() => {
+  if (!asId.value) return 'Asking needs your request link (Requests tab)';
+  return shown('physician')?.blank || !pagesOf('physician').length
+    ? `Start a conversation with ${patientLabel.value}` : `Write to ${patientLabel.value} or ask their twin`;
+});
+/** The conversation the physician is writing in: the one on their screen, or a new one. */
+const threadFor = () => {
+  const c = shown('physician');
+  if (c?.id) return c.id;
+  blank.physician = { id: newThread() };
+  return blank.physician.id;
+};
 
-const ask = reactive({ text: '', typed: '', stage: 'write' as 'write' | 'review', draft: null as Draft | null, busy: false, error: '', note: '' });
-const cancelReview = () => { ask.stage = 'write'; ask.draft = null; ask.text = ask.typed; ask.error = ''; };
-/** First tap: MAIA drafts a request from the words. Second tap: the physician sends what they read. */
+const ask = reactive({ text: '', typed: '', stage: 'write' as 'write' | 'review', draft: null as Draft | null, busy: false, error: '', note: '', offerMessage: false });
+const cancelReview = () => { if (ask.stage === 'review') ask.text = ask.typed; ask.stage = 'write'; ask.draft = null; ask.error = ''; };
+/** After sending: the request is this browser's to follow, and its phone turns to the conversation. */
+const afterAsked = async (saved: SavedRequest, thread: string, before: Set<string>) => {
+  keep(saved);
+  turnTo.physician = thread;
+  await load();
+  if (!saved.continueUri) {
+    // Answered at once by a rule: no continuation names the request, so it is the one that just arrived.
+    const row = rows.value.filter((r) => !before.has(r.id)).pop();
+    if (row) {
+      const linked = { ...saved, row: row.id };
+      keep(linked);
+      await saveRequest(linked).catch(() => null);
+    }
+  }
+  void step();
+};
+/** "Ask their MAIA twin": first MAIA drafts a request from the words, then the physician sends what they read. */
 const sendAsk = async () => {
   const text = ask.text.trim();
   if (!text || ask.busy || !asId.value) return;
   ask.busy = true;
   ask.error = '';
   ask.note = '';
+  ask.offerMessage = false;
   try {
     if (ask.stage === 'write') {
       const d = await draftRequest(asId.value, text);
-      if (!d.draft) { ask.note = "MAIA didn't find a request in those words. Say what you'd like to know, or which records you need."; return; }
+      if (!d.draft) {
+        ask.note = "MAIA didn't find a request in those words.";
+        ask.offerMessage = true;
+        return;
+      }
       ask.typed = text;
       ask.draft = d.draft;
       ask.stage = 'review';
@@ -698,43 +996,50 @@ const sendAsk = async () => {
     if (draft.action === 'ask') draft.question = text.slice(0, 500); else delete draft.question;
     if (!draft.period?.start && !draft.period?.end) delete draft.period;
     const before = new Set(rows.value.map((r) => r.id));
+    const thread = threadFor();
     const saved = await startRequest(asId.value, {
       name: askingAs.value, organization: '', datatype: '', purpose: 'clinical',
-      message: draft.action === 'read' ? text : '', draft, what: draftWords(draft)
-    }, window.location.href, { verify: false, store: STORE });
-    keep(saved);
+      message: draft.action === 'read' ? ask.typed || text : '', draft, what: draftWords(draft)
+    }, window.location.href, { verify: false, store: STORE, thread });
     ask.text = '';
     ask.typed = '';
     ask.draft = null;
     ask.stage = 'write';
-    turnTo = rowIdOf(saved);
-    await load();
-    if (!turnTo) {
-      // Answered at once by a rule: no continuation names the request, so it is the one that just arrived.
-      const row = rows.value.filter((r) => !before.has(r.id)).pop();
-      if (row) {
-        const linked = { ...saved, row: row.id };
-        keep(linked);
-        await saveRequest(linked).catch(() => null);
-        place('physician', rows.value.findIndex((r) => r.id === row.id));
-      }
-    }
-    void step();
+    await afterAsked(saved, thread, before);
   } catch (e) {
     ask.error = e instanceof Error && e.message ? e.message : "That couldn't be sent. Try again.";
   } finally { ask.busy = false; }
 };
-const onEnter = (e: KeyboardEvent, send: () => void) => {
-  if (e.isComposing) return;
-  e.preventDefault();
-  send();
+/** "Send to the patient": a message MAIA delivers and never answers (a `notify` request). */
+const sendToPatient = async () => {
+  const text = (ask.stage === 'review' ? ask.typed : ask.text).trim();
+  if (!text || ask.busy || !asId.value) return;
+  ask.busy = true;
+  ask.error = '';
+  ask.note = '';
+  ask.offerMessage = false;
+  try {
+    const before = new Set(rows.value.map((r) => r.id));
+    const thread = threadFor();
+    const saved = await startRequest(asId.value, {
+      name: askingAs.value, organization: '', datatype: 'notification-only', purpose: 'clinical', message: text.slice(0, 1000)
+    }, window.location.href, { verify: false, store: STORE, thread });
+    ask.text = '';
+    ask.typed = '';
+    ask.draft = null;
+    ask.stage = 'write';
+    await afterAsked(saved, thread, before);
+  } catch (e) {
+    ask.error = e instanceof Error && e.message ? e.message : "That couldn't be sent. Try again.";
+  } finally { ask.busy = false; }
 };
-const rowsFor = (text: string) => Math.min(4, Math.max(1, text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 30)), 0)));
+// A draft belongs to the conversation it was typed in.
+watch(() => shown('physician')?.id, () => { if (ask.stage === 'review') cancelReview(); ask.note = ''; ask.offerMessage = false; sheet.physician = false; });
 
 // This browser keeps asking for its own requests, as the request page does, and reads each answer once.
 const inFlight = new Set<string>();
 const gaveUp = new Set<string>();
-/** The patient just decided or replied: ask again now, not at the next scheduled time. */
+/** The patient just decided or sent something: ask again now, not at the next scheduled time. */
 const nudge = (rowId: string) => {
   const m = mineByRow.value.get(rowId);
   if (m && m.status === 'waiting') keep({ ...m, nextPollAt: 0 });
@@ -778,6 +1083,35 @@ const withdrawMine = async (r: Row) => {
   emit('changed');
 };
 
+// ── A page of the source file, from either phone ───────────────────────
+const pdf = reactive({ show: false, file: null as null | { bucketKey: string; name: string }, page: undefined as number | undefined });
+let sourceFile: { bucketKey: string; name: string } | null = null;
+const openPage = async (page: number) => {
+  if (!sourceFile) {
+    try {
+      const d = await (await fetch(`/api/user-status?${q()}`, { credentials: 'include' })).json();
+      const f = d?.initialFile;
+      if (f?.bucketKey) {
+        const name = String(f.fileName || 'Records');
+        sourceFile = { bucketKey: f.bucketKey, name: name.toLowerCase().endsWith('.pdf') ? name : `${name}.pdf` };
+      }
+    } catch { /* said below */ }
+  }
+  if (!sourceFile) {
+    if (typeof $q.notify === 'function') $q.notify({ type: 'warning', message: "The file these pages come from isn't available.", timeout: 3000 });
+    return;
+  }
+  pdf.file = sourceFile;
+  pdf.page = page;
+  pdf.show = true;
+};
+const onPageLink = (e: MouseEvent) => {
+  const a = (e.target as HTMLElement).closest<HTMLElement>('a[data-page]');
+  if (!a) return;
+  e.preventDefault();
+  void openPage(Number(a.dataset.page));
+};
+
 // ── The phones: an iPhone 17 screen is 402 × 874 points ────────────────
 const SCREEN_W = 402;
 const SCREEN_H = 874;
@@ -811,7 +1145,7 @@ onMounted(() => {
   void load();
   void setUpAsking();
   live = setInterval(() => {
-    if (document.visibilityState === 'visible' && !busyId.value && !ruleSaving.value && !reply.busy) void load();
+    if (document.visibilityState === 'visible' && !busyId.value && !ruleSaving.value && !say.busy) void load();
   }, LIVE_MS);
   second = setInterval(() => {
     now.value = Date.now();
@@ -836,7 +1170,10 @@ onUnmounted(() => {
   window.removeEventListener('pointerup', onUp);
   sizes?.disconnect();
 });
-watch(() => props.userId, () => { first = true; rows.value = []; asId.value = ''; mine.value = []; void load(); void setUpAsking(); });
+watch(() => props.userId, () => {
+  first = true; rows.value = []; asId.value = ''; mine.value = []; blank.patient = null; blank.physician = null; sourceFile = null;
+  void load(); void setUpAsking();
+});
 </script>
 <style scoped>
 .mp { display: flex; flex-direction: column; padding: 16px 16px 0; }
@@ -859,19 +1196,21 @@ watch(() => props.userId, () => { first = true; rows.value = []; asId.value = ''
   display: flex; flex-direction: column; color: #1c1c1e; font-size: 16px; line-height: 1.38;
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif;
 }
-.mp__island { position: absolute; top: 11px; left: 50%; width: 124px; height: 36px; margin-left: -62px; border-radius: 20px; background: #000; z-index: 3; }
+.mp__island { position: absolute; top: 11px; left: 50%; width: 124px; height: 36px; margin-left: -62px; border-radius: 20px; background: #000; z-index: 5; }
 .mp__status { height: 54px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 6px 34px 0 46px; font-weight: 600; font-size: 16px; background: #f9f9fb; }
 .mp__status-icons { display: flex; gap: 5px; font-size: 17px; }
-.mp__appbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 10px 8px 20px; border-bottom: 1px solid #dcdce0; background: #f9f9fb; }
+.mp__appbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px 20px; border-bottom: 1px solid #dcdce0; background: #f9f9fb; }
 .mp__head { flex: 1; min-width: 0; }
 .mp__apptitle { font-weight: 600; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mp__appsub { font-size: 12px; color: #6b6b72; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mp__pager { flex: none; display: flex; align-items: center; gap: 2px; font-size: 13px; color: #55555c; white-space: nowrap; }
 .mp__nav { border: 0; background: none; padding: 4px; color: #1565c0; cursor: pointer; display: flex; border-radius: 50%; }
 .mp__nav:disabled { color: #c2c2c9; cursor: default; }
+.mp__plus { margin-left: 4px; background: #e3ecf8; }
+.mp__plus:disabled { background: none; }
 .mp__nav:focus-visible, .mp__send:focus-visible, .mp__link:focus-visible, .mp__fresh:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
 
-/* One request is one page; each phone scrolls its own pages sideways. */
+/* One conversation is one page; each phone scrolls its own pages sideways. */
 .mp__viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .mp__track {
   display: flex; height: 100%; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
@@ -884,8 +1223,10 @@ watch(() => props.userId, () => { first = true; rows.value = []; asId.value = ''
   display: flex; flex-direction: column; padding: 2px 14px 22px; scrollbar-width: none; position: relative;
 }
 .mp__page > * { flex: none; }
-.mp__home { position: absolute; bottom: 8px; left: 50%; width: 140px; height: 5px; margin-left: -70px; border-radius: 3px; background: #1c1c1e; opacity: 0.85; z-index: 3; }
-.mp__empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 0 40px; color: #555; }
+.mp__home { position: absolute; bottom: 8px; left: 50%; width: 140px; height: 5px; margin-left: -70px; border-radius: 3px; background: #1c1c1e; opacity: 0.85; z-index: 5; }
+.mp__empty, .mp__blank { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 0 40px; color: #555; }
+.mp__empty { position: absolute; inset: 0; }
+.mp__blank { flex: 1; }
 .mp__fresh {
   position: absolute; right: 12px; bottom: 10px; z-index: 2; border: 0; cursor: pointer; display: flex; align-items: center; gap: 2px;
   background: #1565c0; color: #fff; font: inherit; font-size: 13px; font-weight: 600; border-radius: 16px; padding: 5px 8px 5px 12px;
@@ -906,6 +1247,7 @@ watch(() => props.userId, () => { first = true; rows.value = []; asId.value = ''
 .mp__bubble--model { background: #e3e4e9; border-color: #c9cbd3; }
 .mp__msg--mine .mp__bubble { border-bottom-right-radius: 6px; }
 .mp__msg--theirs .mp__bubble { border-bottom-left-radius: 6px; }
+.mp__bubble :deep(.mp__pg) { color: #1565c0; text-decoration: underline; white-space: nowrap; }
 .mp__cap { margin: 3px 6px 0; font-size: 12px; line-height: 1.3; color: #6b6b72; }
 .mp__msg--mine .mp__cap { text-align: right; }
 .mp__rec + .mp__rec { margin-top: 10px; padding-top: 10px; border-top: 1px solid #c9cbd3; }
@@ -914,8 +1256,7 @@ watch(() => props.userId, () => { first = true; rows.value = []; asId.value = ''
 .mp__rec-text { margin-top: 4px; font-size: 14px; }
 
 /* Status, alerts and prompts: small, no outline, no fill. */
-.mp__notes { margin-top: 12px; padding: 0 6px; display: flex; flex-direction: column; gap: 5px; }
-.mp__notes:empty { display: none; }
+.mp__notes { margin-top: 10px; padding: 0 6px; display: flex; flex-direction: column; gap: 5px; }
 .mp__n { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; line-height: 1.35; color: #5a5a62; }
 .mp__n-icon { flex: none; margin-top: 1px; }
 .mp__n--wait, .mp__n--warn { color: #8a5300; }
@@ -924,8 +1265,7 @@ watch(() => props.userId, () => { first = true; rows.value = []; asId.value = ''
 .mp__n--error { color: #b3261e; margin-top: 8px; padding: 0 6px; }
 .mp__n--plain { color: #5a5a62; }
 .mp__n--prompt { color: #1c4f8f; padding: 0 6px 6px; justify-content: space-between; }
-.mp__actions + .mp__n--plain, .mp__policy + .mp__n--plain { margin-top: 10px; padding: 0 6px; }
-.mp__n--hint { margin-top: 12px; padding: 0 6px; }
+.mp__n--after { margin-top: 10px; padding: 0 6px; }
 .mp__link { flex: none; border: 0; background: none; padding: 0; font: inherit; font-size: 13px; color: #1565c0; text-decoration: underline; cursor: pointer; }
 
 .mp__actions { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -963,4 +1303,20 @@ watch(() => props.userId, () => { first = true; rows.value = []; asId.value = ''
 .mp__input::placeholder { color: #8a8a92; }
 .mp__send { flex: none; width: 38px; height: 38px; border-radius: 50%; border: 0; background: #1565c0; color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .mp__send:disabled { background: #b8c4d6; cursor: default; }
+
+/* Send: a sheet from the bottom of the screen, as iOS draws one. */
+.mp__sheet-back { position: absolute; inset: 0; z-index: 4; background: rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; justify-content: flex-end; padding: 0 10px 30px; }
+.mp__sheet { display: flex; flex-direction: column; gap: 8px; }
+.mp__sheet-title { align-self: center; font-size: 13px; color: #fff; font-weight: 600; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+.mp__sheet-opt {
+  display: flex; align-items: flex-start; gap: 12px; text-align: left; border: 0; border-radius: 16px; background: #fff; padding: 12px 14px;
+  font: inherit; color: #1c1c1e; cursor: pointer;
+}
+.mp__sheet-opt:disabled { opacity: 0.5; cursor: default; }
+.mp__sheet-opt:focus-visible, .mp__sheet-cancel:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
+.mp__sheet-icon { flex: none; color: #1565c0; margin-top: 1px; }
+.mp__sheet-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mp__sheet-label { font-size: 17px; font-weight: 600; color: #1565c0; }
+.mp__sheet-sub { font-size: 13px; line-height: 1.35; color: #5a5a62; }
+.mp__sheet-cancel { border: 0; border-radius: 16px; background: #fff; padding: 13px; font: inherit; font-size: 17px; font-weight: 600; color: #1c1c1e; cursor: pointer; }
 </style>

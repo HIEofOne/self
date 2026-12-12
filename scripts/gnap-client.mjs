@@ -7,7 +7,10 @@
  *
  *   node scripts/gnap-client.mjs --as https://test.agropper.xyz/gnap/as/<asId> \
  *     [--datatype patient-summary] [--purpose clinical] [--name "Dr. Test"] \
- *     [--message "text"] [--interact] [--key ~/.maia-gnap-client.json] [--max-wait 300]
+ *     [--message "text"] [--thread <id>] [--interact] [--key ~/.maia-gnap-client.json] [--max-wait 300]
+ *
+ * --thread names the conversation the request belongs to (spec §3.2.3): 8 to
+ * 64 letters, digits, "-" or "_".
  *
  * Record categories, and a question about them (Blinded_Notary_Spec.md §3.2.1):
  *     --categories lab-results,conditions [--from 2025-01-01] [--to 2025-12-31]
@@ -52,6 +55,7 @@ const args = (() => {
     else if (k === '--purpose') out.purpose = v();
     else if (k === '--name') out.name = v();
     else if (k === '--message') out.message = v();
+    else if (k === '--thread') out.thread = v();
     else if (k === '--key') out.key = v();
     else if (k === '--max-wait') out.maxWait = Number(v());
     else if (k === '--log') out.log = v();
@@ -63,7 +67,7 @@ const args = (() => {
 })();
 
 if (args.help || !args.as) {
-  console.log('Usage: node scripts/gnap-client.mjs --as <grant endpoint URL> [--datatype patient-summary|meds-allergies|…] [--categories lab-results,conditions,… [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--ask "question"]] [--purpose clinical|…] [--name "…"] [--message "…"] [--interact] [--key file] [--max-wait seconds] [--log file.md]');
+  console.log('Usage: node scripts/gnap-client.mjs --as <grant endpoint URL> [--datatype patient-summary|meds-allergies|…] [--categories lab-results,conditions,… [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--ask "question"]] [--purpose clinical|…] [--name "…"] [--message "…"] [--thread id] [--interact] [--key file] [--max-wait seconds] [--log file.md]');
   process.exit(args.help ? 0 : 2);
 }
 
@@ -154,7 +158,11 @@ const readArtifact = async (at) => {
     show(`\n── ${d.datatype} (retrieved ${d.retrievedAt}) ──\n${d.text}\n\n${d.attribution}`);
   }
   // What the patient wrote back themselves, with or in place of the records.
-  for (const p of d.replies || []) show(`\nThe patient wrote (${p.at}):\n${p.text}`);
+  for (const p of d.replies || []) {
+    if (p.kind === 'twin') {
+      show(`\nThe patient asked their MAIA twin (${p.at}): ${p.question}\n${p.answer || '(its answer is no longer held)'}${p.basedOn?.length ? `\nFrom: ${p.basedOn.map((b) => `${b.label} (${b.count})`).join(', ')}` : ''}`);
+    } else show(`\nThe patient wrote (${p.at}):\n${p.text}`);
+  }
   if (d.type === 'reply') show(`\n${d.attribution}`);
   run.response = out.join('\n');
 };
@@ -192,7 +200,8 @@ const main = async () => {
     access_token: { access: [access] },
     client: { key: { proof: 'httpsig', jwk: pub }, display: { name: args.name } },
     ...(args.interact ? { interact: { start: ['redirect'] } } : {}),
-    ...(args.message ? { maia_message: args.message } : {})
+    ...(args.message ? { maia_message: args.message } : {}),
+    ...(args.thread ? { maia_thread: args.thread } : {})
   };
   let r = await signedFetch('POST', args.as, { body: grant });
   const started = Date.now();

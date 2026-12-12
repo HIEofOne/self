@@ -368,9 +368,13 @@ export function requestEvents(requests) {
     }
     const part = Array.isArray(r.sharedDatatypes) ? { only: requestWords({ datatypes: r.sharedDatatypes }) } : {};
     // What the patient wrote back in their own words: theirs, so the folder keeps it. A request
-    // answered that way alone shared nothing from the records.
+    // answered that way alone shared nothing from the records. A question the patient asked
+    // their twin in front of the requester is kept too; the twin's answer never is (it is not stored).
     (Array.isArray(r.replies) ? r.replies : []).forEach((p, i) => {
-      if (p?.at) events.push({ id: `${r._id}:replied:${i}`, at: p.at, type: 'replied', ...base, reply: String(p.text || '') });
+      if (!p?.at) return;
+      events.push(p.kind === 'twin'
+        ? { id: `${r._id}:replied:${i}`, at: p.at, type: 'asked_twin', ...base, reply: String(p.question || '') }
+        : { id: `${r._id}:replied:${i}`, at: p.at, type: 'replied', ...base, reply: String(p.text || '') });
     });
     if (r.status === 'accepted' && !r.replyOnly) add('shared', r.decidedAt, { by: r.autonomous ? 'rule' : 'you', ...part });
     if (r.status === 'declined') add('declined', r.decidedAt, { by: r.autonomous ? 'rule' : 'you' });

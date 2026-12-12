@@ -77,34 +77,54 @@ export const MAX_REPLIES = 10;
 export const MAX_REPLY = 1000;
 
 /**
- * The patient writes to the requester in their own words (spec Step 7).
- * On a waiting request the reply is the answer: the grant is approved for
- * the reply alone (`replyOnly`), and nothing from the records is released.
- * On a request already shared, the reply is added to what the requester
- * reads. → { ok: true, grant, decided } or { ok: false, error }:
+ * Can the patient still send something on this request? null when they
+ * can, else why not:
  *   NOT_OPEN  not waiting and not shared (declined, ignored, withdrawn, stopped)
- *   TOO_LATE  the requester's hour to read it has passed
+ *   TOO_LATE  shared and collected, but the requester's hour to read has passed
  *   TOO_MANY  the request already carries MAX_REPLIES
  */
-export async function addPatientReply(cloudant, grantHandle, text, { now = Date.now() } = {}) {
-  const at = new Date(now).toISOString();
-  const before = await getDoc(cloudant, `gr_${grantHandle}`);
-  if (!before) return { ok: false, error: 'NOT_OPEN' };
-  if (before.state === 'finalized') {
+export async function entryClosed(cloudant, grant, now = Date.now()) {
+  if (!grant) return 'NOT_OPEN';
+  const waiting = grant.state === 'pending' && !grant.silent;
+  if (!waiting && grant.state !== 'approved' && grant.state !== 'finalized') return 'NOT_OPEN';
+  if ((grant.replies || []).length >= MAX_REPLIES) return 'TOO_MANY';
+  if (grant.state === 'finalized') {
     // Collected already: readable only while a token the grant issued is still good.
-    let open = false;
-    for (const id of before.tokenIds || []) {
+    for (const id of grant.tokenIds || []) {
       const t = await getDoc(cloudant, id);
-      if (t && !t.revoked && Date.parse(t.expiresAt) > now) open = true;
+      if (t && !t.revoked && Date.parse(t.expiresAt) > now) return null;
     }
-    if (!open) return { ok: false, error: 'TOO_LATE' };
+    return 'TOO_LATE';
   }
+  return null;
+}
+
+/**
+ * The patient sends something on a request (spec Step 7): their own words
+ * (`{ text }`), or a question they asked their MAIA twin in front of the
+ * requester (`{ kind: 'twin', question }`; the answer is held in memory by
+ * the request endpoint, never written here). `thread` puts it in another
+ * conversation than the request's own.
+ *
+ * On a waiting request it is the answer: the grant is approved for what the
+ * patient sent alone (`replyOnly`), and nothing else from the records is
+ * released. On a request already shared, it is added to what the requester
+ * reads. → { ok: true, grant, decided } or { ok: false, error } (entryClosed).
+ */
+export async function addPatientEntry(cloudant, grantHandle, entry, { now = Date.now() } = {}) {
+  const at = new Date(now).toISOString();
+  const closed = await entryClosed(cloudant, await getDoc(cloudant, `gr_${grantHandle}`), now);
+  if (closed) return { ok: false, error: closed };
+  const saved = entry.kind === 'twin'
+    ? { at, kind: 'twin', question: String(entry.question || '') }
+    : { at, text: String(entry.text || '') };
+  if (entry.thread) saved.thread = entry.thread;
   let out = { ok: false, error: 'NOT_OPEN' };
   const grant = await updateDoc(cloudant, `gr_${grantHandle}`, (g) => {
     const waiting = g.state === 'pending' && !g.silent;
     if (!waiting && g.state !== 'approved' && g.state !== 'finalized') { out = { ok: false, error: 'NOT_OPEN' }; return false; }
     if ((g.replies || []).length >= MAX_REPLIES) { out = { ok: false, error: 'TOO_MANY' }; return false; }
-    g.replies = [...(g.replies || []), { at, text }];
+    g.replies = [...(g.replies || []), saved];
     if (waiting) {
       g.state = 'approved';
       g.nextPollAt = 0;
@@ -114,8 +134,12 @@ export async function addPatientReply(cloudant, grantHandle, text, { now = Date.
     out = { ok: true, decided: waiting };
     return true;
   });
-  return grant ? { ...out, grant } : { ok: false, error: 'NOT_OPEN' };
+  return grant && out.ok ? { ...out, grant, entry: saved } : { ok: false, error: out.error || 'NOT_OPEN' };
 }
+
+/** The patient's own words on a request (addPatientEntry). */
+export const addPatientReply = (cloudant, grantHandle, text, { now = Date.now(), thread = null } = {}) =>
+  addPatientEntry(cloudant, grantHandle, { text, ...(thread ? { thread } : {}) }, { now });
 
 /**
  * The patient stops a share: every token the grant issued is revoked, and a

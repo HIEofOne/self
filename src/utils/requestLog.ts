@@ -15,7 +15,7 @@ export interface RequestEvent {
   id: string;
   at: string;
   type: 'received' | 'shared' | 'declined' | 'ignored' | 'withdrawn' | 'stopped' | 'forgotten'
-    | 'accepted' | 'document_received' | 'expired' | 'replied';
+    | 'accepted' | 'document_received' | 'expired' | 'replied' | 'asked_twin';
   requestId: string;
   route: string | null;
   groupName: string | null;
@@ -27,7 +27,7 @@ export interface RequestEvent {
   message?: string;
   /** "Share only …": the part that was shared. */
   only?: string;
-  /** What the patient wrote back in their own words. */
+  /** What the patient wrote back in their own words, or ('asked_twin') the question they asked their twin in front of the requester. */
   reply?: string;
   by?: 'rule' | 'you';
   payment?: string;
@@ -80,6 +80,7 @@ const OUTCOME: Record<string, (e: RequestEvent) => string> = {
   declined: (e) => (e.by === 'rule' ? 'Declined by your rule' : 'Declined by you'),
   ignored: () => 'Ignored',
   replied: (e) => `You replied in your own words${e.reply ? `: “${e.reply}”` : ''}`,
+  asked_twin: (e) => `You asked your MAIA twin in front of them${e.reply ? `: “${e.reply}”` : ''}. They were shown its answer`,
   withdrawn: () => 'Withdrawn by the requester',
   stopped: () => 'Sharing stopped',
   forgotten: () => 'Requester forgotten',

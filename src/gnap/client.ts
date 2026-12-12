@@ -110,6 +110,8 @@ export interface SavedRequest {
   draft?: Draft;
   /** The list this request is saved in, when not the request page's own. */
   store?: string;
+  /** The conversation it was sent in (`maia_thread`). */
+  thread?: string;
   /** When this device read the answer (the Mobile Preview reads each one once). */
   collectedAt?: number;
   /** The patient's row for this request, where the Mobile Preview had to work it out (a rule answered at once). */
@@ -206,7 +208,7 @@ export interface RequestForm {
  *  (the Mobile Preview, where there is no page to leave). */
 export async function startRequest(
   asId: string, form: RequestForm, returnUrl: string,
-  { withCredits = false, verify = true, store = undefined as string | undefined } = {}
+  { withCredits = false, verify = true, store = undefined as string | undefined, thread = undefined as string | undefined } = {}
 ): Promise<SavedRequest> {
   const key = await getClientKey();
   const grantEndpoint = `${location.origin}/gnap/as/${asId}`;
@@ -227,7 +229,9 @@ export async function startRequest(
       access_token: { access: [access] },
       client: known ? known.id : { key: { proof: 'httpsig', jwk: key.jwk }, display: { name: display } },
       ...(interact ? { interact: { start: ['redirect'], finish: { method: 'redirect', uri: returnUrl, nonce: clientNonce } } } : {}),
-      ...(form.message.trim() ? { maia_message: form.message.trim() } : {})
+      ...(form.message.trim() ? { maia_message: form.message.trim() } : {}),
+      // The conversation this request belongs to (spec §3.2.3).
+      ...(thread ? { maia_thread: thread } : {})
     }
   });
   // No longer recognized (the patient chose Forget, or changed the link):
@@ -235,7 +239,7 @@ export async function startRequest(
   if (known && res.status === 401 && res.body?.error?.code === 'invalid_client') {
     await forgetInstance(asId);
     const named = form.name.trim() ? form : { ...form, name: known.displayName, organization: '' };
-    return startRequest(asId, named, returnUrl, { verify, store });
+    return startRequest(asId, named, returnUrl, { verify, store, thread });
   }
   if (res.status >= 400 && res.body?.error?.code !== 'request_denied') {
     throw new Error(res.body?.error?.description || `The request failed (HTTP ${res.status})`);
@@ -245,6 +249,7 @@ export async function startRequest(
     what: d ? (form.what || 'records') : form.datatype, why: form.purpose, status: 'verify',
     ...(d ? { draft: d } : {}),
     ...(store ? { store } : {}),
+    ...(thread ? { thread } : {}),
     ...(res.body?.interact?.redirect
       ? { interact: { redirect: res.body.interact.redirect, clientNonce, serverNonce: res.body.interact.finish } }
       : {})
@@ -373,14 +378,24 @@ export async function withdraw(r: SavedRequest): Promise<SavedRequest> {
 }
 
 export interface AnswerRecords { datatype: string; label: string; count: number; text: string }
+export interface PatientEntry {
+  at: string; thread?: string; text?: string;
+  kind?: 'twin'; question?: string; answer?: string | null;
+  basedOn?: Array<{ label: string; count: number }>; form?: 'identified' | 'pseudonymized';
+}
 export interface Answer {
   datatype: string; text: string; retrievedAt: string; attribution: string;
   /** A request that named record categories: its question and what the answer rests on, or the records themselves. */
   question?: string;
   basedOn?: Array<{ label: string; count: number }>;
   records?: AnswerRecords[];
-  /** What the patient wrote back in their own words. With datatype 'reply', that is the whole answer. */
-  replies?: Array<{ at: string; text: string }>;
+  /**
+   * What the patient sent: their own words (`text`), or a question they
+   * asked their MAIA twin in front of you (`kind: 'twin'`) with its answer
+   * (null once their MAIA no longer holds it). `thread` when it belongs to
+   * another conversation. With datatype 'reply', that is the whole answer.
+   */
+  replies?: Array<PatientEntry>;
 }
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

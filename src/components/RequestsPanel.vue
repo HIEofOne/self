@@ -125,7 +125,7 @@
           <div v-for="x in r.explain.reasons" :key="x.code + x.sentence">{{ x.sentence }}</div>
         </div>
         <div v-if="r.status === 'accepted' && r.sharedWhat" class="text-caption text-grey-7 q-mt-xs">Shared only: {{ r.sharedWhat }}</div>
-        <div v-if="r.status === 'accepted' && r.replyOnly" class="text-caption text-grey-7 q-mt-xs">You replied in your own words. Nothing from your records was shared.</div>
+        <div v-if="r.status === 'accepted' && r.replyOnly" class="text-caption text-grey-7 q-mt-xs">{{ (r.replies || []).some((p) => p.kind === 'twin') ? 'You answered in your own words or by asking your MAIA twin in front of them. Nothing else from your records was shared.' : 'You replied in your own words. Nothing from your records was shared.' }}</div>
 
         <div v-if="r.status === 'pending' && r.document" class="q-mt-sm q-gutter-sm">
           <q-btn dense outline no-caps size="sm" color="primary" icon="visibility" label="Preview" :loading="previewing === r.id" @click="preview(r)">
@@ -422,6 +422,8 @@ interface RequestRow {
   sharedWhat?: string;
   /** The patient answered in their own words, and nothing from the records was shared. */
   replyOnly?: boolean;
+  /** What the patient sent: their own words, or a question they asked their twin (`kind: 'twin'`). */
+  replies?: Array<{ at: string; text?: string; kind?: 'twin'; question?: string }>;
   /** A waiting request: why no rule answered it, and what the patient can do (server/policy-explain.js). */
   explain?: { reasons: Array<{ code: string; sentence: string }>; options: ExplainOption[] };
   purpose: string;
