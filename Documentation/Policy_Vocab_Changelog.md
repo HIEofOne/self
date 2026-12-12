@@ -71,6 +71,10 @@ request can name, several at once.
   so the edition stays 4. The equivalence above is kept in
   `server/gnap/answers.js`: the model that writes an answer is given only
   what a read by the same grant would return, in the same form.
+- From app v2.0.14 MAIA's own screens no longer write an `ask` card: a
+  rule made from a question is a card about reading, which covers the
+  question too. `ask` remains a valid action, and stored `ask` cards keep
+  their meaning. No vocabulary change.
 
 ## v3 — 2026-09-26 (app v1.6.35)
 

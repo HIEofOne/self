@@ -342,7 +342,11 @@ export function requestEvents(requests) {
       requester: r.fromOutsider === false
         ? { name: r.fromAlias || 'A member', member: true }
         : { name: r.requester?.name || null, email: r.requester?.emailVerified ? r.requester.email : null, emailVerified: !!r.requester?.emailVerified },
-      what: r.resource, why: r.purpose || 'any', message: typeof r.payload === 'string' ? r.payload : '',
+      // The folder is the patient's own, so its log says which categories
+      // and period were asked for, and keeps the question.
+      what: Array.isArray(r.datatypes) && r.datatypes.length ? requestWords({ datatypes: r.datatypes, period: r.period, ask: r.action === 'ask' }) : r.resource,
+      ...(r.question ? { question: r.question } : {}),
+      why: r.purpose || 'any', message: typeof r.payload === 'string' ? r.payload : '',
       // A document: what the sender described. The folder is the patient's
       // own, so its log keeps the title and the SHA-256 (§10.12).
       ...(r.document ? {
@@ -362,7 +366,8 @@ export function requestEvents(requests) {
       if (r.forgottenAt) add('forgotten', r.forgottenAt);
       continue;
     }
-    if (r.status === 'accepted') add('shared', r.decidedAt, { by: r.autonomous ? 'rule' : 'you' });
+    const part = Array.isArray(r.sharedDatatypes) ? { only: requestWords({ datatypes: r.sharedDatatypes }) } : {};
+    if (r.status === 'accepted') add('shared', r.decidedAt, { by: r.autonomous ? 'rule' : 'you', ...part });
     if (r.status === 'declined') add('declined', r.decidedAt, { by: r.autonomous ? 'rule' : 'you' });
     if (r.status === 'blocked') add('ignored', r.decidedAt, { by: 'you' });
     if (r.status === 'stopped') { add('shared', r.decidedAt, { by: r.autonomous ? 'rule' : 'you' }); add('stopped', r.stoppedAt); }

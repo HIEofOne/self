@@ -21,8 +21,12 @@ export interface RequestEvent {
   groupName: string | null;
   requester: { name: string | null; email?: string | null; emailVerified?: boolean; member?: boolean };
   what: string;
+  /** A question about record categories, in the requester's words. */
+  question?: string;
   why: string;
   message?: string;
+  /** "Share only …": the part that was shared. */
+  only?: string;
   by?: 'rule' | 'you';
   payment?: string;
   document?: { kind: string; title: string; mediaType: string; size: number; sha256: string };
@@ -70,7 +74,7 @@ const KIND: Record<string, string> = {
 };
 const OUTCOME: Record<string, (e: RequestEvent) => string> = {
   received: () => 'Received',
-  shared: (e) => (e.by === 'rule' ? 'Shared by your rule' : 'Shared by you'),
+  shared: (e) => `${e.by === 'rule' ? 'Shared by your rule' : 'Shared by you'}${e.only ? ` (only ${e.only})` : ''}`,
   declined: (e) => (e.by === 'rule' ? 'Declined by your rule' : 'Declined by you'),
   ignored: () => 'Ignored',
   withdrawn: () => 'Withdrawn by the requester',
@@ -98,7 +102,7 @@ export function renderLogHtml(events: RequestEvent[], generatedAt = new Date().t
       return `<tr>
   <td>${esc(when(first.at))}</td>
   <td>${esc(who(first))}<div class="m">${esc(via)}</div></td>
-  <td>${esc(WHAT[first.what] || first.what)}${first.document ? `<div>${esc(KIND[first.document.kind] || 'Document')}${first.document.title ? ` “${esc(first.document.title)}”` : ''}</div>` : ''}<div class="m">for ${esc(String(first.why).replace(/-/g, ' '))} use</div></td>
+  <td>${esc(WHAT[first.what] || first.what)}${first.question ? `<div>“${esc(first.question)}”</div>` : ''}${first.document ? `<div>${esc(KIND[first.document.kind] || 'Document')}${first.document.title ? ` “${esc(first.document.title)}”` : ''}</div>` : ''}<div class="m">for ${esc(String(first.why).replace(/-/g, ' '))} use</div></td>
   <td>${list.map((e) => `<div>${esc(OUTCOME[e.type]?.(e) || e.type)} <span class="m">${esc(when(e.at))}</span></div>`).join('')}</td>
   <td>${first.message ? esc(first.message) : ''}</td>
 </tr>`;

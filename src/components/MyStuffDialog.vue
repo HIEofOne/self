@@ -1235,6 +1235,11 @@
             <RequestsPanel :userId="userId" @changed="refreshGroupsAlert" @ask-ai="emit('attach-to-chat', $event)" />
           </q-tab-panel>
 
+          <!-- Mobile Preview (optional, More features): each request on two phones, live -->
+          <q-tab-panel name="mobile" class="q-pa-none" style="display: flex; flex-direction: column; height: 100%;">
+            <MobilePreview :userId="userId" @changed="refreshGroupsAlert" />
+          </q-tab-panel>
+
           <!-- More features (Personal AS edition, §4.2): what the patient can turn on -->
           <q-tab-panel name="features" class="q-pa-none" style="overflow-y: auto;">
             <FeaturesPanel :userId="userId" @open-files="currentTab = 'files'" />
@@ -2262,6 +2267,7 @@ import Lists from './Lists.vue';
 import GroupsPanel from './GroupsPanel.vue';
 import PoliciesPanel from './PoliciesPanel.vue';
 import RequestsPanel from './RequestsPanel.vue';
+import MobilePreview from './MobilePreview.vue';
 import FeaturesPanel from './FeaturesPanel.vue';
 import { recordsIndexProgress, elapsedWords, estimateWords, startRecordsIndexing, INDEX_WORDS, indexErrorWords, waitForIndexing, type IndexProgress } from '../utils/recordsSearch';
 import { setFeature } from '../utils/advisorProposals';
@@ -2716,6 +2722,8 @@ const tabVisible = (name: string) => (name === 'lists'
   ? !isPersonalAs.value || has('lists-full')
   : name === 'requests'
     ? isPersonalAs.value && has('requests')
+  : name === 'mobile'
+    ? isPersonalAs.value && has('requests') && has('mobile-preview')
   : name === 'features'
     ? isPersonalAs.value
   : name === 'chats' && isPersonalAs.value && !((props.savedChatCount || 0) > 0)
@@ -2735,6 +2743,7 @@ const railTabs = computed(() => [
   { name: 'groups',     icon: 'groups',       label: 'Groups',          alertCount: 0, alertOutline: false, infoAlert: groupsAlert.value, infoTitle: groupsAlertTitle.value },
   { name: 'policies',   icon: 'policy',       label: 'Sharing Policies', alertCount: 0, alertOutline: false, infoAlert: false,            infoTitle: '' },
   { name: 'requests',   icon: 'move_to_inbox', label: 'Requests',       alertCount: groupsPendingRequests.value, alertOutline: false, infoAlert: false, infoTitle: '' },
+  { name: 'mobile',     icon: 'smartphone',   label: 'Mobile Preview',  alertCount: 0, alertOutline: false, infoAlert: false,             infoTitle: '' },
   { name: 'privacy',    icon: 'privacy_tip',  label: 'Privacy Filter',  alertCount: 0, alertOutline: false, infoAlert: false,             infoTitle: '' },
   { name: 'diary',      icon: 'book',         label: 'Patient Diary',   alertCount: 0, alertOutline: false, infoAlert: false,             infoTitle: '' },
   { name: 'references', icon: 'link',         label: 'References',      alertCount: 0, alertOutline: false, infoAlert: false,             infoTitle: '' },

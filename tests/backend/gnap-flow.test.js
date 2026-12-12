@@ -188,7 +188,7 @@ describe('ask', () => {
   it('→ wait; too fast is refused; the patient accepts → token', async () => {
     const c = newClient();
     const first = await ask(c);
-    expect(first.body.continue.wait).toBe(60);
+    expect(first.body.continue.wait).toBe(5);
     expect(emails.map((e) => e.subject)).toEqual(['A request is waiting for you in MAIA']);
     expect((await cont(c, first.body.continue)).body.error.code).toBe('too_fast');
     expect((await decide('accept')).status).toBe(200);
@@ -248,7 +248,7 @@ describe('declines are indistinguishable (I-29)', () => {
     patient().sharingPolicies = [];
     const unanswered = await sequence(newClient());
     expect(silent).toEqual(unanswered);
-    expect(silent.map((s) => s.body.continue.wait)).toEqual([60, 120, 240]);
+    expect(silent.map((s) => s.body.continue.wait)).toEqual([5, 5, 5]);
   });
 
   it('a deny card that responds → request_denied at once', async () => {

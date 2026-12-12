@@ -13,6 +13,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { serve } from '../helpers/serve.js';
 import setupGnapRoutes from '../../server/routes/gnap.js';
+import { requestEvents } from '../../server/gnap/notices.js';
 import setupGroupRoutes from '../../server/routes/groups.js';
 import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE, ACCESS_TYPE_V2, parseGrantRequest, answerForm, toPolicyRequest } from '../../server/gnap/grants.js';
@@ -374,11 +375,11 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     app.use((req, _res, next) => { const u = req.get('x-test-user'); req.session = u ? { userId: u } : {}; next(); });
     const sendEmail = async (to, subject, text) => { emails.push({ to, subject, text }); return true; };
     const fake = async (input) => { asked.push(input); return answering(input); };
-    setupGnapRoutes(app, {
+    const gnapHooks = setupGnapRoutes(app, {
       cloudant, sendEmail, now: () => clock, publicBaseUrl: () => baseUrl, holds,
       answerer: answerer ? fake : null, answerWaitMs
     });
-    setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail });
+    setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail, gnapHooks });
     server = await serve(app);
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   };
@@ -405,9 +406,9 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
   const cont = (client, c) => call(client, 'POST', c.uri, { token: c.access_token.value });
   const read = (client, at, query = '') => call(client, 'GET', at.access[0].locations[0] + query, { token: at.value });
   const requests = async () => (await request(server).get('/api/user-groups/requests?userId=pat01').set('x-test-user', 'pat01')).body.requests;
-  const decide = async (decision) => {
+  const decide = async (decision, more = {}) => {
     const id = (await requests()).find((r) => r.status === 'pending').id;
-    return request(server).post(`/api/user-groups/requests/${id}/decision`).set('x-test-user', 'pat01').send({ userId: 'pat01', decision });
+    return request(server).post(`/api/user-groups/requests/${id}/decision`).set('x-test-user', 'pat01').send({ userId: 'pat01', decision, ...more });
   };
   const question = { actions: ['ask'], question: 'What was the last TSH?' };
 
@@ -469,7 +470,7 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     const c = newClient();
     const r = await ask(c);
     expect(r.body.access_token).toBeUndefined();
-    expect(r.body.continue.wait).toBe(60);
+    expect(r.body.continue.wait).toBe(5);
     expect((await requests())[0]).toMatchObject({ status: 'pending', what: 'Lab Results' });
     setCards([card('no', 'deny', { scope: 'everything', categories: undefined }, { denyMode: 'respond' }), card('c1', 'allow')]);
     const refused = await ask(newClient('client-2'));
@@ -623,6 +624,170 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     // Reading the records needs no model.
     setCards([card('r', 'allow')]);
     expect((await ask(newClient('client-2'))).body.access_token).toBeDefined();
+  });
+
+  // ── What the patient is told about a waiting request, and can do ──────
+
+  it('tells the patient why a request waits and what they can do, and tells the requester none of it', async () => {
+    setCards([card('c1', 'allow', { categories: ['conditions'] })]);
+    const c = newClient();
+    const r = await ask(c, { datatypes: ['lab-results', 'conditions'] });
+    expect(r.body.access_token).toBeUndefined();
+    expect(JSON.stringify(r.body)).not.toMatch(/rule|Conditions|cover|explain/i);
+    const row = (await requests())[0];
+    expect(row.explain.reasons).toEqual([{ code: 'partly-covered', sentence: 'Your rules already cover Conditions, but not Lab Results.' }]);
+    expect(row.explain.options.map((o) => o.kind)).toEqual(['once', 'rule', 'less', 'not-now']);
+    const [once, rule, less] = row.explain.options;
+    expect(once.label).toBe('Share once');
+    expect(rule).toMatchObject({ label: 'Always share Lab Results with anyone, with no identity check', broad: true });
+    expect(rule.card.elements).toMatchObject({ scope: 'categories', categories: ['lab-results'], filtered: true, signature: 'unverified' });
+    expect(less).toEqual({ kind: 'less', scopes: ['conditions'], label: 'Share only Conditions' });
+    // Decided requests carry no explanation.
+    await decide('decline');
+    expect((await requests())[0].explain).toBeUndefined();
+  });
+
+  it('shares only the part the patient chose', async () => {
+    setCards([card('c1', 'allow', { categories: ['conditions'] })]);
+    const c = newClient();
+    const r = await ask(c, { datatypes: ['lab-results', 'conditions'] });
+    expect((await decide('accept', { only: ['procedures'] })).status).toBe(400);
+    expect((await decide('accept', { only: [] })).status).toBe(400);
+    expect((await decide('decline', { only: ['conditions'] })).status).toBe(400);
+    expect((await decide('accept', { only: ['conditions'] })).status).toBe(200);
+    const at = (await cont(c, r.body.continue)).body.access_token;
+    expect(at.access[0].datatypes).toEqual(['conditions']);
+    const got = await read(c, at);
+    expect(got.body.records.map((p) => p.datatype)).toEqual(['conditions']);
+    expect((await read(c, at, '?datatype=lab-results')).status).toBe(403);
+    expect((await requests())[0]).toMatchObject({ status: 'accepted', what: 'Conditions and Lab Results', sharedWhat: 'Conditions' });
+  });
+
+  it('offers a question a rule about sharing, which then answers questions and reads alike', async () => {
+    const c = newClient();
+    await ask(c, question);
+    const { reasons, options } = (await requests())[0].explain;
+    expect(reasons[0]).toEqual({ code: 'no-rule', sentence: 'None of your rules shares Lab Results with this requester.' });
+    expect(options[0]).toEqual({ kind: 'once', label: 'Answer once' });
+    const rule = options.find((o) => o.kind === 'rule');
+    expect(rule.label).toBe('Always share Lab Results with anyone, with no identity check');
+    expect(rule.card.elements.action).toBeUndefined();
+    expect(rule.sentence).toBe(rule.card.authoredSentence);
+    // The patient adds it: the next question and the next read need no click.
+    setCards([{ ...rule.card, id: 'r1', confirmedAt: '2026-12-11T00:00:00Z' }]);
+    expect((await ask(newClient('q2'), question)).body.access_token).toBeTruthy();
+    expect((await ask(newClient('q3'))).body.access_token).toBeTruthy();
+    // The request that arrived before the rule still waits, and says so.
+    const waiting = (await requests()).find((x) => x.status === 'pending');
+    expect(waiting.explain.reasons).toEqual([{ code: 'arrived-first', sentence: 'Your rules would share this now, but it arrived before they did, so it waits for you.' }]);
+    expect(waiting.explain.options).toEqual([{ kind: 'once', label: 'Answer once' }]);
+  });
+
+  it('says when there is nothing on file for part of a request', async () => {
+    setCards([card('c1', 'allow', { categories: ['lab-results', 'procedures'] })]);
+    await ask(newClient(), { datatypes: ['lab-results', 'procedures'] });
+    const { reasons, options } = (await requests())[0].explain;
+    expect(reasons).toEqual([{ code: 'nothing-on-file', sentence: 'You have no Procedures on file, so there is nothing to share for it.' }]);
+    expect(options[0]).toEqual({ kind: 'once', label: 'Share once' });
+    // No rule is offered for a category with nothing on file: sharing once shares the rest.
+    setCards([card('c2', 'allow', { categories: ['lab-results'] })]);
+    await ask(newClient('second'), { datatypes: ['lab-results', 'procedures'] });
+    const second = (await requests()).find((r) => r.status === 'pending' && r.explain.reasons.length === 2).explain;
+    expect(second.reasons.map((x) => x.code)).toEqual(['partly-covered', 'nothing-on-file']);
+    expect(second.options.map((o) => o.kind)).toEqual(['once', 'not-now']);
+  });
+
+  it('tells the patient which rule decided, and never the requester', async () => {
+    setCards([card('r', 'allow')]);
+    const r = await ask(newClient());
+    expect(r.body.access_token).toBeDefined();
+    expect(JSON.stringify(r.body)).not.toMatch(/may receive|no identity check/);
+    const row = (await requests())[0];
+    expect(row).toMatchObject({ autonomous: true, status: 'accepted' });
+    expect(row.decidedBySentence).toMatch(/may receive my Lab Results for clinical use/);
+    // A request the patient decides names no rule.
+    await ask(newClient('client-2'), { datatypes: ['conditions'] });
+    await decide('accept');
+    expect((await requests()).find((x) => x.what === 'Conditions')).toMatchObject({ autonomous: false, decidedBySentence: null });
+  });
+
+  // ── What the requester's screen shows, told to the patient (Mobile Preview) ──
+  const viewOf = async (row, user = 'pat01') => request(server)
+    .get(`/api/user-groups/requests/${row.id}/requester-view?userId=${user}`).set('x-test-user', user);
+
+  it('tells the patient what the requester sees: waiting, then the records', async () => {
+    const c = newClient();
+    const r = await ask(c, { datatypes: ['lab-results', 'conditions'], period: { start: '2025-01-01' } });
+    let row = (await requests())[0];
+    expect((await viewOf(row)).body).toEqual({ success: true, view: { state: 'waiting', silent: false, response: null } });
+    // Only the patient may look (the /api guard refuses a call with no session before it gets here).
+    expect((await request(server).get(`/api/user-groups/requests/${row.id}/requester-view?userId=pat01`).set('x-test-user', 'eve02')).status).toBe(403);
+    expect((await viewOf(row, 'eve02')).status).toBe(404);
+    await decide('accept', { only: ['lab-results'] });
+    row = (await requests())[0];
+    const { view } = (await viewOf(row)).body;
+    expect(view).toMatchObject({ state: 'ready', silent: false, response: { type: 'records', form: 'pseudonymized', period: { start: '2025-01-01' }, unavailable: [] } });
+    // Exactly what the requester's read returns, for the part that was shared.
+    const got = await read(c, (await cont(c, r.body.continue)).body.access_token);
+    expect(view.response.records).toEqual(got.body.records);
+    expect(view.response.attribution).toBe(got.body.attribution);
+    // Stop sharing: their screen loses it.
+    setCards([card('no', 'deny', { categories: ['lab-results'] })]);
+    expect((await viewOf(row)).body.view).toEqual({ state: 'stopped', silent: false, response: null });
+  });
+
+  it('shows an answer only once their device has asked for it, and only while it is held', async () => {
+    const c = newClient();
+    const r = await ask(c, question);
+    await decide('accept');
+    const row = (await requests())[0];
+    let { view } = (await viewOf(row)).body;
+    expect(view.response).toMatchObject({ type: 'answer', question: 'What was the last TSH?', collected: false, kept: false, preparing: false });
+    expect(view.response.answer).toBeUndefined();
+    expect(view.response.basedOn).toEqual([{ datatype: 'lab-results', label: 'Lab Results', count: 2 }]);
+    // Looking is not asking: no model call was made for the patient's preview.
+    expect(asked).toHaveLength(0);
+    const got = await read(c, (await cont(c, r.body.continue)).body.access_token);
+    ({ view } = (await viewOf(row)).body);
+    expect(view.response).toMatchObject({ collected: true, kept: true, answer: got.body.answer, model: 'test-model', basedOn: got.body.basedOn });
+    expect(view.response.attribution).toBe(got.body.attribution);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('a request the patient ignores still looks like waiting to the requester; a declined one says so', async () => {
+    await ask(newClient(), question);
+    await decide('block');
+    expect((await viewOf((await requests())[0])).body.view).toEqual({ state: 'waiting', silent: true, response: null });
+    await ask(newClient('client-2'), question);
+    await decide('decline');
+    const rows = await requests();
+    expect((await viewOf(rows.find((x) => x.status === 'declined'))).body.view).toEqual({ state: 'declined', silent: false, response: null });
+    // A rule that refuses silently looks the same as waiting too.
+    setCards([card('quiet', 'deny', { categories: ['lab-results'], onDeny: 'silent' })]);
+    await ask(newClient('client-3'));
+    const silent = (await requests()).find((x) => x.autonomous && x.status === 'declined');
+    expect((await viewOf(silent)).body.view).toMatchObject({ state: 'waiting', silent: true });
+  });
+
+  it('shows the document an older request returns, and nothing for a request that is not the patient\'s', async () => {
+    setCards([card('ps', 'allow', { scope: 'patient-summary', categories: undefined })]);
+    const c = newClient();
+    await call(c, 'POST', `/gnap/as/${AS_ID}`, {
+      body: { access_token: { access: [{ type: ACCESS_TYPE, actions: ['read'], datatypes: ['patient-summary'], purpose: 'clinical' }] }, client: { key: { proof: 'httpsig', jwk: c.pub } } }
+    });
+    const row = (await requests())[0];
+    expect((await viewOf(row)).body.view).toMatchObject({ state: 'ready', response: { type: 'document', datatype: 'patient-summary', text: FILTERED } });
+    expect((await viewOf({ id: 'asreq_nope' })).status).toBe(404);
+  });
+
+  it('keeps the categories, the question and a partial share in the folder log', () => {
+    const base = { _id: 'asreq_1', route: 'gnap-direct', requester: { name: 'Dr. Test' }, purpose: 'clinical', resource: 'categories', receivedAt: '2026-12-11T12:00:00Z' };
+    const events = requestEvents([
+      { ...base, action: 'ask', datatypes: ['lab-results'], period: { start: '2025-01-01' }, question: 'What was the last TSH?', status: 'pending' },
+      { ...base, _id: 'asreq_2', action: 'request', datatypes: ['conditions', 'lab-results'], sharedDatatypes: ['conditions'], status: 'accepted', decidedAt: '2026-12-11T12:01:00Z' }
+    ]);
+    expect(events[0]).toMatchObject({ type: 'received', what: 'an answer from Lab Results since 2025-01-01', question: 'What was the last TSH?' });
+    expect(events.find((e) => e.type === 'shared')).toMatchObject({ what: 'Conditions and Lab Results', only: 'Conditions', by: 'you' });
   });
 
   it('returns what the specification shows (Listing 6): change the two together', async () => {

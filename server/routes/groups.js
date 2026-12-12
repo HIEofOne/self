@@ -3781,9 +3781,21 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
     if (!userId) return;
     try {
       const all = await cloudant.getAllDocuments(AS_REQUESTS_DB);
-      const requests = (all || [])
+      const mine = (all || [])
         .filter((r) => r && r.type === 'as_request' && r.userId === userId)
-        .sort((a, b) => String(b.receivedAt).localeCompare(String(a.receivedAt)))
+        .sort((a, b) => String(b.receivedAt).localeCompare(String(a.receivedAt)));
+      // A request waiting for the patient: why no rule answered it, and the
+      // options, from the rules as they are now (policy-explain.js).
+      const explained = new Map();
+      const waiting = mine.filter((r) => r.status === 'pending' && r.gnapGrant && !r.document);
+      if (waiting.length && typeof gnapHooks.explainRequest === 'function') {
+        const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
+        for (const r of waiting) {
+          const x = userDoc ? await gnapHooks.explainRequest(r, userDoc).catch(() => null) : null;
+          if (x) explained.set(r._id, x);
+        }
+      }
+      const requests = mine
         .map((r) => ({
           id: r._id,
           groupId: r.groupId,
@@ -3802,8 +3814,11 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           // asks for in words, its question, and the form "Share" releases.
           ...(Array.isArray(r.datatypes) && r.datatypes.length ? {
             datatypes: r.datatypes, period: r.period || null, question: r.question || null,
-            what: requestWords({ datatypes: r.datatypes, period: r.period }), formIfShared: r.formIfShared || 'pseudonymized'
+            what: requestWords({ datatypes: r.datatypes, period: r.period }), formIfShared: r.formIfShared || 'pseudonymized',
+            // "Share only …": the part the patient chose to share.
+            ...(Array.isArray(r.sharedDatatypes) ? { sharedWhat: requestWords({ datatypes: r.sharedDatatypes }) } : {})
           } : {}),
+          ...(explained.has(r._id) ? { explain: explained.get(r._id) } : {}),
           payload: r.payload,
           receivedAt: r.receivedAt,
           status: r.status,
@@ -3826,6 +3841,28 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
     } catch (error) {
       console.error('[user-groups] requests list failed:', error);
       res.status(500).json({ success: false, error: 'Failed to load requests' });
+    }
+  });
+
+  // GET /api/user-groups/requests/:id/requester-view — what the person who
+  // asked sees on their own screen for this request, and what a read
+  // returns now (the Workbook's Mobile Preview). The patient's own data,
+  // shown to the patient: nothing is released or logged as a read.
+  app.get('/api/user-groups/requests/:id/requester-view', async (req, res) => {
+    const userId = requireMatchingUser(req, res);
+    if (!userId) return;
+    try {
+      const reqDoc = await cloudant.getDocument(AS_REQUESTS_DB, req.params.id).catch(() => null);
+      if (!reqDoc || reqDoc.type !== 'as_request' || reqDoc.userId !== userId) {
+        return res.status(404).json({ success: false, error: 'Request not found' });
+      }
+      const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
+      const view = typeof gnapHooks.requesterView === 'function' ? await gnapHooks.requesterView(reqDoc, userDoc) : null;
+      res.set('Cache-Control', 'no-store');
+      res.json({ success: true, view });
+    } catch (error) {
+      console.error('[user-groups] requester view failed:', error?.message || error);
+      res.status(500).json({ success: false, error: 'Failed to load the requester view' });
     }
   });
 
@@ -3935,8 +3972,19 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
         if (!out.ok) return res.status(400).json({ success: false, error: out.error });
         return res.json({ success: true, status: out.status });
       }
+      // "Share only …": part of what a request for record categories names.
+      let only = null;
+      if (req.body?.only !== undefined) {
+        const asked = Array.isArray(reqDoc.datatypes) ? reqDoc.datatypes : [];
+        only = Array.isArray(req.body.only) ? [...new Set(req.body.only)].filter((d) => asked.includes(d)) : [];
+        if (decision !== 'accept' || !reqDoc.gnapGrant || !only.length || only.length !== req.body.only.length) {
+          return res.status(400).json({ success: false, error: 'only must name some of what the request asks for' });
+        }
+        if (only.length === asked.length) only = null;
+      }
       reqDoc.status = decision === 'accept' ? 'accepted' : decision === 'block' ? 'blocked' : 'declined';
       reqDoc.decidedAt = new Date().toISOString();
+      if (only) reqDoc.sharedDatatypes = only;
       await cloudant.saveDocument(AS_REQUESTS_DB, reqDoc);
 
       // A GNAP request (§10.5): the decision goes on the grant, and the
@@ -3944,7 +3992,7 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
       // request_denied (decline); block is silence, like a deny-silent card
       // (I-29). Nothing is emailed with an artifact (I-31).
       if (reqDoc.gnapGrant) {
-        const { grant, changed } = await recordGnapDecision(cloudant, reqDoc.gnapGrant, decision);
+        const { grant, changed } = await recordGnapDecision(cloudant, reqDoc.gnapGrant, decision, { only });
         auditLog.logEvent({ type: 'gnap_decided', userId, ip: req.ip, details: { grant: reqDoc.gnapGrant, outcome: decision, by: 'patient' } });
         // Credits attached to the request settle on a real answer; an
         // ignored request settles only when it expires (I-29).

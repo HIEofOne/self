@@ -2,6 +2,8 @@
  * What the request pages share: the form's choices (a subset of the policy
  * vocabulary, §10.3) and how an answer is shown.
  */
+import { RECORD_CATEGORIES, VERIFIED_DOCUMENTS } from '../utils/policyCards';
+
 export const WHAT = [
   { value: 'patient-summary', label: 'Their Patient Summary' },
   { value: 'meds-allergies', label: 'Their current medications and allergies' },
@@ -17,6 +19,17 @@ export const whatLabel = (v: string) => ({
   'patient-summary': 'their Patient Summary', 'meds-allergies': 'their current medications and allergies',
   'notification-only': 'a note that you would like to be in touch'
 } as Record<string, string>)[v] || v;
+
+/** What a request that names record categories can ask for, in the order sentences list them (the vocabulary's twin in policyCards.ts). */
+export const DATATYPES = [...RECORD_CATEGORIES, ...VERIFIED_DOCUMENTS].map(({ key, label }) => ({ value: key, label }));
+const listWords = (words: string[]) => (words.length <= 1 ? (words[0] || '') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`);
+/** 'an answer from Lab Results since 2025-01-01', as the server words it (requestWords). */
+export const draftWords = (d: { action: string; datatypes: string[]; period?: { start?: string; end?: string } }) => {
+  const names = DATATYPES.filter((x) => d.datatypes.includes(x.value)).map((x) => x.label);
+  const p = d.period;
+  const period = !p || (!p.start && !p.end) ? '' : p.start && p.end ? ` from ${p.start} to ${p.end}` : p.start ? ` since ${p.start}` : ` up to ${p.end}`;
+  return `${d.action === 'ask' ? 'an answer from ' : ''}${listWords(names)}${period}`;
+};
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 

@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.6 (2026-12-11). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)" or "(v0.6)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.7 (2026-12-11). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)" or "(v0.7)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -19,6 +19,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.5:** Distinguishes invited users from other requesters and sets their defaults (Section 1.1); adds deployment profiles, including a first demonstration without a Notary (Section 1.2); defines one request vocabulary for GNAP, the patient's rules and UCAN (Section 3.2.1); makes the invitation single-use and says what redeeming it binds (Steps 1–3); specifies what happens when a request is not fulfilled automatically (Section 4.3) and outlines requests drafted from speech (Section 4.4); corrects the SD-JWT VC citation and the UCAN bearer mode; and records open issues (Section 8.1).
 >
 > **New in v0.6:** Says what a co-located Resource Server returns for record categories and for a question, and how an answer is written (Step 7, Listing 6); says exactly what "pseudonymized" covers and when an answer is identified (Section 1.1); states the limit of a rule that allows only questions (Section 3.2.1); and adds open issues 12–17 (Section 8.1).
+>
+> **New in v0.7:** The patient is offered one kind of rule. A question is offered a rule about sharing, not a rule for questions alone (Sections 3.2.1 and 4.3). "Share less" narrows the grant itself, and the patient is told when there is nothing on file for part of a request (Section 4.3). A requester's own words are turned into a request (Section 3.2.2, Listing 7), and a waiting requester hears back within seconds (Section 4.3).
 
 ## 1. Purpose & Design Principles
 
@@ -104,6 +106,8 @@ One vocabulary is used in four places: the GNAP access request (Step 5), the pat
 
 **Commands.** A rule that allows read also allows ask for the same categories, because an answer discloses no more than the records it is drawn from. A rule that allows only ask never releases the records themselves.
 
+(v0.7) The patient is not offered a rule that allows only ask. When a question waits for the patient, the rule offered is one that allows read, which covers the question and later reads alike (Section 4.3). A rule that allows only ask stays valid for software that writes rules directly.
+
 (v0.6) A rule that allows only ask limits the form of what leaves, not its content. An answer is written from the records in the named categories, so a requester who asks enough questions can learn most of what those categories hold. The patient should name in an ask rule only categories they would let that requester learn about (open issue 12).
 
 | **UCAN cmd** | **GNAP action** | **Meaning** |
@@ -164,6 +168,34 @@ One vocabulary is used in four places: the GNAP access request (Step 5), the pat
 ```
 
 UCAN 1.0 compares only numbers with >= and <=, so dates in pol are written as YYYYMMDD integers. Under Profile B the GNAP access object also carries locations, naming the Resource Server (RFC 9635 Section 8.1).
+
+#### 3.2.2 A Request from the Requester's Own Words (v0.7)
+
+A clinician should not have to know the vocabulary. The Patient's Agent offers an endpoint that turns what a requester types (later, says) into a request in the vocabulary of Section 3.2.1. The address's discovery document names it as maia\_draft\_endpoint. The requester's software posts the words and gets back a draft, shows it to the requester, and sends it as an ordinary request only when the requester confirms.
+
+- **What the drafter is given.** The words, the vocabulary and today's date. It is not given the patient's records, the patient's rules, or which categories the patient has. A draft therefore says nothing about the patient, and the same words give the same draft at every patient's address.
+- **Least disclosure.** The draft names the fewest categories the answer would come from. It asks a question (ask) when the requester wants to know something, and asks for the records (read) only when they want the records themselves. It carries a period only when the words give one.
+- **Checked, never coerced.** The draft is checked against the vocabulary before it is returned. A category outside the vocabulary is dropped, a period that is not one is dropped, and a draft that names no category is no draft. What is returned always passes the same validation as a request.
+- **The requester's words stay the requester's.** For ask, the question is the requester's question as one sentence that stands on its own. The requester sees it, and can change it, before anything is sent. The patient sees the question that was sent, not the words it was drafted from.
+- **Nothing happens at draft time.** No request is created, nothing is recorded for the patient, and the words are not logged. The endpoint is limited by address and by rate.
+- **Not a request.** Words that ask for nothing a health record could hold produce no draft. This matters more for speech (Section 4.4), where most statements are not requests.
+
+MAIA drafts with a model that the patient's host runs, the same hosting as the answers of Step 7. When no model replies, a keyword table drafts instead; it knows few terms, and the reply says which of the two made the draft.
+
+*Listing 7: A draft returned for "what was her last TSH in the past year?", asked on 2026-12-11 (v0.7). With a purpose, draft is a v2 access object.*
+
+```json
+{
+  "draft": {
+    "action": "ask",
+    "datatypes": ["lab-results"],
+    "period": { "start": "2025-12-11" },
+    "question": "What was the patient's most recent TSH result?"
+  },
+  "words": "an answer from Lab Results since 2025-12-11",
+  "by": "model"
+}
+```
 
 ## 4. Baseline 7-Step Protocol Flow
 
@@ -352,11 +384,15 @@ A request that no rule allows is not refused. It waits for the patient. Whether 
 
 - **What the requester sees.** The Patient's Agent answers with a GNAP continuation and a wait interval. The requester is never told which rule decided, whether any rule exists, or what the patient was offered. When the patient decides, the requester receives either a grant that states exactly what was granted, or a refusal. The patient may also leave the request unanswered.
 
+  (v0.7) The requester and the patient are often in one room, so the wait interval starts short: MAIA asks a waiting client to continue every 5 seconds for the first two minutes, every 15 seconds for the next three, and at growing intervals after that. A request that was declined silently is given the same intervals.
+
 - **What the patient sees, at once.** On the device in their hand: who is asking (the invited user's name, or what the request proved about the requester), what they ask for in the words of Section 3.2.1, and one sentence saying why it was not automatic. That sentence comes from the rules themselves: no rule covers a category; a rule covers it for a different purpose; a rule requires a stronger identity or a payment; a rule says to ask first; a rule that would allow it has not been confirmed; or sharing is paused.
 
 - **The patient's options.** (1) Share once. (2) Always share these categories with this requester. (3) Always share these categories with anyone I invite. (4) Share less: only the part the rules already allow. (5) Not now.
 
-- **Options are computed, not generated.** Each "always" option is the smallest rule that would have allowed this request: the same command, the same purpose, the categories no rule yet covers, and this requester or this kind of requester. It is a deterministic function of the request and the rules. A language model may explain an option, but it MUST NOT author or choose one. The option is shown to the patient as a sentence and takes effect only when the patient confirms it.
+  (v0.7) "Always" adds the rule and shares the waiting request in one step, after the patient has read the rule as a sentence. "Share less" narrows the grant before anything is issued, so the token, the records and an answer cover only that part, and the requester sees exactly what was granted. When the patient has nothing on file for part of a request, the patient is told so, and no rule is offered for that part.
+
+- **Options are computed, not generated.** Each "always" option is the smallest rule that would have allowed this request: the same purpose, the categories no rule yet covers, and this requester or this kind of requester. (v0.7) The rule is always one that shares the categories (read), also when the request was a question: an answer can draw out most of a category (open issue 12), so a rule for questions alone would promise the patient a limit it does not keep, and two kinds of rule for the same records proved confusing in testing. It is a deterministic function of the request and the rules. A language model may explain an option, but it MUST NOT author or choose one. The option is shown to the patient as a sentence and takes effect only when the patient confirms it.
 
 - **Partial coverage.** A request for several categories is evaluated category by category, and the strictest result decides the whole request (refuse, then ask, then allow). The patient is shown which categories the rules already allow.
 
@@ -365,7 +401,7 @@ A request that no rule allows is not refused. It waits for the patient. Whether 
 The principal use is an encounter: the patient and the clinician are in one room, each with a phone signed in to the patient's host, and the Patient's Agent answers as the patient's digital twin.
 
 1. **Attribution.** Each transcribed statement is attributed to a speaker. Attribution SHOULD come from the signed-in device that heard it, not from a stored voiceprint.
-2. **Drafting.** An agent drafts a request in the vocabulary of Section 3.2.1 from a clinician's statement. A statement that cannot be expressed in the vocabulary produces no request.
+2. **Drafting.** An agent drafts a request in the vocabulary of Section 3.2.1 from a clinician's statement. A statement that cannot be expressed in the vocabulary produces no request. (v0.7) Section 3.2.2 specifies the drafting, and it is built for typed words.
 3. **Accountability.** The request is signed with the clinician's User's Agent key and says that it was drafted from speech. The clinician sees the draft before it is sent.
 4. **Consent.** The patient decides by an act on their own device (Section 4.3), never by a spoken word.
 5. **Audio.** Audio is not kept after transcription. If speech-to-text runs at another processor, the patient opts in to that processor first.
@@ -505,6 +541,12 @@ Each item says what the problem is and what is proposed. None of the proposals i
 
 17. **(v0.6) Categories and questions through a group.** A request sent to a whole group still uses the earlier access type. Asking every member of a group a question about a category multiplies the cost of issue 14 and the exposure of issue 12.
 
+18. **(v0.7) Drafting is open to anyone with the address.** A draft may cost a model call, and the endpoint asks for no identity and no deposit. It is limited by rate only. *Still open:* whether drafting should need the same standing as a request, or move to the requester's side once clinicians sign in (Section 4, Steps 2 and 3).
+
+19. **(v0.7) A restated question can shift meaning.** The model rewrites the requester's words as one question. The requester sees the result before sending, but in an encounter may confirm without reading closely, and the patient never sees the original words. *Proposed:* keep the original words with the request, for the requester's and the patient's logs.
+
+20. **(v0.7) The drafter cannot know what the patient has.** It may name a category or a verified document the patient has nothing for, and the request then waits for the patient instead of being answered. Telling the drafter what exists would tell every requester the same. *Still open:* whether an invited user's software may learn which categories exist.
+
 ## 9. Changes from v0.4
 
 - **Header and Section 5:** SD-JWT VC is cited as an Internet-Draft built on SD-JWT (RFC 9901). v0.4 cited RFC 9901 as SD-JWT VC.
@@ -531,6 +573,15 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 12–17.
 - **Section 10:** the request endpoint accepts the vocabulary, and the co-located Resource Server serves categories and answers.
 
+### 9.2 Changes from v0.6 (v0.7)
+
+- **Sections 3.2.1 and 4.3:** the patient is offered one kind of rule, about sharing, also for a question.
+- **Section 4.3:** "always" adds the rule and shares at once; "share less" narrows the grant; nothing on file for part of a request.
+- **Section 3.2.2 and Listing 7 (new):** a request drafted from the requester's own words.
+- **Section 4.3:** short wait intervals at first.
+- **Section 8.1:** open issues 18 to 20.
+- **Section 10:** the reasons and options are shown to the patient; drafting from typed words; a preview of both phones.
+
 ## 10. MAIA Implementation Status
 
 As of 2026-12-11. The plan follows the order in which the parts are needed for a first demonstration.
@@ -538,8 +589,9 @@ As of 2026-12-11. The plan follows the order in which the parts are needed for a
 | **Part** | **In MAIA today** | **Planned** |
 |---|---|---|
 | GNAP authorization server, RFC 9421 key proof, key-bound tokens | Built ([group_requests.md](group_requests.md) §10). | |
-| The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server. | Showing them to the patient on their phone as the request arrives. |
-| Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | The requester's page still offers only the earlier requests: a v2 request is sent by software, such as the reference client. |
+| The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server and shown with each waiting request in the patient's Requests tab, which refreshes every few seconds while it is in view. | The requester's software is told to check back every few seconds at first, but nothing is pushed to either phone. MAIA's Workbook has an optional Mobile Preview that shows each request as the patient's phone and the requester's phone would show it. |
+| Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | Categories chosen by hand without typing, and categories through a group. |
+| A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. | Speech, and signing in as a clinician. |
 | Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). Every answer is pseudonymized today, because no request path can yet prove an invitation; the identified form is built and tested for when one can. | Identified answers for invited users, with the invitation. Records beyond the health-record export. |
 | Single-use invitation and invited users (Profile H) | Not built. Today there is a reusable link, and a one-time code that works only through a group. | Next after the vocabulary. |
 | Requests drafted from speech (Section 4.4) | Not built. | After the invitation. |

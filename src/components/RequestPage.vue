@@ -41,7 +41,32 @@
           <q-select v-model="docForm.kind" outlined dense emit-value map-options :options="DOCUMENT_KINDS" label="What is it?" class="q-mt-md" />
           <q-input v-model="docForm.title" outlined dense maxlength="120" label="Title, as the person will see it (optional)" class="q-mt-md" />
         </template>
-        <q-select v-else v-model="form.datatype" outlined dense emit-value map-options :options="WHAT" label="What are you asking for?" />
+        <template v-else>
+          <q-select v-model="form.datatype" outlined dense emit-value map-options :options="WHAT_HERE" label="What are you asking for?" :disable="!!review" />
+          <!-- Their own words: the person's MAIA drafts the request, and they read it before it is sent -->
+          <q-input v-if="form.datatype === 'question'" v-model="words" outlined dense autogrow type="textarea" maxlength="1000" class="q-mt-md"
+                   label="What do you want to know?" hint="For example: What was the last cholesterol result?" :readonly="!!review"
+                   :rules="[(v) => !!String(v || '').trim() || 'Say what you want to know']" />
+          <div v-if="review" class="rq__draft">
+            <div class="rq__draft-title">
+              <template v-if="review.datatypes.length">This will ask for <strong>{{ draftWords(review) }}</strong>.</template>
+              <template v-else>Choose which records this is about.</template>
+            </div>
+            <div v-if="draftNote" class="rq__muted">{{ draftNote }}</div>
+            <q-input v-if="review.action === 'ask'" v-model="review.question" outlined dense autogrow type="textarea" maxlength="500" label="The question, as it will be sent" class="q-mt-sm" />
+            <div class="rq__chips">
+              <q-chip v-for="d in DATATYPES" :key="d.value" clickable dense :outline="!review.datatypes.includes(d.value)"
+                      :color="review.datatypes.includes(d.value) ? 'primary' : 'grey-7'" :text-color="review.datatypes.includes(d.value) ? 'white' : 'grey-8'"
+                      :aria-pressed="review.datatypes.includes(d.value)" @click="toggleDatatype(d.value)">{{ d.label }}</q-chip>
+            </div>
+            <div class="rq__dates">
+              <q-input v-model="reviewStart" outlined dense type="date" label="From (optional)" stack-label />
+              <q-input v-model="reviewEnd" outlined dense type="date" label="To (optional)" stack-label />
+            </div>
+            <q-btn-toggle v-model="review.action" spread no-caps unelevated dense toggle-color="primary" color="grey-2" text-color="grey-9" class="q-mt-sm"
+                          :options="[{ label: 'Answer my question', value: 'ask' }, { label: 'Send the records', value: 'read' }]" />
+          </div>
+        </template>
         <q-select v-model="form.purpose" outlined dense emit-value map-options :options="WHY" label="What is it for?" class="q-mt-md" />
         <q-input v-model="form.message" outlined dense autogrow type="textarea" maxlength="1000" counter
                  label="Message to the person (optional)" class="q-mt-md" />
@@ -59,7 +84,11 @@
         </p>
         <p v-else class="rq__note">MAIA emails you when there's an answer. See it in this same browser.</p>
         <p v-if="error || docError" class="rq__err">{{ error || docError }}</p>
-        <q-btn type="submit" color="primary" unelevated no-caps label="Continue" :loading="busy" :disable="addingDocument && !docFile" />
+        <div class="rq__actions">
+          <q-btn type="submit" color="primary" unelevated no-caps :label="review ? 'Send request' : 'Continue'" :loading="busy"
+                 :disable="(addingDocument && !docFile) || (!!review && !reviewReady)" />
+          <q-btn v-if="review" flat no-caps color="grey-8" label="Change my words" :disable="busy" @click="review = null" />
+        </div>
       </form>
 
       <!-- Came back without finishing the email check -->
@@ -116,6 +145,8 @@
           If you verified your email, we'll email you when there's an answer.
           You can close this page: come back to this link, in this browser, to see it.
         </p>
+        <p v-if="current.draft?.question" class="rq__question">“{{ current.draft.question }}”</p>
+        <p class="rq__muted">This page checks every few seconds while it is open.</p>
         <p v-if="note" class="rq__muted">{{ note }}</p>
         <div class="rq__actions">
           <q-btn color="primary" outline no-caps label="Check now" :loading="busy" @click="checkNow" />
@@ -128,13 +159,27 @@
         <div v-else class="rq__status"><q-icon name="info" size="20px" color="grey-7" /> {{ answerError }}</div>
         <template v-if="!answerError && answer">
           <p v-if="current.what === 'notification-only'">Their MAIA let them know you'd like to be in touch.</p>
-          <div v-else class="rq__answer" v-html="answerHtml"></div>
+          <template v-else-if="answer.records">
+            <div v-for="p in answer.records" :key="p.datatype" class="rq__answer">
+              <strong>{{ p.label }}</strong> <span class="rq__muted">{{ p.count }} {{ p.count === 1 ? 'entry' : 'entries' }}</span>
+              <div v-if="p.text" v-html="answerToHtml(p.text)"></div>
+              <div v-else>No entries in the period asked for.</div>
+            </div>
+          </template>
+          <template v-else>
+            <p v-if="answer.question" class="rq__question">“{{ answer.question }}”</p>
+            <div class="rq__answer" v-html="answerHtml"></div>
+            <p v-if="answer.basedOn?.length" class="rq__muted">From: {{ answer.basedOn.map((b) => `${b.label} (${b.count})`).join(', ') }}.</p>
+          </template>
           <p class="rq__muted">{{ answer.attribution }} Retrieved {{ new Date(answer.retrievedAt).toLocaleString() }}.</p>
           <div class="rq__actions rq__noprint">
             <q-btn v-if="current.what !== 'notification-only'" color="primary" outline no-caps icon="print" label="Print or save as PDF" @click="printAnswer" />
           </div>
         </template>
-        <div v-else-if="!answerError" class="rq__center"><q-spinner size="24px" color="primary" /></div>
+        <div v-else-if="!answerError" class="rq__center">
+          <q-spinner size="24px" color="primary" />
+          <span v-if="current?.draft?.action === 'ask'" class="rq__muted">Writing the answer…</span>
+        </div>
         <div class="rq__actions rq__noprint">
           <q-btn flat no-caps color="primary" label="Make a new request" @click="newRequest" />
         </div>
@@ -167,10 +212,10 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
 import {
   startRequest, startDocument, uploadDocument, finishInteraction, poll, withdraw, readAnswer, loadRequests, saveRequest, getClientKey,
-  loadInstance, forgetInstance, UnsupportedBrowserError, type SavedRequest, type Answer, type SavedInstance
+  loadInstance, forgetInstance, draftRequest, UnsupportedBrowserError, type SavedRequest, type Answer, type SavedInstance, type Draft
 } from '../gnap/client';
 import {
-  WHAT, WHY, whatLabel, answerToHtml, DOCUMENT_KINDS, DOCUMENT_TYPES, DOCUMENT_ACCEPT, MAX_DOCUMENT_BYTES
+  WHAT, WHY, whatLabel, answerToHtml, DATATYPES, draftWords, DOCUMENT_KINDS, DOCUMENT_TYPES, DOCUMENT_ACCEPT, MAX_DOCUMENT_BYTES
 } from '../gnap/requestForm';
 
 type Phase = 'loading' | 'gone' | 'unsupported' | 'form' | SavedRequest['status'];
@@ -183,7 +228,59 @@ const error = ref('');
 const note = ref('');
 const answer = ref<Answer | null>(null);
 const answerError = ref('');
-const form = reactive({ name: '', organization: '', datatype: 'patient-summary', purpose: 'clinical', message: '' });
+const form = reactive({ name: '', organization: '', datatype: 'question', purpose: 'clinical', message: '' });
+
+// A question in the requester's own words (Blinded_Notary_Spec.md §3.2.2):
+// the person's MAIA drafts a request from it, the requester reads the draft
+// and may change it, and only "Send request" sends anything.
+const WHAT_HERE = [{ value: 'question', label: 'An answer to my question, or records I describe' }, ...WHAT];
+const words = ref('');
+const review = ref<Draft | null>(null);
+const draftNote = ref('');
+const reviewStart = computed({
+  get: () => review.value?.period?.start || '',
+  set: (v: string) => { if (review.value) review.value.period = { ...review.value.period, start: v || undefined }; }
+});
+const reviewEnd = computed({
+  get: () => review.value?.period?.end || '',
+  set: (v: string) => { if (review.value) review.value.period = { ...review.value.period, end: v || undefined }; }
+});
+const toggleDatatype = (d: string) => {
+  const r = review.value;
+  if (!r) return;
+  const chosen = r.datatypes.includes(d) ? r.datatypes.filter((x) => x !== d) : [...r.datatypes, d];
+  r.datatypes = DATATYPES.map((x) => x.value).filter((x) => chosen.includes(x));
+};
+const reviewReady = computed(() => {
+  const r = review.value;
+  if (!r || !r.datatypes.length) return false;
+  if (r.action === 'ask' && !String(r.question || '').trim()) return false;
+  const { start, end } = r.period || {};
+  return !(start && end && start > end);
+});
+const makeDraft = async () => {
+  const text = words.value.trim();
+  if (!text) return;
+  error.value = '';
+  draftNote.value = '';
+  busy.value = true;
+  try {
+    const d = await draftRequest(asId, text);
+    if (d.draft) {
+      review.value = { ...d.draft, question: d.draft.question || text.slice(0, 500) };
+      draftNote.value = d.by === 'keywords' ? 'Drafted from the words alone. Check which records it names.' : 'Read it over, and change anything that is not what you meant.';
+    } else {
+      review.value = { action: 'ask', datatypes: [], question: text.slice(0, 500) };
+      draftNote.value = 'MAIA could not tell which records your words are about.';
+    }
+  } catch (e) {
+    // Drafting is a convenience: without it, the requester chooses the records by hand.
+    review.value = { action: 'ask', datatypes: [], question: text.slice(0, 500) };
+    draftNote.value = e instanceof Error ? e.message : 'The draft could not be made.';
+  } finally {
+    busy.value = false;
+  }
+};
 /** Recognized from an earlier verified email at this link (§10.6). */
 const known = ref<SavedInstance | null>(null);
 const withCredits = ref(false);
@@ -272,10 +369,18 @@ const answerHtml = computed(() => answerToHtml(answer.value?.text || ''));
 
 const send = async () => {
   if (!known.value && !form.name.trim()) return;
+  const asking = form.datatype === 'question';
+  if (asking && !review.value) { await makeDraft(); return; }
+  if (asking && !reviewReady.value) return;
   error.value = '';
   busy.value = true;
   try {
-    const r = await startRequest(asId, form, `${window.location.origin}/r/${asId}`, { withCredits: withCredits.value });
+    const d = asking && review.value ? JSON.parse(JSON.stringify(review.value)) as Draft : undefined;
+    if (d) {
+      if (d.action === 'read') delete d.question; else d.question = String(d.question || '').trim();
+      if (!d.period?.start && !d.period?.end) delete d.period;
+    }
+    const r = await startRequest(asId, { ...form, ...(d ? { draft: d, what: draftWords(d) } : {}) }, `${window.location.origin}/r/${asId}`, { withCredits: withCredits.value });
     known.value = await loadInstance(asId).catch(() => null); // cleared if no longer recognized
     if (r.status === 'verify' && r.interact?.redirect) {
       window.location.href = r.interact.redirect;
@@ -331,6 +436,8 @@ const newRequest = async () => {
   answerError.value = '';
   error.value = '';
   current.value = null;
+  review.value = null;
+  words.value = '';
   phase.value = 'form';
 };
 
@@ -397,7 +504,13 @@ onMounted(async () => {
 .rq__err { color: #b00020; margin-top: 8px; }
 .rq__status { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 10px; }
 .rq__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.rq__center { display: flex; justify-content: center; padding: 24px 0; }
+.rq__draft { margin-top: 12px; padding: 12px 14px; border: 1px solid #cfe0f5; background: #f5f9ff; border-radius: 8px; }
+.rq__draft-title { font-size: 15px; line-height: 1.4; }
+.rq__chips { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 8px; }
+.rq__dates { display: flex; gap: 8px; margin-top: 8px; }
+.rq__dates > * { flex: 1; min-width: 0; }
+.rq__question { font-style: italic; margin: 8px 0 0; }
+.rq__center { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 24px 0; }
 .rq__answer { white-space: pre-wrap; word-break: break-word; line-height: 1.5; background: #fafafa; border: 1px solid #eee; border-radius: 8px; padding: 14px 16px; margin: 8px 0 12px; }
 @media print {
   .rq { background: #fff; padding: 0; }

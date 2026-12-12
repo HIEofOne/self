@@ -59,6 +59,7 @@ import { createPrHistory } from './pr-history.js';
 import { migrateAgentInstructions, modernizeInstruction } from './utils/agent-instructions.js';
 import { createSpacesHoldStore, sweepExpiredHolds } from './gnap/documents.js';
 import { createAnswerer } from './gnap/answers.js';
+import { createDrafter } from './gnap/draft.js';
 import { sweepExpiredGnapPayments } from './gnap/payments.js';
 import setupPolicyRoutes from './routes/policies.js';
 import setupEditionRoutes from './routes/edition.js';
@@ -1715,7 +1716,9 @@ const documentHolds = createSpacesHoldStore({
 let recordAnswersKey = null;
 Object.assign(gnapHooks, setupGnapRoutes(app, {
   cloudant, auditLog, sendEmail: sendPlainEmail, holds: documentHolds,
-  answerer: createAnswerer({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) })
+  answerer: createAnswerer({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) }),
+  // A requester's words become a request with the same hosted models; before the key is known, from keywords.
+  drafter: createDrafter({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) })
 }));
 // A member's MAIA asking its groups, after the member clicks Send (P6b).
 const { pollSentRequests } = setupGnapMemberRoutes(app, { cloudant, auditLog, sendEmail: sendPlainEmail });

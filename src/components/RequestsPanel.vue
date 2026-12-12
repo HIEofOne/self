@@ -48,7 +48,7 @@
           <q-tooltip>Ask another person's MAIA, with the request link they gave you.</q-tooltip>
         </q-btn>
         <q-btn v-if="groups.length" dense flat no-caps size="sm" color="primary" icon="forum" label="Ask your group" class="q-mr-xs" @click="openAsk" />
-        <q-btn dense flat round size="sm" icon="refresh" :loading="loading" @click="load"><q-tooltip>Refresh</q-tooltip></q-btn>
+        <q-btn dense flat round size="sm" icon="refresh" :loading="loading" @click="load()"><q-tooltip>Refresh</q-tooltip></q-btn>
       </div>
       <div v-if="requests.length" class="rp__filters">
         <button v-for="f in FILTERS" :key="f.id" type="button" class="rp__filter" :aria-pressed="filter === f.id" @click="filter = f.id">
@@ -120,6 +120,12 @@
           Decided by your rule: “{{ r.decidedBySentence }}”
         </div>
 
+        <!-- Why no rule answered it (computed by the server from the rules). -->
+        <div v-if="r.status === 'pending' && r.explain?.reasons?.length" class="rp__why">
+          <div v-for="x in r.explain.reasons" :key="x.code + x.sentence">{{ x.sentence }}</div>
+        </div>
+        <div v-if="r.status === 'accepted' && r.sharedWhat" class="text-caption text-grey-7 q-mt-xs">Shared only: {{ r.sharedWhat }}</div>
+
         <div v-if="r.status === 'pending' && r.document" class="q-mt-sm q-gutter-sm">
           <q-btn dense outline no-caps size="sm" color="primary" icon="visibility" label="Preview" :loading="previewing === r.id" @click="preview(r)">
             <q-tooltip>Open it here with your folder key. It isn't saved until you accept it.</q-tooltip>
@@ -135,10 +141,19 @@
           </q-btn>
         </div>
         <div v-else-if="r.status === 'pending'" class="q-mt-sm q-gutter-sm">
-          <q-btn dense unelevated no-caps size="sm" color="primary" :label="r.what && r.action === 'ask' ? 'Answer' : 'Share'" :loading="busyId === r.id" @click="decide(r, 'accept')">
+          <q-btn dense unelevated no-caps size="sm" color="primary" :label="onceLabel(r)" :loading="busyId === r.id" @click="decide(r, 'accept')">
             <q-tooltip v-if="r.what && r.action === 'ask'">Your MAIA answers this question from your {{ r.what }}, using a private AI. {{ namesNote(r) }}</q-tooltip>
             <q-tooltip v-else-if="r.what">Share your {{ r.what }}. {{ namesNote(r) }}</q-tooltip>
             <q-tooltip v-else>Share your privacy-filtered {{ scopeLabel(r.resource) }}. Names are replaced before anything leaves.</q-tooltip>
+          </q-btn>
+          <!-- The rule that would have shared this, and sharing only the part the rules already cover. -->
+          <q-btn v-for="(o, i) in optionsOf(r, 'rule')" :key="`rule${i}`" dense outline no-caps size="sm" color="primary"
+                 :label="o.label" :disable="busyId === r.id" @click="openOption(r, o)">
+            <q-tooltip>Adds a rule and shares this request now. You see the rule before it is added.</q-tooltip>
+          </q-btn>
+          <q-btn v-for="(o, i) in optionsOf(r, 'less')" :key="`less${i}`" dense outline no-caps size="sm" color="primary"
+                 :label="o.label" :disable="busyId === r.id" @click="decide(r, 'accept', o.scopes)">
+            <q-tooltip>Your rules already cover this part. The rest is not shared.</q-tooltip>
           </q-btn>
           <q-btn dense flat no-caps size="sm" color="grey-8" label="Decline" :disable="busyId === r.id" @click="decide(r, 'decline')">
             <q-tooltip>They are told the request was declined.</q-tooltip>
@@ -192,6 +207,32 @@
         <q-card-actions align="right">
           <q-btn flat no-caps label="Cancel" v-close-popup />
           <q-btn unelevated no-caps color="primary" label="Add this rule" :loading="ruleSaving" @click="saveRule" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
+    <!-- "Always share …": the rule that would have shared this request, added and used at once. -->
+    <q-dialog v-model="optOpen">
+      <q-card style="min-width: 340px; max-width: 540px">
+        <q-card-section>
+          <div class="text-h6">Add this rule and share now?</div>
+        </q-card-section>
+        <q-card-section class="q-pt-none">
+          <div class="rp__sentence">{{ opt?.sentence }}</div>
+          <div class="text-caption text-grey-7 q-mt-sm">
+            From now on your MAIA shares requests like this one without asking you. You can change the rule or turn it off in Sharing Policies.
+          </div>
+          <div v-if="opt?.broad" class="text-caption text-orange-9 q-mt-sm">
+            This rule has no identity check. It covers anyone who has your request link.
+          </div>
+          <div v-if="asState !== 'active'" class="text-caption text-orange-9 q-mt-sm">
+            Sharing isn't on yet, so the rule won't act until you turn it on in Sharing Policies. This request is still shared now.
+          </div>
+          <div v-if="optError" class="text-negative text-caption q-mt-sm">{{ optError }}</div>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps label="Cancel" v-close-popup />
+          <q-btn unelevated no-caps color="primary" label="Add rule and share" :loading="optSaving" @click="saveOption" />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -354,6 +395,14 @@ import { useFolderPdfs } from '../composables/useFolderPdfs';
 const props = defineProps<{ userId: string }>();
 const emit = defineEmits<{ changed: []; 'ask-ai': [payload: { name: string; content: string }] }>();
 
+interface ExplainOption {
+  kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now';
+  label: string;
+  sentence?: string;
+  broad?: boolean;
+  scopes?: string[];
+  card?: PolicyCard;
+}
 interface RequestRow {
   id: string;
   groupId?: string | null;
@@ -368,6 +417,10 @@ interface RequestRow {
   what?: string;
   question?: string | null;
   formIfShared?: 'identified' | 'pseudonymized';
+  /** "Share only …": the part the patient shared. */
+  sharedWhat?: string;
+  /** A waiting request: why no rule answered it, and what the patient can do (server/policy-explain.js). */
+  explain?: { reasons: Array<{ code: string; sentence: string }>; options: ExplainOption[] };
   purpose: string;
   payload?: unknown;
   receivedAt: string;
@@ -579,8 +632,8 @@ const ruleCard = (r: RequestRow, choice: RuleChoice): PolicyCard => {
       party: member ? { type: 'group', groupId: r.groupId || '', groupName: r.groupName || '' } : { type: 'anyone' },
       // A document: an add card (vocabulary v3), never weaker than a verified email.
       ...(r.document ? { action: 'add' as const } : {}),
-      // A question about record categories: a rule about answering (vocabulary v4).
-      ...(r.datatypes?.length && r.action === 'ask' ? { action: 'ask' as const } : {}),
+      // A question gets a rule about sharing, which covers questions too:
+      // one kind of rule for the same records (server/policy-explain.js).
       purpose: (r.purpose || 'any') as PolicyCard['elements']['purpose'],
       scope: (r.document ? 'document' : r.datatypes?.length ? 'categories' : r.resource) as PolicyCard['elements']['scope'],
       ...(r.datatypes?.length ? { categories: r.datatypes } : {}),
@@ -620,6 +673,45 @@ const saveRule = async () => {
   } finally { ruleSaving.value = false; }
 };
 
+// ── The options the server computed for a waiting request ──────────────
+const optionsOf = (r: RequestRow, kind: ExplainOption['kind']) => (r.explain?.options || []).filter((o) => o.kind === kind);
+const onceLabel = (r: RequestRow) => optionsOf(r, 'once')[0]?.label || (r.what && r.action === 'ask' ? 'Answer' : 'Share');
+const optOpen = ref(false);
+const optFrom = ref<RequestRow | null>(null);
+const opt = ref<ExplainOption | null>(null);
+const optSaving = ref(false);
+const optError = ref('');
+const openOption = async (r: RequestRow, o: ExplainOption) => {
+  optFrom.value = r;
+  opt.value = o;
+  optError.value = '';
+  optOpen.value = true;
+  try {
+    const d = await (await fetch(`/api/user-policies?${q()}`, { credentials: 'include' })).json();
+    if (d.success) asState.value = d.asState;
+  } catch { /* the note about sharing just stays */ }
+};
+/** Add the rule, then share this request: the rule alone would only cover the next one. */
+const saveOption = async () => {
+  const r = optFrom.value;
+  if (!r || !opt.value?.card) return;
+  optSaving.value = true;
+  optError.value = '';
+  try {
+    const { id: _draft, ...policy } = opt.value.card;
+    void _draft;
+    const res = await post('/api/user-policies', { policy });
+    const d = await res.json();
+    if (!res.ok || !d.success) throw new Error(d.error || 'save failed');
+    optOpen.value = false;
+    await decide(r, 'accept');
+    const list = await (await fetch(`/api/user-policies?${q()}`, { credentials: 'include' })).json();
+    if (list.success) void saveSharingPoliciesPdf(props.userId, { cards: list.policies, asState: list.asState });
+  } catch (e) {
+    optError.value = e instanceof Error && e.message.startsWith('Policy limit') ? e.message : 'The rule couldn’t be added. Try again.';
+  } finally { optSaving.value = false; }
+};
+
 const loadLink = async () => {
   linkError.value = '';
   try {
@@ -630,15 +722,14 @@ const loadLink = async () => {
   } catch { linkError.value = "Your request link couldn't be loaded."; }
 };
 
-const load = async () => {
+const load = async (quiet = false) => {
   if (!props.userId) return;
-  loading.value = true;
-  error.value = '';
+  if (!quiet) { loading.value = true; error.value = ''; }
   try {
     const r = await fetch(`/api/user-groups/requests?${q()}`, { credentials: 'include' });
     const d = await r.json();
     if (r.ok && d.success) requests.value = d.requests || [];
-  } catch { error.value = "Requests couldn't be loaded."; } finally { loading.value = false; }
+  } catch { if (!quiet) error.value = "Requests couldn't be loaded."; } finally { if (!quiet) loading.value = false; }
 };
 
 const copyLink = async () => {
@@ -655,11 +746,11 @@ const rotate = async () => {
   } finally { rotating.value = false; }
 };
 
-const decide = async (r: RequestRow, decision: 'accept' | 'decline' | 'block') => {
+const decide = async (r: RequestRow, decision: 'accept' | 'decline' | 'block', only?: string[]) => {
   busyId.value = r.id;
   error.value = '';
   try {
-    const res = await post(`/api/user-groups/requests/${encodeURIComponent(r.id)}/decision`, { decision });
+    const res = await post(`/api/user-groups/requests/${encodeURIComponent(r.id)}/decision`, { decision, ...(only ? { only } : {}) });
     if (!res.ok) throw new Error();
     await load();
     emit('changed');
@@ -810,7 +901,12 @@ const withdrawOutOne = async (o: OutRequest) => {
 };
 
 let timer: ReturnType<typeof setInterval> | null = null;
+// A request shows up within a few seconds while this tab is in view, with
+// no spinner: in a visit the patient is looking at this list.
+let live: ReturnType<typeof setInterval> | null = null;
+const LIVE_MS = 4000;
 onMounted(() => {
+  live = setInterval(() => { if (document.visibilityState === 'visible' && !busyId.value && !optOpen.value && !ruleOpen.value) void load(true); }, LIVE_MS);
   void loadLink();
   void load();
   void loadSent();
@@ -820,7 +916,7 @@ onMounted(() => {
   // folder, and the folder log kept in step.
   timer = setInterval(() => { void load(); void loadSent(); void loadOuts(); void deliver().then(() => syncLog()); }, 60000);
 });
-onUnmounted(() => { if (timer) clearInterval(timer); });
+onUnmounted(() => { if (timer) clearInterval(timer); if (live) clearInterval(live); });
 watch(() => props.userId, () => { void loadLink(); void load(); void loadSent(); void loadOuts(); });
 </script>
 
@@ -842,5 +938,6 @@ watch(() => props.userId, () => { void loadLink(); void load(); void loadSent();
 .rp__preview-frame { width: 100%; height: 70vh; border: 1px solid #e0e0e0; border-radius: 6px; }
 .rp__preview-img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; }
 .rp__preview-text { white-space: pre-wrap; word-break: break-word; max-height: 70vh; overflow: auto; background: #fafafa; border: 1px solid #eee; border-radius: 6px; padding: 10px 12px; font-size: 13px; }
+.rp__why { font-size: 12.5px; color: #8a4b00; background: #fff7e6; border-left: 3px solid #f0a020; padding: 4px 8px; margin-top: 6px; border-radius: 0 4px 4px 0; }
 .rp__message { white-space: pre-wrap; word-break: break-word; font-size: 13px; background: #fafafa; border-left: 3px solid #e0e0e0; padding: 4px 8px; margin-top: 6px; }
 </style>

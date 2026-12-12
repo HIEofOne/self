@@ -11,6 +11,8 @@ import { signRequest, jwkThumbprint, randomToken, interactionHash, sha256, type 
 import { newSealingKeyPair, openSealed, type SealedBox } from './sealedBox';
 
 export const ACCESS_TYPE = 'urn:maia:access:record:v1';
+/** A request that names record categories, with a question or a period (Blinded_Notary_Spec.md §3.2.1). */
+export const ACCESS_TYPE_V2 = 'urn:maia:access:record:v2';
 
 // ── IndexedDB ────────────────────────────────────────────────────────────
 
@@ -104,6 +106,28 @@ export interface SavedRequest {
   token?: { value: string; location: string; expiresAt: number };
   /** Set when this request adds a document rather than asks for information. */
   document?: DocumentDescriptor;
+  /** Set when this request names record categories: what was asked, as it was sent. */
+  draft?: Draft;
+}
+
+/** A request drafted from the requester's own words: a v2 access object, less its purpose. */
+export interface Draft {
+  action: 'ask' | 'read';
+  datatypes: string[];
+  period?: { start?: string; end?: string };
+  question?: string;
+}
+export interface DraftReply { draft: Draft | null; words?: string; by?: 'model' | 'keywords'; reason?: string }
+
+/** Ask the person's MAIA to turn these words into a request. Nothing is sent to the person: the requester reads the draft first. */
+export async function draftRequest(asId: string, text: string): Promise<DraftReply> {
+  const res = await fetch(`${location.origin}/gnap/as/${asId}/draft`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), credentials: 'omit', cache: 'no-store'
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 429) throw new Error('Too many tries from here. Wait a few minutes, or choose the records yourself.');
+  if (!res.ok) throw new Error(body?.error?.description || `The draft failed (HTTP ${res.status})`);
+  return body as DraftReply;
 }
 
 const requestsKey = (asId: string) => `requests:${asId}`;
@@ -163,6 +187,9 @@ export interface RequestForm {
   datatype: string;
   purpose: string;
   message: string;
+  /** A request that names record categories, in place of `datatype`; `what` is how the pages word it. */
+  draft?: Draft;
+  what?: string;
 }
 
 /** Ask. A first-time requester is then sent to verify an email (and may
@@ -175,9 +202,17 @@ export async function startRequest(asId: string, form: RequestForm, returnUrl: s
   const known = await loadInstance(asId);
   const display = known ? known.displayName : [form.name.trim(), form.organization.trim()].filter(Boolean).join(', ');
   const interact = !known || withCredits;
+  const d = form.draft;
+  const access = d
+    ? {
+        type: ACCESS_TYPE_V2, actions: [d.action], datatypes: d.datatypes, purpose: form.purpose,
+        ...(d.period && (d.period.start || d.period.end) ? { period: d.period } : {}),
+        ...(d.action === 'ask' ? { question: d.question } : {})
+      }
+    : { type: ACCESS_TYPE, actions: [form.datatype === 'notification-only' ? 'notify' : 'read'], datatypes: [form.datatype], purpose: form.purpose };
   const res = await signedCall(key, 'POST', grantEndpoint, {
     body: {
-      access_token: { access: [{ type: ACCESS_TYPE, actions: [form.datatype === 'notification-only' ? 'notify' : 'read'], datatypes: [form.datatype], purpose: form.purpose }] },
+      access_token: { access: [access] },
       client: known ? known.id : { key: { proof: 'httpsig', jwk: key.jwk }, display: { name: display } },
       ...(interact ? { interact: { start: ['redirect'], finish: { method: 'redirect', uri: returnUrl, nonce: clientNonce } } } : {}),
       ...(form.message.trim() ? { maia_message: form.message.trim() } : {})
@@ -195,7 +230,8 @@ export async function startRequest(asId: string, form: RequestForm, returnUrl: s
   }
   const saved: SavedRequest = {
     id: randomToken(9), asId, displayName: display, grantEndpoint, createdAt: new Date().toISOString(),
-    what: form.datatype, why: form.purpose, status: 'verify',
+    what: d ? (form.what || 'records') : form.datatype, why: form.purpose, status: 'verify',
+    ...(d ? { draft: d } : {}),
     ...(res.body?.interact?.redirect
       ? { interact: { redirect: res.body.interact.redirect, clientNonce, serverNonce: res.body.interact.finish } }
       : {})
@@ -323,22 +359,44 @@ export async function withdraw(r: SavedRequest): Promise<SavedRequest> {
   return next;
 }
 
-export interface Answer { datatype: string; text: string; retrievedAt: string; attribution: string }
+export interface AnswerRecords { datatype: string; label: string; count: number; text: string }
+export interface Answer {
+  datatype: string; text: string; retrievedAt: string; attribution: string;
+  /** A request that named record categories: its question and what the answer rests on, or the records themselves. */
+  question?: string;
+  basedOn?: Array<{ label: string; count: number }>;
+  records?: AnswerRecords[];
+}
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Read the answer from the patient's MAIA with the key-bound token. */
 export async function readAnswer(r: SavedRequest): Promise<Answer> {
   if (!r.token?.location) throw new Error('No answer to read');
   const key = await getClientKey();
-  const res = await signedCall(key, 'GET', r.token.location, { token: r.token.value });
+  let res = await signedCall(key, 'GET', r.token.location, { token: r.token.value });
+  // An answer to a question is written when it is first asked for: 202 means "come back in a few seconds".
+  for (let i = 0; res.status === 202 && i < 30; i++) {
+    await pause(Math.min(10, Math.max(2, Number(res.body?.wait) || 5)) * 1000);
+    res = await signedCall(key, 'GET', r.token.location, { token: r.token.value });
+  }
   if (res.status !== 200) {
     const code = res.body?.error?.code;
     throw Object.assign(new Error(
       code === 'invalid_token' ? 'This answer is no longer available: it expired, or the patient stopped sharing it.'
-        : code === 'not_available' ? 'The patient has nothing to share of this kind yet.'
-          : 'The answer could not be read.'
+        : res.status === 202 || res.status === 503 ? 'The answer is taking longer than usual. Try again in a moment.'
+          : code === 'not_available' ? 'The patient has nothing to share of this kind yet.'
+            : code === 'insufficient_access' ? 'This is no longer shared.'
+              : 'The answer could not be read.'
     ), { code });
   }
-  return res.body as Answer;
+  const b = res.body;
+  if (b?.type === 'answer') {
+    return { datatype: 'answer', text: String(b.answer || ''), retrievedAt: b.retrievedAt, attribution: b.attribution, question: b.question, basedOn: b.basedOn };
+  }
+  if (b?.type === 'records') {
+    return { datatype: 'records', text: '', retrievedAt: b.retrievedAt, attribution: b.attribution, records: b.records };
+  }
+  return b as Answer;
 }
 
 // ── Group requests (§10.9) ───────────────────────────────────────────────
