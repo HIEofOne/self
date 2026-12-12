@@ -118,9 +118,19 @@ export function looksLikePersonName(raw) {
 const suppressedSet = (userDoc) =>
   new Set((userDoc.privacyFilter?.suppressed || []).map((s) => String(s).toLowerCase()));
 
+/** The patient's own name as the Patient Summary's header gives it
+ *  ("Pat Doe, 66, F" → "Pat Doe"), or '' when the header names nobody.
+ *  Shown to the patient only (the Mobile Preview's physician phone). */
+export function summaryPatientName(summaryText) {
+  const text = String(summaryText || '').replace(/\*\*|__/g, '').replace(/^[ \t]*#{1,6}[ \t]+/gm, '');
+  const m = text.match(/^\s*(?:(?:Patient|Name)\s*:\s*)?([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)*),\s*\d{1,3}\s*(?:y|,|$)/m);
+  const nm = m ? m[1].replace(/\s+/g, ' ').trim() : '';
+  return nm && !/\d/.test(nm) && !NOT_A_NAME.test(nm) && (nm.split(' ').length === 1 || looksLikePersonName(nm)) ? nm : '';
+}
+
 /** Extract the people a Patient Summary names. Formats the generator is
  *  known to emit:
- *   - patient header: "Adrian Gropper, 74 y, M" / "Adrian Gropper, 74, M"
+ *   - patient header: "Pat Doe, 66 y, F" / "Pat Doe, 66, F"
  *     / single first name "Margarita, 68, Female"
  *   - providers with a credential ANYWHERE: "Theodor Sauer, MD (ORG)",
  *     "– Sharon Chou, MD, PARTNERS HEALTHCARE"

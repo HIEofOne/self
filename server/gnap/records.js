@@ -21,8 +21,9 @@ export const isoDate = (words) => {
  * A category file as lists-processor.js writes it: a title, a count, then
  * observations separated by `---`, each with a `**Date:** … | **Page:** …`
  * line and one line of text that starts with the same date.
- * → [{ date: 'YYYY-MM-DD' | null, text }], newest first, undated last.
- * The page is dropped: it is a page of the patient's own file.
+ * → [{ date: 'YYYY-MM-DD' | null, text, page? }], newest first, undated
+ * last. `page` is the page of the patient's source file (their Apple
+ * Health export) the entry came from, when the list says.
  */
 export function parseCategoryFile(fileText) {
   const body = String(fileText || '').split('\n')
@@ -33,9 +34,13 @@ export function parseCategoryFile(fileText) {
     const lines = chunk.split('\n').map((l) => l.trim()).filter(Boolean);
     if (!lines.length) continue;
     let date = null;
+    let page = null;
     if (/^\*\*(Date|Page):\*\*/.test(lines[0])) {
-      const m = /\*\*Date:\*\*\s*([^|]+)/.exec(lines.shift());
+      const meta = lines.shift();
+      const m = /\*\*Date:\*\*\s*([^|]+)/.exec(meta);
       date = m ? isoDate(m[1]) : null;
+      const p = /\*\*Page:\*\*\s*(\d{1,5})\b/.exec(meta);
+      page = p ? Number(p[1]) : null;
     }
     let text = lines.join(' ');
     const lead = DATE_WORDS.exec(text);
@@ -44,7 +49,7 @@ export function parseCategoryFile(fileText) {
       text = text.slice(lead[0].length).trim();
     }
     // A date with nothing after it says nothing.
-    if (text) observations.push({ date, text });
+    if (text) observations.push({ date, text, ...(page ? { page } : {}) });
   }
   return observations
     .map((o, i) => ({ o, i }))
@@ -74,7 +79,10 @@ const identifiedDocument = (userDoc, datatype) => {
  * 'identified' or 'pseudonymized' (gnap/grants.js answerForm decides which).
  * A period applies to the dated entries of a category. An undated entry
  * (an allergy list, say) is a standing fact: it is always included, marked
- * "undated", and counted. A verified document is returned whole.
+ * "undated", and counted. A verified document is returned whole. Each
+ * entry ends with the page of the source file it came from, "(p. 12)",
+ * when the list gives one: the patient's own file, so the page number is
+ * all that leaves.
  *
  * → { datatype, label, form, count, text, undated? }
  */
@@ -89,7 +97,7 @@ export async function readDatatype({ store, userDoc, datatype, period = null, fo
   const all = file ? parseCategoryFile(file) : [];
   if (!all.length) return null;
   const kept = period ? all.filter((o) => !o.date || inPeriod(o.date, period)) : all;
-  const raw = kept.map((o) => `- ${o.date || 'undated'}: ${o.text}`).join('\n');
+  const raw = kept.map((o) => `- ${o.date || 'undated'}: ${o.text}${o.page ? ` (p. ${o.page})` : ''}`).join('\n');
   const text = form === 'identified' ? raw : applyPseudonymMapping(releaseMapping(userDoc, raw), raw);
   return {
     datatype, label, form, count: kept.length, text,

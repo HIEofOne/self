@@ -260,7 +260,7 @@ Two design disciplines (not invariants):
 | `peer-messaging` | Threads, Everyone broadcast, directory, mentors, member invites | Unlockable |
 | `vouch` | "People I vouch for" (`verified-by-me`) | Unlockable |
 | `diary`, `references`, `privacy-filter-editor` | The corresponding Workbook tabs (the PS pseudonym mapping stays core, inside Summary) | Unlockable |
-| `mobile-preview` | The Mobile Preview tab: two phone screens, the patient's and a physician's, showing each request live as a conversation; both entry areas work (the physician's sends a real request, the patient's replies in their own words) | Unlockable. Off in `full`, which has no Requests tab |
+| `mobile-preview` | The Mobile Preview tab: two phone screens, the patient's and a physician's, each page a live conversation among the physician, the patient and the MAIA twin; both entry areas work, and each Send goes to the other person or to the twin (the physician's sends a real request or a message, the patient's replies in their own words or asks the twin in front of the physician) | Unlockable. Off in `full`, which has no Requests tab |
 
 Admin surfaces (`/admin`, AdminUsers, AdminGroups, credits config) are unchanged in both editions.
 

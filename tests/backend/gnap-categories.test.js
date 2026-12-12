@@ -20,7 +20,7 @@ import { ACCESS_TYPE, ACCESS_TYPE_V2, parseGrantRequest, answerForm, toPolicyReq
 import { createMemoryHoldStore } from '../../server/gnap/documents.js';
 import { parseCategoryFile, isoDate, categoryFileKey, readDatatype, readDatatypes, availableDatatypes } from '../../server/gnap/records.js';
 import { buildAnswerMessages, fitRecords, createAnswerer, DO_INFERENCE_URL } from '../../server/gnap/answers.js';
-import { releaseMapping } from '../../server/privacyFilter.js';
+import { releaseMapping, summaryPatientName } from '../../server/privacyFilter.js';
 import { extractAndSaveCategoryFiles } from '../../server/utils/lists-processor.js';
 import { CATEGORY_KEYS, requestWords } from '../../server/request-vocabulary.js';
 import { DEFAULT_PRIMARY_MODEL_ID } from '../../server/utils/primary-models.js';
@@ -113,14 +113,14 @@ describe('reading a category from the Lists files', () => {
     expect(categoryFileKey('pat01', 'lab-results')).toBe('pat01/Lists/lab_results.md');
   });
 
-  it('reads the entries newest first, with the date once and no page number', () => {
+  it('reads the entries newest first, with the date once and the page of the source file', () => {
     expect(parseCategoryFile(LISTS.get('pat01/Lists/lab_results.md'))).toEqual([
-      { date: '2025-08-11', text: 'TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 %' },
-      { date: '2024-02-02', text: 'TSH: 4.02 uIU/mL' }
+      { date: '2025-08-11', text: 'TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 %', page: 2 },
+      { date: '2024-02-02', text: 'TSH: 4.02 uIU/mL', page: 2 }
     ]);
     expect(parseCategoryFile(LISTS.get('pat01/Lists/conditions.md')).map((o) => o.date)).toEqual(['2021-03-03', '2019-06-09']);
     // An allergy list has no date.
-    expect(parseCategoryFile(LISTS.get('pat01/Lists/allergies.md'))).toEqual([{ date: null, text: '**Penicillin** Hives **Latex** Skin irritation' }]);
+    expect(parseCategoryFile(LISTS.get('pat01/Lists/allergies.md'))).toEqual([{ date: null, text: '**Penicillin** Hives **Latex** Skin irritation', page: 1 }]);
     expect(parseCategoryFile('')).toEqual([]);
     // A date with nothing after it says nothing.
     expect(parseCategoryFile('# Procedures\n**Total Observations:** 1\n**Date:** Mar 3, 2021 | **Page:** 4\nMar 3, 2021')).toEqual([]);
@@ -134,15 +134,15 @@ describe('reading a category from the Lists files', () => {
   it('a period keeps the dated entries inside it, and every undated one', async () => {
     const store = storeOf(LISTS);
     const labs = await readDatatype({ store, userDoc: patientDoc(), datatype: 'lab-results', period: { start: '2025-01-01' } });
-    expect(labs).toMatchObject({ datatype: 'lab-results', label: 'Lab Results', count: 1, undated: 0, text: '- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 %' });
+    expect(labs).toMatchObject({ datatype: 'lab-results', label: 'Lab Results', count: 1, undated: 0, text: '- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 % (p. 2)' });
     const older = await readDatatype({ store, userDoc: patientDoc(), datatype: 'lab-results', period: { end: '2024-12-31' } });
-    expect(older.text).toBe('- 2024-02-02: TSH: 4.02 uIU/mL');
+    expect(older.text).toBe('- 2024-02-02: TSH: 4.02 uIU/mL (p. 2)');
     // Nothing in the period is still an answer: there is a list, and it is empty there.
     expect(await readDatatype({ store, userDoc: patientDoc(), datatype: 'lab-results', period: { start: '2026-01-01', end: '2026-01-31' } }))
       .toMatchObject({ count: 0, text: '' });
     // An allergy is a standing fact, whatever period was asked for.
     expect(await readDatatype({ store, userDoc: patientDoc(), datatype: 'allergies', period: { start: '2025-01-01' } }))
-      .toMatchObject({ count: 1, undated: 1, text: '- undated: **Penicillin** Hives **Latex** Skin irritation' });
+      .toMatchObject({ count: 1, undated: 1, text: '- undated: **Penicillin** Hives **Latex** Skin irritation (p. 1)' });
   });
 
   it('a category the patient has no list for is not there at all', async () => {
@@ -180,7 +180,7 @@ describe('made-up names', () => {
 
   it('the identified form keeps real names', async () => {
     const notes = await readDatatype({ store: storeOf(LISTS), userDoc: patientDoc(), datatype: 'clinical-notes', form: 'identified' });
-    expect(notes.text).toBe('- 2026-05-07: **Progress Notes** by **Wei Lien, MD**\n- 2026-04-09: **Telephone Encounter** by **Dana Okafor**');
+    expect(notes.text).toBe('- 2026-05-07: **Progress Notes** by **Wei Lien, MD** (p. 2)\n- 2026-04-09: **Telephone Encounter** by **Dana Okafor** (p. 2)');
   });
 
   it('a verified document: the copy the patient verified, in either form', async () => {
@@ -442,7 +442,7 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(got.body.records.map((p) => p.datatype)).toEqual(['clinical-notes', 'lab-results']);
     expect(got.body.records[1]).toEqual({
       datatype: 'lab-results', label: 'Lab Results', count: 2,
-      text: '- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 %\n- 2024-02-02: TSH: 4.02 uIU/mL'
+      text: '- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 % (p. 2)\n- 2024-02-02: TSH: 4.02 uIU/mL (p. 2)'
     });
     expect(got.body.records[0].text).toContain('by **Riley22 Merritt41**');
     expect(JSON.stringify(got.body)).not.toMatch(/Okafor|Wei Lien|Pat Doe/);
@@ -462,7 +462,7 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     const at = (await ask(c, { period: { start: '2025-01-01' } })).body.access_token;
     const got = await read(c, at);
     expect(got.body.period).toEqual({ start: '2025-01-01' });
-    expect(got.body.records[0]).toMatchObject({ count: 1, undated: 0, text: '- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 %' });
+    expect(got.body.records[0]).toMatchObject({ count: 1, undated: 0, text: '- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 % (p. 2)' });
   });
 
   it('a rule for "everything" shares no category, and one refusing "everything" refuses them all', async () => {
@@ -542,7 +542,7 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ question: 'What was the last TSH?', purpose: 'clinical', form: 'pseudonymized' });
     expect(asked[0].parts.map((p) => p.datatype)).toEqual(['clinical-notes', 'lab-results']);
-    expect(asked[0].parts[1].text).toBe('- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 %');
+    expect(asked[0].parts[1].text).toBe('- 2025-08-11: TSH: 6.13 uIU/mL (H); Hemoglobin A1c: 6.1 % (p. 2)');
     expect(JSON.stringify(asked[0].parts)).not.toMatch(/Okafor|Wei Lien|Hypertension|levothyroxine/);
     // A second read is the same answer, not a second model call.
     expect((await read(c, at)).body.answer).toBe(got.body.answer);
@@ -801,6 +801,132 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(got.attribution).toBe(example.attribution);
   });
 
+  // ── A conversation: messages, and the patient asking their twin (spec §3.2.3, Step 7) ──
+
+  const ownAsk = async (row, text, more = {}, user = 'pat01') => request(server)
+    .post(`/api/user-groups/requests/${row.id}/ask`).set('x-test-user', user).send({ userId: user, text, ...more });
+  const send = (client, accessObject, more = {}) => call(client, 'POST', `/gnap/as/${AS_ID}`, {
+    body: { access_token: { access: [accessObject] }, client: { key: { proof: 'httpsig', jwk: client.pub }, display: { name: 'Dr. Test' } }, ...more }
+  });
+  const NOTE = { type: ACCESS_TYPE, actions: ['notify'], datatypes: ['notification-only'], purpose: 'clinical' };
+
+  it('puts a request in the conversation its client names, and refuses a name that is not one', async () => {
+    expect((await send(newClient(), access(question), { maia_thread: 'visit-2026-12-12' })).status).toBe(200);
+    expect((await requests())[0].thread).toBe('visit-2026-12-12');
+    const bad = await send(newClient('client-2'), access(question), { maia_thread: 'not a name' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.code).toBe('invalid_request');
+    expect((await send(newClient('client-3'), access(question), { maia_thread: 'short' })).status).toBe(400);
+    expect(await requests()).toHaveLength(1);
+    // Without one, a request is a conversation of its own.
+    await ask(newClient('client-4'), question);
+    expect((await requests()).map((r) => r.thread).sort()).toEqual([null, 'visit-2026-12-12']);
+  });
+
+  it('a message to the patient waits for them; their words answer it, and MAIA writes nothing', async () => {
+    const c = newClient();
+    const r = await send(c, NOTE, { maia_message: 'How are you sleeping?', maia_thread: 'visit-0001' });
+    expect(r.body.continue).toBeDefined();
+    const row = (await requests())[0];
+    expect(row).toMatchObject({ status: 'pending', resource: 'notification-only', payload: 'How are you sleeping?', thread: 'visit-0001' });
+    expect((await reply(row, 'Better since the new dose.')).body).toMatchObject({ success: true, status: 'accepted', replyOnly: true });
+    const got = await read(c, (await cont(c, r.body.continue)).body.access_token);
+    expect(got.body).toMatchObject({ type: 'reply', replies: [{ text: 'Better since the new dose.' }] });
+    expect(asked).toHaveLength(0);
+  });
+
+  it('gives the patient their own name as their summary has it', async () => {
+    expect((await request(server).get('/api/user-groups/requests?userId=pat01').set('x-test-user', 'pat01')).body.patientName).toBe('Pat Doe');
+    expect(summaryPatientName('## **Rowan Vance**, 71 y, M\n\nCurrent Medications')).toBe('Rowan Vance');
+    expect(summaryPatientName('Margarita, 68, Female')).toBe('Margarita');
+    expect(summaryPatientName('Current Medications\n- Levothyroxine')).toBe('');
+  });
+
+  it('the patient can ask their twin in front of the requester: the question is kept in their words, the answer only held', async () => {
+    const c = newClient();
+    const r = await ask(c, { datatypes: ['conditions'] });
+    const row = (await requests())[0];
+    const when = new Date(clock).toISOString();
+    answering = async () => ({ text: 'The last TSH was 6.13 uIU/mL on 2025-08-11 (p. 2).', model: 'test-model', truncated: false });
+    const sent = await ownAsk(row, 'What was my last TSH?', { thread: 'side-talk-01' });
+    expect(sent.status).toBe(200);
+    const basedOn = [{ datatype: 'lab-results', label: 'Lab Results', count: 2 }];
+    expect(sent.body).toEqual({
+      success: true, status: 'accepted', replyOnly: true,
+      entry: { at: when, kind: 'twin', question: 'What was my last TSH?', thread: 'side-talk-01', answer: 'The last TSH was 6.13 uIU/mL on 2025-08-11 (p. 2).', basedOn, form: 'pseudonymized' }
+    });
+    // The model saw only what the words name, in the form this requester may be told, and no rule was asked.
+    expect(asked).toHaveLength(1);
+    expect(asked[0].parts.map((p) => p.datatype)).toEqual(['lab-results']);
+    expect(asked[0].form).toBe('pseudonymized');
+    // The question is kept, the answer never written down.
+    expect((await requests())[0].replies).toEqual([{ at: when, kind: 'twin', question: 'What was my last TSH?', thread: 'side-talk-01' }]);
+    for (const db of ['maia_gnap', 'maia_as_requests']) expect(JSON.stringify([...cloudant.db(db).values()])).not.toContain('6.13');
+    // The requester reads the question, the twin's answer and who wrote what, and nothing of what they asked for.
+    const at = (await cont(c, r.body.continue)).body.access_token;
+    const got = await read(c, at);
+    expect(got.body).toMatchObject({ type: 'reply', retrievedAt: when });
+    expect(got.body.records).toBeUndefined();
+    expect(got.body.replies).toEqual([{ at: when, thread: 'side-talk-01', kind: 'twin', question: 'What was my last TSH?', answer: sent.body.entry.answer, basedOn, form: 'pseudonymized' }]);
+    expect(got.body.attribution).toMatch(/by their MAIA twin where the patient asked it a question: an AI wrote those answers from the records named, with names replaced/);
+    expect((await viewOf(row)).body.view.response.replies).toEqual(got.body.replies);
+    // Words can follow, in the same conversation or another.
+    clock += 60 * 1000;
+    await request(server).post(`/api/user-groups/requests/${row.id}/reply`).set('x-test-user', 'pat01').send({ userId: 'pat01', text: 'It was fasting.', thread: 'side-talk-01' });
+    expect((await read(c, at)).body.replies[1]).toEqual({ at: new Date(clock).toISOString(), thread: 'side-talk-01', text: 'It was fasting.' });
+    // After the hour, the question stays and the answer is gone.
+    clock += 60 * 60 * 1000;
+    expect((await viewOf(row)).body.view.response.replies[0]).toEqual({ at: when, thread: 'side-talk-01', kind: 'twin', question: 'What was my last TSH?', answer: null });
+  });
+
+  it('returns the patient\'s words and their twin\'s answer as the specification shows (Listing 9): change the two together', async () => {
+    const listing = SPEC.slice(SPEC.indexOf('*Listing 9:'));
+    const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(listing)[1]);
+    const [words, twin] = example.replies;
+    const c = newClient();
+    const r = await send(c, NOTE, { maia_message: 'How have you been sleeping?', maia_thread: words.thread });
+    const row = (await requests())[0];
+    await request(server).post(`/api/user-groups/requests/${row.id}/reply`).set('x-test-user', 'pat01').send({ userId: 'pat01', text: words.text, thread: words.thread });
+    answering = async () => ({ text: twin.answer, model: 'test-model', truncated: false });
+    clock += 60 * 1000;
+    expect((await ownAsk(row, twin.question, { thread: twin.thread })).status).toBe(200);
+    const got = (await read(c, (await cont(c, r.body.continue)).body.access_token)).body;
+    expect(Object.keys(got).sort()).toEqual(Object.keys(example).sort());
+    expect(got.type).toBe(example.type);
+    expect(got.replies.map((e) => Object.keys(e).sort())).toEqual(example.replies.map((e) => Object.keys(e).sort()));
+    expect(got.replies[1]).toMatchObject({ kind: 'twin', question: twin.question, answer: twin.answer, form: twin.form });
+    expect(Object.keys(got.replies[1].basedOn[0]).sort()).toEqual(Object.keys(twin.basedOn[0]).sort());
+    expect(got.attribution).toBe(example.attribution);
+  });
+
+  it('cites the page of the source file in the records and answers, as the specification shows (Listing 6)', () => {
+    const listing = SPEC.slice(SPEC.indexOf('*Listing 6:'));
+    const [records, answer] = [...listing.matchAll(/```json\n([\s\S]*?)```/g)].slice(0, 2).map((m) => JSON.parse(m[1]));
+    expect(records.records[0].text).toMatch(/ \(p\. \d+\)$/);
+    expect(answer.answer).toMatch(/\(p\. \d+\)/);
+    expect(parseCategoryFile(LISTS.get('pat01/Lists/lab_results.md')).every((e) => Number.isInteger(e.page))).toBe(true);
+  });
+
+  it('asking the twin needs a question about records the patient has, and a request still open', async () => {
+    await ask(newClient(), question);
+    const row = (await requests())[0];
+    expect((await ownAsk(row, 'Thanks, see you soon')).body).toEqual({ success: false, error: 'NOT_A_QUESTION' });
+    expect((await ownAsk(row, 'Which procedures have I had?')).body).toEqual({ success: false, error: 'NOTHING_ON_FILE', what: 'Procedures' });
+    expect((await ownAsk(row, 'x'.repeat(1001))).status).toBe(400);
+    expect((await ownAsk(row, 'What was my TSH?', { thread: 'not a name' })).status).toBe(400);
+    expect((await ownAsk(row, 'What was my TSH?', {}, 'eve02')).status).toBe(404);
+    answering = async () => { throw new Error('model down'); };
+    expect((await ownAsk(row, 'What was my TSH?')).body).toEqual({ success: false, error: 'ANSWER_FAILED' });
+    // Nothing was sent, so the request still waits.
+    expect((await requests())[0]).toMatchObject({ status: 'pending', replies: [] });
+    await decide('decline');
+    expect((await ownAsk(row, 'What was my TSH?')).body).toEqual({ success: false, error: 'NOT_OPEN' });
+    // A host without a model says so.
+    await start({ answerer: false });
+    await send(newClient(), NOTE, { maia_message: 'Hello' });
+    expect((await ownAsk((await requests())[0], 'What was my TSH?')).body).toEqual({ success: false, error: 'NO_ANSWERS' });
+  });
+
   it('a reply to something already shared travels with it, and a closed request takes none', async () => {
     const c = newClient();
     const r = await ask(c, { datatypes: ['lab-results'] });
@@ -875,6 +1001,13 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(new Set(own.map((e) => e.id)).size).toBe(3);
     const both = requestEvents([{ ...base, status: 'accepted', decidedAt: '2026-12-11T12:01:00Z', replies: said.slice(0, 1) }]);
     expect(both.map((e) => e.type).sort()).toEqual(['received', 'replied', 'shared']);
+  });
+
+  it('keeps a question the patient asked their twin in the folder log, and never its answer', () => {
+    const base = { _id: 'asreq_1', route: 'gnap-direct', requester: { name: 'Dr. Test' }, purpose: 'clinical', resource: 'notification-only', receivedAt: '2026-12-11T12:00:00Z' };
+    const events = requestEvents([{ ...base, status: 'accepted', decidedAt: '2026-12-11T12:02:00Z', replyOnly: true, replies: [{ at: '2026-12-11T12:02:00Z', kind: 'twin', question: 'What was my last TSH?' }] }]);
+    expect(events.map((e) => e.type)).toEqual(['received', 'asked_twin']);
+    expect(events[1]).toMatchObject({ id: 'asreq_1:replied:0', reply: 'What was my last TSH?' });
   });
 
   it('returns what the specification shows (Listing 6): change the two together', async () => {

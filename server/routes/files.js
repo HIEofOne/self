@@ -929,8 +929,9 @@ export default function setupFileRoutes(app, cloudant, doClient) {
         err.$metadata?.httpStatusCode === 404;
     };
 
+    // Outside the try: the not-found answer below names it (inside, that answer threw and the request never ended).
+    const { bucketKey } = req.params;
     try {
-      const { bucketKey } = req.params;
       const isDeepLink = !!req.session?.isDeepLink;
       let effectiveUserId = req.session?.userId || req.session?.deepLinkUserId;
       if (isDeepLink && cloudant) {

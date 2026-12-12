@@ -139,7 +139,13 @@ function parseClient(body) {
   }
 
   const message = typeof body.maia_message === 'string' ? body.maia_message.trim().slice(0, MAX_MESSAGE) : '';
+  // The conversation the request belongs to (spec §3.2.3): chosen by the
+  // client, used only to show the requests of one conversation together.
+  if (body.maia_thread !== undefined && !isThreadId(body.maia_thread)) {
+    throw new GnapError('invalid_request', 'maia_thread must be 8 to 64 letters, digits, "-" or "_"');
+  }
   return {
+    thread: body.maia_thread === undefined ? null : body.maia_thread,
     origin: parseMaiaOrigin(body.maia_origin),
     clientKey: clientInstance ? null : publicJwk(client.key.jwk),
     clientInstance,
@@ -148,6 +154,9 @@ function parseClient(body) {
     message
   };
 }
+
+/** A conversation's id (`maia_thread`): the client's own choice, so nothing more than its shape is checked. */
+export const isThreadId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v);
 
 export const isAddAccess = (access) => access?.actions?.[0] === 'add';
 /** A request that names record categories (`…:v2`). */

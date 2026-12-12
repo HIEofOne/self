@@ -171,10 +171,19 @@
             <div class="rq__answer" v-html="answerHtml"></div>
             <p v-if="answer.basedOn?.length" class="rq__muted">From: {{ answer.basedOn.map((b) => `${b.label} (${b.count})`).join(', ') }}.</p>
           </template>
-          <!-- What the person wrote back themselves: their words, not the records -->
-          <div v-for="(p, i) in answer.replies || []" :key="`reply${i}`" class="rq__answer rq__reply">
-            <strong>The person wrote</strong> <span class="rq__muted">{{ new Date(p.at).toLocaleString() }}</span>
-            <div>{{ p.text }}</div>
+          <!-- What the person sent themselves: their own words, or a question they asked their MAIA twin in front of you -->
+          <div v-for="(p, i) in answer.replies || []" :key="`reply${i}`" class="rq__answer" :class="p.kind === 'twin' ? '' : 'rq__reply'">
+            <template v-if="p.kind === 'twin'">
+              <strong>The person asked their MAIA twin</strong> <span class="rq__muted">{{ new Date(p.at).toLocaleString() }}</span>
+              <p class="rq__question">“{{ p.question }}”</p>
+              <div v-if="p.answer" v-html="answerToHtml(p.answer)"></div>
+              <div v-else class="rq__muted">Its answer was shown when it was written. Their MAIA keeps no copy.</div>
+              <p v-if="p.answer && p.basedOn?.length" class="rq__muted">An AI wrote this from: {{ p.basedOn.map((b) => `${b.label} (${b.count})`).join(', ') }}.</p>
+            </template>
+            <template v-else>
+              <strong>The person wrote</strong> <span class="rq__muted">{{ new Date(p.at).toLocaleString() }}</span>
+              <div>{{ p.text }}</div>
+            </template>
           </div>
           <p class="rq__muted">{{ answer.attribution }} Retrieved {{ new Date(answer.retrievedAt).toLocaleString() }}.</p>
           <div class="rq__actions rq__noprint">
