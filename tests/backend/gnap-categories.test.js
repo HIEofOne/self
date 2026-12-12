@@ -754,6 +754,82 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(asked).toHaveLength(1);
   });
 
+  // ── The patient writes back in their own words (spec Step 7) ──
+  const reply = async (row, text, user = 'pat01') => request(server)
+    .post(`/api/user-groups/requests/${row.id}/reply`).set('x-test-user', user).send({ userId: user, text });
+
+  it('a reply to a waiting question is the answer: the patient\'s words leave, and nothing from the records', async () => {
+    const c = newClient();
+    const r = await ask(c, question);
+    let row = (await requests())[0];
+    const sent = await reply(row, '  Normal last spring.\r\nI can bring the report.  ');
+    expect(sent.body).toMatchObject({ success: true, status: 'accepted', replyOnly: true });
+    row = (await requests())[0];
+    expect(row).toMatchObject({ status: 'accepted', replyOnly: true });
+    expect(row.replies).toEqual([{ at: new Date(clock).toISOString(), text: 'Normal last spring.\nI can bring the report.' }]);
+    // The requester collects it like any answer: a key-bound token, then the resource server.
+    const token = (await cont(c, r.body.continue)).body.access_token;
+    const got = await read(c, token);
+    expect(got.status).toBe(200);
+    expect(got.body).toEqual({
+      type: 'reply', replies: row.replies, retrievedAt: new Date(clock).toISOString(),
+      attribution: 'Written by the patient, in their own words. Nothing here comes from the records.'
+    });
+    expect(JSON.stringify(got.body)).not.toMatch(/TSH|uIU|Lab Results/);
+    expect(asked).toHaveLength(0);
+    // The patient's preview of the requester's screen says the same.
+    expect((await viewOf(row)).body.view).toEqual({ state: 'ready', silent: false, response: { type: 'reply', replies: row.replies, attribution: got.body.attribution } });
+    // More words can follow while the requester can still read.
+    expect((await reply(row, 'It was in April.')).body).toMatchObject({ success: true, replyOnly: true });
+    expect((await read(c, token)).body.replies.map((p) => p.text)).toEqual(['Normal last spring.\nI can bring the report.', 'It was in April.']);
+    // Ten replies at most on one request.
+    for (let i = 0; i < 8; i++) expect((await reply(row, `More ${i}`)).status).toBe(200);
+    expect((await reply(row, 'One too many')).body).toEqual({ success: false, error: 'TOO_MANY' });
+  });
+
+  it('returns a reply as the specification shows (Listing 8): change the two together', async () => {
+    const listing = SPEC.slice(SPEC.indexOf('*Listing 8:'));
+    const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(listing)[1]);
+    const c = newClient();
+    const r = await ask(c, question);
+    await reply((await requests())[0], example.replies[0].text);
+    const got = (await read(c, (await cont(c, r.body.continue)).body.access_token)).body;
+    expect(Object.keys(got).sort()).toEqual(Object.keys(example).sort());
+    expect(Object.keys(got.replies[0]).sort()).toEqual(Object.keys(example.replies[0]).sort());
+    expect(got.type).toBe(example.type);
+    expect(got.replies[0].text).toBe(example.replies[0].text);
+    expect(got.attribution).toBe(example.attribution);
+  });
+
+  it('a reply to something already shared travels with it, and a closed request takes none', async () => {
+    const c = newClient();
+    const r = await ask(c, { datatypes: ['lab-results'] });
+    await decide('accept');
+    const row = (await requests())[0];
+    const at = (await cont(c, r.body.continue)).body.access_token;
+    expect((await read(c, at)).body.replies).toBeUndefined();
+    expect((await reply(row, 'The October result was fasting.')).body).toMatchObject({ success: true, status: 'accepted', replyOnly: false });
+    const got = await read(c, at);
+    expect(got.body.type).toBe('records');
+    expect(got.body.records).toHaveLength(1);
+    expect(got.body.replies).toEqual([{ at: new Date(clock).toISOString(), text: 'The October result was fasting.' }]);
+    expect((await viewOf(row)).body.view.response.replies).toEqual(got.body.replies);
+    // Not theirs, not words, too many words.
+    expect((await reply(row, 'hello', 'eve02')).status).toBe(404);
+    expect((await reply(row, '   ')).status).toBe(400);
+    expect((await reply(row, 'x'.repeat(1001))).status).toBe(400);
+    // Past the requester's hour to read, a reply would go nowhere.
+    clock += 61 * 60 * 1000;
+    expect((await reply(row, 'Too late.')).body).toEqual({ success: false, error: 'TOO_LATE' });
+    // A declined or ignored request takes no reply.
+    await ask(newClient(), question);
+    await decide('decline');
+    expect((await reply((await requests())[0], 'Sorry.')).body).toEqual({ success: false, error: 'NOT_OPEN' });
+    await ask(newClient(), question);
+    await decide('block');
+    expect((await reply((await requests())[0], 'Sorry.')).body).toEqual({ success: false, error: 'NOT_OPEN' });
+  });
+
   it('a request the patient ignores still looks like waiting to the requester; a declined one says so', async () => {
     await ask(newClient(), question);
     await decide('block');
@@ -788,6 +864,17 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     ]);
     expect(events[0]).toMatchObject({ type: 'received', what: 'an answer from Lab Results since 2025-01-01', question: 'What was the last TSH?' });
     expect(events.find((e) => e.type === 'shared')).toMatchObject({ what: 'Conditions and Lab Results', only: 'Conditions', by: 'you' });
+  });
+
+  it('keeps the patient\'s own replies in the folder log, and does not call a reply alone a share', () => {
+    const base = { _id: 'asreq_1', route: 'gnap-direct', requester: { name: 'Dr. Test' }, purpose: 'clinical', resource: 'categories', datatypes: ['lab-results'], receivedAt: '2026-12-11T12:00:00Z' };
+    const said = [{ at: '2026-12-11T12:02:00Z', text: 'Normal last spring.' }, { at: '2026-12-11T12:03:00Z', text: 'In April.' }];
+    const own = requestEvents([{ ...base, status: 'accepted', decidedAt: said[0].at, replyOnly: true, replies: said }]);
+    expect(own.map((e) => e.type)).toEqual(['received', 'replied', 'replied']);
+    expect(own[1]).toMatchObject({ id: 'asreq_1:replied:0', at: said[0].at, reply: 'Normal last spring.', what: 'Lab Results' });
+    expect(new Set(own.map((e) => e.id)).size).toBe(3);
+    const both = requestEvents([{ ...base, status: 'accepted', decidedAt: '2026-12-11T12:01:00Z', replies: said.slice(0, 1) }]);
+    expect(both.map((e) => e.type).sort()).toEqual(['received', 'replied', 'shared']);
   });
 
   it('returns what the specification shows (Listing 6): change the two together', async () => {

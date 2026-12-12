@@ -72,7 +72,7 @@
 
       <div v-for="r in ordered" :key="r.id" class="rp__item" :class="{ 'rp__item--pending': r.status === 'pending' }">
         <div class="row items-center no-wrap">
-          <q-badge :color="STATUS[r.status]?.color || 'grey'" :label="r.status === 'accepted' && (r.document || r.action === 'ask') ? (r.document ? 'Accepted' : 'Answered') : (STATUS[r.status]?.label || r.status)" />
+          <q-badge :color="STATUS[r.status]?.color || 'grey'" :label="r.status === 'accepted' && (r.document || r.action === 'ask' || r.replyOnly) ? (r.document ? 'Accepted' : r.replyOnly ? 'Replied' : 'Answered') : (STATUS[r.status]?.label || r.status)" />
           <span class="text-caption text-grey-7 q-ml-sm">{{ when(r.receivedAt) }} · {{ r.groupName || 'Direct request' }}</span>
         </div>
         <div class="q-mt-xs">
@@ -125,6 +125,7 @@
           <div v-for="x in r.explain.reasons" :key="x.code + x.sentence">{{ x.sentence }}</div>
         </div>
         <div v-if="r.status === 'accepted' && r.sharedWhat" class="text-caption text-grey-7 q-mt-xs">Shared only: {{ r.sharedWhat }}</div>
+        <div v-if="r.status === 'accepted' && r.replyOnly" class="text-caption text-grey-7 q-mt-xs">You replied in your own words. Nothing from your records was shared.</div>
 
         <div v-if="r.status === 'pending' && r.document" class="q-mt-sm q-gutter-sm">
           <q-btn dense outline no-caps size="sm" color="primary" icon="visibility" label="Preview" :loading="previewing === r.id" @click="preview(r)">
@@ -419,6 +420,8 @@ interface RequestRow {
   formIfShared?: 'identified' | 'pseudonymized';
   /** "Share only …": the part the patient shared. */
   sharedWhat?: string;
+  /** The patient answered in their own words, and nothing from the records was shared. */
+  replyOnly?: boolean;
   /** A waiting request: why no rule answered it, and what the patient can do (server/policy-explain.js). */
   explain?: { reasons: Array<{ code: string; sentence: string }>; options: ExplainOption[] };
   purpose: string;

@@ -17,7 +17,7 @@ import { evaluatePolicies, evaluationOptionsFor, policySentence, normalizeCard, 
 import { isLocalDevRequest } from '../utils/api-guard.js';
 import { applyPseudonymMapping } from '../privacyFilter.js';
 import { medsAllergiesArtifact } from '../utils/summary-sections.js';
-import { recordPatientDecision as recordGnapDecision, stopSharing as stopGnapSharing } from '../gnap/store.js';
+import { recordPatientDecision as recordGnapDecision, stopSharing as stopGnapSharing, MAX_REPLY } from '../gnap/store.js';
 import { settleGrantPayment } from '../gnap/payments.js';
 import { forgetRequester } from '../gnap/instances.js';
 import { isVerified as emailTokenVerified } from '../emailVerification.js';
@@ -3808,6 +3808,9 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           purpose: r.purpose || 'any',
           decidedBySentence: r.decidedBySentence || null,
           decidedAt: r.decidedAt || null,
+          // What the patient wrote back in their own words; `replyOnly` when that was the whole answer.
+          replies: Array.isArray(r.replies) ? r.replies : [],
+          replyOnly: !!r.replyOnly,
           autonomous: !!r.autonomous,
           resource: r.resource,
           // A request that names record categories (GNAP `…:v2`): what it
@@ -3953,6 +3956,60 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
   // membership's acceptedSenders; block adds to blockedSenders (future
   // requests from them are spam-dropped on ingest). Cedar replaces these
   // lists with real policies in Phase 2.
+  /** "Answer ready" (§8.2): only to an address the requester verified, and only that there is an answer (I-31). */
+  const tellRequesterAnswered = (grant) => {
+    const to = grant?.requester?.emailVerified ? grant.requester.email : null;
+    if (!to || !grant.asId || typeof sendEmail !== 'function') return;
+    const page = `${String(process.env.PUBLIC_APP_URL || '').replace(/\/$/, '')}/r/${grant.asId}`;
+    sendEmail(to, 'Your request to a MAIA has an answer', [
+      'The person you asked has answered your request.',
+      '',
+      `See the answer on your request page, in the same browser you used to ask: ${page}`
+    ].join('\n')).catch((e) => console.warn('[gnap] answer-ready email failed:', e?.message || e));
+  };
+
+  // The patient writes back in their own words (Blinded_Notary_Spec.md
+  // Step 7). On a waiting request the reply is the answer, and nothing from
+  // the records is released; on a shared one it is added to what is read.
+  // It leaves only from the resource server, like everything else (I-31).
+  app.post('/api/user-groups/requests/:id/reply', async (req, res) => {
+    const userId = requireMatchingUser(req, res);
+    if (!userId) return;
+    try {
+      const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
+      if (!text || text.length > MAX_REPLY) {
+        return res.status(400).json({ success: false, error: `A reply is 1 to ${MAX_REPLY} characters` });
+      }
+      const reqDoc = await cloudant.getDocument(AS_REQUESTS_DB, req.params.id).catch(() => null);
+      if (!reqDoc || reqDoc.type !== 'as_request' || reqDoc.userId !== userId) {
+        return res.status(404).json({ success: false, error: 'Request not found' });
+      }
+      if (!reqDoc.gnapGrant || reqDoc.route !== 'gnap-direct' || reqDoc.document || !['pending', 'accepted'].includes(reqDoc.status)) {
+        return res.status(409).json({ success: false, error: 'NOT_OPEN' });
+      }
+      const out = typeof gnapHooks.patientReply === 'function' ? await gnapHooks.patientReply(reqDoc.gnapGrant, text) : { ok: false, error: 'NOT_OPEN' };
+      if (!out.ok) return res.status(409).json({ success: false, error: out.error });
+      const at = out.grant.replies[out.grant.replies.length - 1].at;
+      reqDoc.replies = [...(Array.isArray(reqDoc.replies) ? reqDoc.replies : []), { at, text }];
+      if (out.decided) {
+        reqDoc.status = 'accepted';
+        reqDoc.decidedAt = at;
+        reqDoc.replyOnly = true;
+      }
+      await cloudant.saveDocument(AS_REQUESTS_DB, reqDoc);
+      // The words themselves are not logged.
+      auditLog.logEvent({ type: 'gnap_replied', userId, ip: req.ip, details: { grant: reqDoc.gnapGrant, decided: out.decided } });
+      if (out.decided) {
+        await settleGrantPayment(cloudant, reqDoc.gnapGrant, 'accepted');
+        tellRequesterAnswered(out.grant);
+      }
+      return res.json({ success: true, status: reqDoc.status, replyOnly: !!reqDoc.replyOnly, replies: reqDoc.replies });
+    } catch (e) {
+      console.error('[groups] reply failed:', e?.message || e);
+      return res.status(500).json({ success: false, error: 'Reply failed' });
+    }
+  });
+
   app.post('/api/user-groups/requests/:id/decision', async (req, res) => {
     const userId = requireMatchingUser(req, res);
     if (!userId) return;
@@ -4004,17 +4061,8 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
             await gnapHooks.answerGroupGrant(reqDoc.gnapGrant, decision === 'accept' ? 'shared' : 'declined');
           }
         }
-        // "Answer ready" (§8.2): only to an address the requester verified,
-        // only that there is an answer, and never for block (I-29, I-31).
-        const to = grant?.requester?.emailVerified ? grant.requester.email : null;
-        if (changed && decision !== 'block' && to && grant.asId && typeof sendEmail === 'function') {
-          const page = `${String(process.env.PUBLIC_APP_URL || '').replace(/\/$/, '')}/r/${grant.asId}`;
-          sendEmail(to, 'Your request to a MAIA has an answer', [
-            'The person you asked has answered your request.',
-            '',
-            `See the answer on your request page, in the same browser you used to ask: ${page}`
-          ].join('\n')).catch((e) => console.warn('[gnap] answer-ready email failed:', e?.message || e));
-        }
+        // Never for block (I-29).
+        if (changed && decision !== 'block') tellRequesterAnswered(grant);
         return res.json({ success: true, status: reqDoc.status });
       }
 

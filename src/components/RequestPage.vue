@@ -155,7 +155,7 @@
       </div>
 
       <div v-else-if="phase === 'ready' && current">
-        <div v-if="!answerError" class="rq__status"><q-icon name="check_circle" size="20px" color="green-7" /> The person shared this with you</div>
+        <div v-if="!answerError" class="rq__status"><q-icon name="check_circle" size="20px" color="green-7" /> {{ answer?.datatype === 'reply' ? 'The person replied' : 'The person shared this with you' }}</div>
         <div v-else class="rq__status"><q-icon name="info" size="20px" color="grey-7" /> {{ answerError }}</div>
         <template v-if="!answerError && answer">
           <p v-if="current.what === 'notification-only'">Their MAIA let them know you'd like to be in touch.</p>
@@ -166,11 +166,16 @@
               <div v-else>No entries in the period asked for.</div>
             </div>
           </template>
-          <template v-else>
+          <template v-else-if="answer.datatype !== 'reply'">
             <p v-if="answer.question" class="rq__question">“{{ answer.question }}”</p>
             <div class="rq__answer" v-html="answerHtml"></div>
             <p v-if="answer.basedOn?.length" class="rq__muted">From: {{ answer.basedOn.map((b) => `${b.label} (${b.count})`).join(', ') }}.</p>
           </template>
+          <!-- What the person wrote back themselves: their words, not the records -->
+          <div v-for="(p, i) in answer.replies || []" :key="`reply${i}`" class="rq__answer rq__reply">
+            <strong>The person wrote</strong> <span class="rq__muted">{{ new Date(p.at).toLocaleString() }}</span>
+            <div>{{ p.text }}</div>
+          </div>
           <p class="rq__muted">{{ answer.attribution }} Retrieved {{ new Date(answer.retrievedAt).toLocaleString() }}.</p>
           <div class="rq__actions rq__noprint">
             <q-btn v-if="current.what !== 'notification-only'" color="primary" outline no-caps icon="print" label="Print or save as PDF" @click="printAnswer" />
@@ -510,6 +515,7 @@ onMounted(async () => {
 .rq__dates { display: flex; gap: 8px; margin-top: 8px; }
 .rq__dates > * { flex: 1; min-width: 0; }
 .rq__question { font-style: italic; margin: 8px 0 0; }
+.rq__reply { background: #fff; }
 .rq__center { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 24px 0; }
 .rq__answer { white-space: pre-wrap; word-break: break-word; line-height: 1.5; background: #fafafa; border: 1px solid #eee; border-radius: 8px; padding: 14px 16px; margin: 8px 0 12px; }
 @media print {

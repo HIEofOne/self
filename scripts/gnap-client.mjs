@@ -139,7 +139,7 @@ const readArtifact = async (at) => {
     process.exit(1);
   }
   const d = r.data;
-  say(d.type === 'answer' ? 'Answer received' : 'Records received');
+  say(d.type === 'answer' ? 'Answer received' : d.type === 'reply' ? 'The patient replied in their own words' : 'Records received');
   const out = [];
   const show = (text) => { out.push(text); console.log(text); };
   const missing = d.unavailable?.length ? `\nNothing to share for: ${d.unavailable.join(', ')}` : '';
@@ -148,9 +148,14 @@ const readArtifact = async (at) => {
   } else if (d.type === 'records') {
     for (const p of d.records) show(`\n── ${p.label}: ${p.count} (${d.form}, retrieved ${d.retrievedAt}) ──\n${p.text || '(none in the period asked for)'}`);
     show(`${missing}\n\n${d.attribution}`);
+  } else if (d.type === 'reply') {
+    show(`\n── The patient's own words (retrieved ${d.retrievedAt}) ──`);
   } else {
     show(`\n── ${d.datatype} (retrieved ${d.retrievedAt}) ──\n${d.text}\n\n${d.attribution}`);
   }
+  // What the patient wrote back themselves, with or in place of the records.
+  for (const p of d.replies || []) show(`\nThe patient wrote (${p.at}):\n${p.text}`);
+  if (d.type === 'reply') show(`\n${d.attribution}`);
   run.response = out.join('\n');
 };
 
