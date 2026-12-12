@@ -19,10 +19,11 @@
  *  v1: original (incl. 'npi'); v2: 'npi' no longer authorable; v3: the
  *  `action` element (read / add) and the scope 'document' (§10.12); v4: the
  *  scope 'categories' and the action 'ask'; v5: the party 'requester' and the
- *  rule that lets one requester ask anything. */
-export const POLICY_VOCAB_VERSION = 5;
+ *  rule that lets one requester ask anything; v6: a 'requester' named as the
+ *  person the patient invited (`invitee`) instead of a device key. */
+export const POLICY_VOCAB_VERSION = 6;
 
-/** v5: 'requester' is one requester, known by the key their client signs with (`thumbprint`). */
+/** v5: 'requester' is one requester, known by the key their client signs with (`thumbprint`); v6: or as the person invited (`invitee`). */
 export type PartyType = 'anyone' | 'group' | 'peer' | 'requester';
 export type Purpose = 'any' | 'peer-support' | 'clinical' | 'research' | 'public-health' | 'marketing';
 export type Scope = 'notification-only' | 'meds-allergies' | 'patient-summary' | 'not-sensitive' | 'everything' | 'ah-category' | 'document' | 'categories';
@@ -63,7 +64,7 @@ export type Signature = 'unverified' | 'verified-email' | 'group-member' | 'npi'
 export type Payment = 'none' | 'spam-deposit' | 'notification-deposit' | 'ai-prepay' | 'sharing-payment';
 
 export interface PolicyElements {
-  party: { type: PartyType; groupId?: string; groupName?: string; pairwiseId?: string; alias?: string; thumbprint?: string };
+  party: { type: PartyType; groupId?: string; groupName?: string; pairwiseId?: string; alias?: string; thumbprint?: string; invitee?: string };
   action?: Action;
   purpose: Purpose;
   scope: Scope;
@@ -107,7 +108,7 @@ export type AsState = 'setup' | 'active' | 'paused';
 /** A hypothetical (simulator) or real incoming request, reduced to the
  *  attributes policies can see. */
 export interface PolicyRequest {
-  party: { type: PartyType; groupId?: string; pairwiseId?: string; thumbprint?: string };
+  party: { type: PartyType; groupId?: string; pairwiseId?: string; thumbprint?: string; invitee?: string };
   action?: Action;
   purpose: Purpose;
   /** A scope, or (v4) one record category or verified document by its key. */
@@ -346,12 +347,16 @@ export const sentenceFor = (card: PolicyCard): string => {
   const e = card.elements;
   const who = partyPhrase(e);
   const sigLabel = SIGNATURE_OPTIONS.find((o) => o.value === e.signature)?.label;
-  // v5: one requester is known by their key, not by a check of who they are.
-  const sig = e.party.type === 'requester'
+  // v5: one requester is known by their key, not by a check of who they are; v6: or as the person invited.
+  const sig = e.party.type === 'requester' && e.party.invitee ? '(whom I invited)'
+    : e.party.type === 'requester'
     ? (e.signature === 'unverified' ? '(from the device they asked from)' : `(from the device they asked from, with ${sigLabel} identity or stronger)`)
     : e.signature === 'unverified'
       ? '(no identity check)'
-      : `with ${sigLabel} identity or stronger`;
+      // The top of the ladder: someone the patient invited (v6), or vouched for through a group.
+      : e.signature === 'verified-by-me'
+        ? (e.party.type === 'anyone' ? 'I invited' : 'whom I vouched for')
+        : `with ${sigLabel} identity or stronger`;
   const why = e.purpose === 'any' ? 'for any purpose' : `for ${PURPOSE_OPTIONS.find((o) => o.value === e.purpose)?.label} use`;
   const pay = e.payment === 'none' ? '' : `, if they provide ${paymentPhrase(e.payment)}`;
   if (e.action === 'add') return `${who} ${sig} ${addVerb(card)} ${why}${pay}.`;
@@ -421,7 +426,9 @@ const matches = (card: PolicyCard, req: PolicyRequest): boolean => {
     : e.party.groupId;
   if (e.party.type === 'group' && (req.party.type !== 'group' || req.party.groupId !== cardGroupId)) return false;
   if (e.party.type === 'peer' && req.party.pairwiseId !== e.party.pairwiseId) return false;
-  if (e.party.type === 'requester' && (!req.party.thumbprint || req.party.thumbprint !== e.party.thumbprint)) return false;
+  if (e.party.type === 'requester' && !(e.party.invitee
+    ? !!req.party.invitee && req.party.invitee === e.party.invitee
+    : !!req.party.thumbprint && req.party.thumbprint === e.party.thumbprint)) return false;
   if (e.purpose !== 'any' && e.purpose !== req.purpose) return false;
   // Scope subsumption (Cedar-style, downward): a card covers a request asking
   // for the SAME scope or a CONTAINED one — "everything" covers a Patient

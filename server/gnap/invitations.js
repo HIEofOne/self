@@ -1,0 +1,75 @@
+/**
+ * One-time invitations from a patient to a clinician, and the clinicians who redeem them with a passkey on this host (Blinded_Notary_Spec.md Steps 1–3, Profile H).
+ *
+ * Kept in the GNAP database:
+ *   inv_<id>       an invitation: whose, for whom (the patient's own label),
+ *                  whether it lets them ask anything, when it ends, and once
+ *                  redeemed, by which clinician and under which identifier.
+ *                  The id is a hash of the link's token, so the link alone
+ *                  finds it; the token is kept only while the link is open,
+ *                  so the patient can copy it again.
+ *   invidx_<user>  the ids of one patient's invitations, newest last.
+ *   clin_<id>      a clinician: the name they gave, their passkeys, and the
+ *                  patients whose invitations they redeemed.
+ *   clincred_<h>   a passkey's credential id → its clinician.
+ *
+ * A clinician's identifier at one patient's MAIA (`subject`) is random and
+ * kept per patient, so two patients' MAIAs never see the same identifier
+ * for the same clinician (spec Step 3).
+ */
+import { createHash, randomBytes } from 'crypto';
+import { getDoc, updateDoc } from './store.js';
+
+/** How long a link stays open by default, and at most (days). */
+export const INVITE_DAYS = 7;
+export const MAX_INVITE_DAYS = 30;
+/** Invitations one patient may hold at once, open or redeemed. */
+export const MAX_INVITATIONS = 20;
+/** A redeemed invitation's standing on a device lasts this long, unless withdrawn. */
+export const INVITED_INSTANCE_DAYS = 365;
+
+export const TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
+export const newToken = () => randomBytes(24).toString('base64url');
+const hashOf = (s) => createHash('sha256').update(String(s)).digest('base64url').slice(0, 32);
+export const invitationIdFor = (token) => `inv_${hashOf(token)}`;
+export const indexIdFor = (userId) => `invidx_${userId}`;
+/** A clinician's identifier at one patient's MAIA: 22 characters, random. */
+export const newSubject = () => randomBytes(16).toString('base64url');
+export const newClinicianId = () => randomBytes(12).toString('base64url');
+export const clinicianCredIdFor = (credentialId) => `clincred_${hashOf(credentialId)}`;
+
+/** 'open', 'redeemed', 'expired' or 'withdrawn'. */
+export const invitationState = (inv, now = Date.now()) => (
+  inv.withdrawnAt ? 'withdrawn' : inv.redeemedAt ? 'redeemed' : Date.parse(inv.expiresAt) < now ? 'expired' : 'open');
+
+/** What the patient's own list shows of one invitation. */
+export const invitationSummary = (inv, now = Date.now()) => ({
+  id: inv._id,
+  name: inv.name || '',
+  anything: !!inv.anything,
+  createdAt: inv.createdAt,
+  expiresAt: inv.expiresAt,
+  state: invitationState(inv, now),
+  redeemedAt: inv.redeemedAt || null,
+  redeemerName: inv.redeemerName || null,
+  withdrawnAt: inv.withdrawnAt || null,
+  // The link, while it can still be used.
+  ...(invitationState(inv, now) === 'open' && inv.token ? { token: inv.token } : {})
+});
+
+/** Is the invitation a request came in under still standing? (A withdrawn one stops the next read.) */
+export async function invitationStands(cloudant, invitationId) {
+  if (!invitationId) return false;
+  const inv = await getDoc(cloudant, invitationId);
+  return !!inv && inv.type === 'gnap_invitation' && !!inv.redeemedAt && !inv.withdrawnAt;
+}
+
+/** Add an id to a patient's list (newest last). */
+export async function indexInvitation(cloudant, saveNew, userId, id) {
+  const idx = indexIdFor(userId);
+  const done = await updateDoc(cloudant, idx, (d) => {
+    if (!d.ids.includes(id)) d.ids = [...d.ids, id];
+    return true;
+  });
+  if (!done) await saveNew({ _id: idx, type: 'gnap_invitation_index', userId, ids: [id] });
+}

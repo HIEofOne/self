@@ -184,15 +184,17 @@ export function parseMaiaOrigin(o) {
  * access (request-vocabulary.js) names its datatypes as `scopes`, each
  * evaluated on its own (evaluateRequest), and may ask a question.
  */
-export const toPolicyRequest = (access, { verifiedEmail = false, thumbprint = null } = {}) => ({
-  // The key the client signs with names this requester to a rule about them (v5).
-  party: { type: 'anyone', ...(thumbprint ? { thumbprint } : {}) },
+export const toPolicyRequest = (access, { verifiedEmail = false, thumbprint = null, invitee = null } = {}) => ({
+  // The key the client signs with names this requester to a rule about them (v5);
+  // someone the patient invited is also named as that person (v6).
+  party: { type: 'anyone', ...(thumbprint ? { thumbprint } : {}), ...(invitee ? { invitee } : {}) },
   ...(isAddAccess(access) ? { action: 'add' } : {}),
   ...(access.type === ACCESS_TYPE_V2 && access.actions[0] === 'ask' ? { action: 'ask' } : {}),
   purpose: access.purpose,
   ...(access.type === ACCESS_TYPE_V2 ? { scopes: [...access.datatypes] } : { scope: access.datatypes[0] }),
   ...(access.ahCategory ? { ahCategory: access.ahCategory } : {}),
-  signature: verifiedEmail ? 'verified-email' : 'unverified',
+  // Someone the patient invited (redeemed with a passkey, invitations.js) is the strongest identity.
+  signature: invitee ? 'verified-by-me' : verifiedEmail ? 'verified-email' : 'unverified',
   payment: 'none'
 });
 

@@ -105,7 +105,8 @@ const anythingFor = (req, alias, { invited }) => normalizeCard({
   provenance: 'user',
   createdFrom: 'request',
   elements: {
-    party: { type: 'requester', thumbprint: req.party.thumbprint, alias },
+    // The person the patient invited, on any device they sign in from (v6); else this device's key (v5).
+    party: { type: 'requester', ...(req.party.invitee ? { invitee: req.party.invitee } : { thumbprint: req.party.thumbprint }), alias },
     action: 'ask',
     purpose: 'any',
     scope: 'everything',

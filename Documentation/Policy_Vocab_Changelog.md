@@ -20,6 +20,40 @@ Each entry classifies its changes:
 
 ---
 
+## v6 — 2026-12-12 (app v2.0.18)
+
+The person the patient invited
+([Blinded_Notary_Spec.md](Blinded_Notary_Spec.md) §3.2.1, Steps 1–3).
+
+- **Added** to the party type `requester` a second way to name them: the
+  person the patient invited (`invitee`, the 22-character base64url subject
+  identifier the patient's MAIA records when they redeem the invitation),
+  in place of a key. A `requester` card names exactly one of `thumbprint`
+  or `invitee`; `normalizeCard` refuses one with both or neither.
+  *Compatible.* No stored card has `invitee`, and a `thumbprint` card
+  matches exactly as in v5.
+- A request's policy input carries `party.invitee` when it comes from a
+  device bound to a standing invitation (server/routes/invitations.js),
+  as well as the signing key's `party.thumbprint`. An `invitee` card
+  matches only a request carrying that same subject, from any of their
+  devices; every other party type ignores it.
+- Such a request's `signature` is `verified-by-me` (the top of the
+  existing ladder). *Compatible:* the value already existed for a group
+  member the patient vouched for, through a group (routes/groups.js); v6
+  adds the direct request endpoint's way to reach it, an invitation the
+  person redeemed with a passkey. A card requiring it still means "someone
+  I vouched for"; it now also matches someone the patient invited.
+- `normalizeCard` stamps an `invitee` card edition 6 (a `thumbprint` card
+  stays edition 5).
+- `policySentence` / `sentenceFor`: an `invitee` card says "(whom I
+  invited)" in place of the identity check: "Dr. Lee Park (whom I invited)
+  may ask MAIA anything about my record for any purpose, with real names."
+- Redemption adds that card when the patient ticked it on the invitation
+  (unfiltered, `verified-by-me`, `confirmedAt` = when the patient made the
+  invitation). Withdrawing the invitation removes it.
+
+---
+
 ## v5 — 2026-12-12 (app v2.0.17)
 
 One requester, and a rule that lets them ask MAIA anything
