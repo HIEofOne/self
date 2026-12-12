@@ -233,6 +233,7 @@ export const ROUTE_FEATURES = Object.freeze({
   'POST /api/user-groups/requests/:id/decision': 'requests',
   'POST /api/user-groups/requests/:id/reply': 'requests',
   'POST /api/user-groups/requests/:id/ask': 'requests',
+  'POST /api/user-groups/requests/:id/ask/share': 'requests',
   'POST /api/user-groups/requests/:id/stop-sharing': 'requests',
   'POST /api/user-groups/requests/:id/forget-requester': 'requests',
   'GET /api/requests/log': 'requests',

@@ -381,19 +381,20 @@ export interface AnswerRecords { datatype: string; label: string; count: number;
 export interface PatientEntry {
   at: string; thread?: string; text?: string;
   kind?: 'twin'; question?: string; answer?: string | null;
-  basedOn?: Array<{ label: string; count: number }>; form?: 'identified' | 'pseudonymized';
+  form?: 'identified' | 'pseudonymized';
 }
 export interface Answer {
   datatype: string; text: string; retrievedAt: string; attribution: string;
   /** A request that named record categories: its question and what the answer rests on, or the records themselves. */
   question?: string;
-  basedOn?: Array<{ label: string; count: number }>;
+  basedOn?: Array<{ label: string; count?: number }>;
   records?: AnswerRecords[];
   /**
    * What the patient sent: their own words (`text`), or a question they
-   * asked their MAIA twin in front of you (`kind: 'twin'`) with its answer
-   * (null once their MAIA no longer holds it). `thread` when it belongs to
-   * another conversation. With datatype 'reply', that is the whole answer.
+   * asked their MAIA twin with the answer they chose to share with you
+   * (`kind: 'twin'`; null for one shared before answers were kept). `thread`
+   * when it belongs to another conversation. With datatype 'reply', that is
+   * the whole answer.
    */
   replies?: Array<PatientEntry>;
 }

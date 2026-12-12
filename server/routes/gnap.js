@@ -34,8 +34,9 @@ import { verifyGnapRequest, createNonceCache } from '../gnap/httpsig.js';
 import {
   GnapError, parseGrantRequest, toPolicyRequest, decideGrant, artifactFor, mayStillRead,
   newHandle, newTokenValue, hashToken, nextWait, interactionHash, isAddAccess, uploadVerdict,
-  isCategoryAccess, isAskAccess, answerForm, ACCESS_TYPE, ACCESS_TYPE_V2, GRANT_TTL_MS, TOKEN_TTL_S
+  isCategoryAccess, isAskAccess, answerForm, asksAnything, ACCESS_TYPE, ACCESS_TYPE_V2, GRANT_TTL_MS, TOKEN_TTL_S
 } from '../gnap/grants.js';
+import { applyPseudonymMapping, releaseMapping } from '../privacyFilter.js';
 import { readDatatypes, availableDatatypes } from '../gnap/records.js';
 import { createDrafter, MAX_WORDS } from '../gnap/draft.js';
 import { requestWords, datatypeLabel, listWords } from '../request-vocabulary.js';
@@ -71,11 +72,20 @@ const ATTRIBUTION = {
 };
 const ANSWER_NOTE = ' An AI wrote this answer from the records named here; check it against them before relying on it.';
 const OWN_WORDS_NOTE = 'Written by the patient, in their own words. Nothing here comes from the records.';
-/** When the patient also asked their twin in front of the requester: who wrote what. */
+/** When the patient also shared what their twin answered them: who wrote what. */
 const TWIN_NOTES = {
-  pseudonymized: 'Written by the patient in their own words, and by their MAIA twin where the patient asked it a question: an AI wrote those answers from the records named, with names replaced with made-up ones. Check them against the records before relying on them.',
-  identified: 'Written by the patient in their own words, and by their MAIA twin where the patient asked it a question: an AI wrote those answers from the records named, with real names. Check them against the records before relying on them.'
+  pseudonymized: 'Written by the patient in their own words, and by their MAIA twin where the patient asked it a question and chose to share the answer: an AI wrote those answers from the patient\'s whole record, with names replaced with made-up ones. Check them against the records before relying on them.',
+  identified: 'Written by the patient in their own words, and by their MAIA twin where the patient asked it a question and chose to share the answer: an AI wrote those answers from the patient\'s whole record, with real names. Check them against the records before relying on them.'
 };
+/**
+ * The form a twin's answer the patient shares leaves in: real names only
+ * for someone the patient invited (spec §1.1); the patient chose to share
+ * it, so no rule is consulted.
+ */
+export const sharedTwinForm = (grant) => (grant?.policyRequest?.signature === 'verified-by-me' ? 'identified' : 'pseudonymized');
+/** What an answer drawn from the whole record rests on (a rule that lets one requester ask anything, v5). */
+const WHOLE_RECORD = [{ datatype: 'everything', label: 'The whole record' }];
+const WHOLE_RECORD_NOTE = ' An AI wrote this answer from the whole record, under the patient\'s rule that lets you ask anything; check it against the records before relying on it.';
 
 export const SCOPE_WORDS = {
   'notification-only': 'a notification', 'meds-allergies': 'current medications and allergies',
@@ -95,42 +105,39 @@ export default function setupGnapRoutes(app, {
   answerer = null, answerWaitMs = ANSWER_WAIT_MS,
   // Turns a requester's words into a request (gnap/draft.js). Without a
   // model access key it drafts from a keyword table.
-  drafter = createDrafter()
+  drafter = createDrafter(),
+  // The patient's own private AI (private-ask.js): answers the patient's
+  // question to their twin as a private chat turn would, and the question
+  // of a requester a rule lets ask anything. Without one, neither is answered.
+  privateAsk = null
 } = {}) {
   const recordStore = records || holds;
   const canAnswer = () => !!answerer && (typeof answerer.ready !== 'function' || answerer.ready());
+  const canAskPrivately = () => !!privateAsk && (typeof privateAsk.ready !== 'function' || privateAsk.ready());
   const answerJobs = new Map(); // grant handle → { form, state, result, basedOn, unavailable, promise, at }
-  // What the twin answered when the patient asked it in front of the
-  // requester: `<grant handle>|<entry time>` → { text, basedOn, form, model,
-  // at }, held like answerJobs for the token's hour and never written down.
-  const twinAnswers = new Map();
-  const forgetOldAnswers = () => {
-    for (const [h, j] of twinAnswers) if (now() - j.at > TOKEN_TTL_S * 1000) twinAnswers.delete(h);
-  };
   /**
    * What the patient sent on a request (store.js addPatientEntry), as a
-   * response member: their own words, and the questions they asked their
-   * twin with its answer while this server holds it (`answer: null` after).
+   * response member: their own words, and the answers of their twin they
+   * chose to share, with the question they asked it. An entry from before
+   * answers were shared this way has `answer: null` (it was only held).
    */
   const entriesOf = (grant) => {
     const list = Array.isArray(grant?.replies) ? grant.replies : [];
     if (!list.length) return {};
-    forgetOldAnswers();
     return {
       replies: list.map((e) => {
         const base = { at: e.at, ...(e.thread ? { thread: e.thread } : {}) };
         if (e.kind !== 'twin') return { ...base, text: e.text };
-        const held = twinAnswers.get(`${grant._id.slice(3)}|${e.at}`);
-        return {
-          ...base, kind: 'twin', question: e.question,
-          ...(held ? { answer: held.text, basedOn: held.basedOn, form: held.form } : { answer: null })
-        };
+        return { ...base, kind: 'twin', question: e.question, answer: e.answer ?? null, ...(e.form ? { form: e.form } : {}) };
       })
     };
   };
   /** The attribution of a response that is only what the patient sent. */
-  const entriesNote = (grant, userDoc) => ((grant?.replies || []).some((e) => e.kind === 'twin')
-    ? TWIN_NOTES[answerForm(userDoc, grant)] || TWIN_NOTES.pseudonymized : OWN_WORDS_NOTE);
+  const entriesNote = (grant) => {
+    const twins = (grant?.replies || []).filter((e) => e.kind === 'twin');
+    if (!twins.length) return OWN_WORDS_NOTE;
+    return twins.every((e) => e.form === 'identified') ? TWIN_NOTES.identified : TWIN_NOTES.pseudonymized;
+  };
   const nonceCache = createNonceCache();
   const ipWindow = new Map(); // ip → [timestamps]
   const draftWindow = new Map(); // ip → [timestamps]
@@ -267,6 +274,8 @@ export default function setupGnapRoutes(app, {
         formIfShared: answerForm(null, { ...grant, decision: { by: 'patient' } })
       } : {}),
       payload: grant.message || '', receivedAt: doc.receivedAt || grant.createdAt,
+      // The form a twin's answer the patient shares here leaves in (sharedTwinForm).
+      twinForm: sharedTwinForm(grant),
       // The conversation it belongs to (spec §3.2.3), when the requester's client named one.
       thread: grant.thread || null,
       recognized: !!grant.recognized,
@@ -327,7 +336,9 @@ export default function setupGnapRoutes(app, {
     // A record category is shared only when the patient has that list (I-3).
     const available = isCategoryAccess(grant.access)
       ? await availableDatatypes({ store: recordStore, userDoc, datatypes: grant.access.datatypes }) : null;
-    const d = decideGrant(userDoc, grant.policyRequest, available ? { has: (scope) => available.has(scope) } : {});
+    // A rule that lets this requester ask anything answers from the whole record, whatever lists there are.
+    const anything = asksAnything(userDoc, grant);
+    const d = decideGrant(userDoc, grant.policyRequest, available ? { has: (scope) => anything || available.has(scope) } : {});
     if (adding && (d.outcome === 'allow' || d.outcome === 'ask')) return uploadTokenResponse(grant, userDoc, d, extra);
     const at = new Date(now()).toISOString();
     if (d.outcome === 'allow') {
@@ -592,7 +603,7 @@ export default function setupGnapRoutes(app, {
         clientKey, keyThumbprint: sig.thumbprint, displayName: inst ? inst.displayName : parsed.displayName,
         message: parsed.message, access: parsed.access, origin: parsed.origin,
         ...(parsed.thread ? { thread: parsed.thread } : {}),
-        policyRequest: toPolicyRequest(parsed.access, { verifiedEmail: !!inst }),
+        policyRequest: toPolicyRequest(parsed.access, { verifiedEmail: !!inst, thumbprint: sig.thumbprint }),
         requester: inst ? { email: inst.email, emailVerified: true } : { email: null, emailVerified: false },
         ...(inst ? { instanceId: inst._id.slice(3), recognized: true } : {}),
         state: 'pending', decision: null, silent: false, asRequestId: null,
@@ -870,10 +881,12 @@ export default function setupGnapRoutes(app, {
     const one = typeof req.query.datatype === 'string' ? req.query.datatype : null;
     if (one && (asking || !tok.datatypes.includes(one))) throw new GnapError('insufficient_access', 'Outside the granted access', 403);
     const form = answerForm(userDoc, grant);
-    const { parts, unavailable } = await readDatatypes({
+    // A rule that lets this requester ask anything: the answer is drawn from the whole record.
+    const anything = asking && asksAnything(userDoc, grant);
+    const { parts, unavailable } = anything ? { parts: [], unavailable: [] } : await readDatatypes({
       store: recordStore, userDoc, datatypes: one ? [one] : tok.datatypes, period: access.period || null, form
     });
-    if (!parts.length) throw new GnapError('not_available', 'Nothing to share yet', 404);
+    if (!parts.length && !anything) throw new GnapError('not_available', 'Nothing to share yet', 404);
     const common = {
       form, ...(access.period ? { period: access.period } : {}), unavailable, retrievedAt: new Date(now()).toISOString()
     };
@@ -891,21 +904,21 @@ export default function setupGnapRoutes(app, {
     // and never written down. A slow answer is collected on a later read.
     for (const [h, j] of answerJobs) if (now() - j.at > TOKEN_TTL_S * 1000) answerJobs.delete(h);
     let job = answerJobs.get(tok.grant);
-    if (job && (job.form !== form || job.state === 'failed')) job = null;
+    if (job && (job.form !== form || job.whole !== anything || job.state === 'failed')) job = null;
     if (!job) {
-      if (!canAnswer()) throw new GnapError('not_available', 'Questions are not answered here', 503);
+      if (!(anything ? canAskPrivately() : canAnswer())) throw new GnapError('not_available', 'Questions are not answered here', 503);
       if ((grant.answerCalls || 0) >= MAX_ANSWER_CALLS) throw new GnapError('too_many_attempts', 'This question was already answered', 429);
       await updateDoc(cloudant, grant._id, (g) => { g.answerCalls = (g.answerCalls || 0) + 1; return true; });
       // What the answer rests on is what the model was given, not a later read.
       const started = {
-        form, state: 'running', result: null, at: now(), unavailable,
-        basedOn: parts.map((p) => ({ datatype: p.datatype, label: p.label, count: p.count }))
+        form, whole: anything, state: 'running', result: null, at: now(), unavailable,
+        basedOn: anything ? WHOLE_RECORD : parts.map((p) => ({ datatype: p.datatype, label: p.label, count: p.count }))
       };
       started.promise = Promise.resolve()
-        .then(() => answerer({ userDoc, question: access.question, purpose: access.purpose, parts, form }))
+        .then(() => (anything ? wholeRecordAnswer(userDoc, grant, form) : answerer({ userDoc, question: access.question, purpose: access.purpose, parts, form })))
         .then((r) => {
           started.result = r; started.state = 'done';
-          log('gnap_answer', { grant: tok.grant, userId: tok.userId, datatypes: parts.map((p) => p.datatype), form, model: r.model, truncated: !!r.truncated });
+          log('gnap_answer', { grant: tok.grant, userId: tok.userId, datatypes: anything ? ['everything'] : parts.map((p) => p.datatype), form, model: r.model, truncated: !!r.truncated });
         }, (e) => {
           started.state = 'failed';
           console.warn('[gnap] answer failed:', e?.message || e);
@@ -924,8 +937,20 @@ export default function setupGnapRoutes(app, {
     return res.json({
       type: 'answer', question: access.question, answer: job.result.text, basedOn: job.basedOn,
       ...common, unavailable: job.unavailable, truncated: !!job.result.truncated, model: job.result.model,
-      attribution: ATTRIBUTION[form] + ANSWER_NOTE, ...entriesOf(grant)
+      attribution: ATTRIBUTION[form] + (job.whole ? WHOLE_RECORD_NOTE : ANSWER_NOTE), ...entriesOf(grant)
     });
+  };
+
+  /**
+   * A question from a requester a rule lets ask anything (v5): the
+   * patient's own private AI answers from the whole record, told who is
+   * asking (private-ask.js, audience 'requester'), and names are replaced
+   * unless this requester may have real ones.
+   */
+  const wholeRecordAnswer = async (userDoc, grant, form) => {
+    const r = await privateAsk({ userDoc, question: grant.access.question, audience: 'requester', requester: grant.displayName || '' });
+    const text = form === 'identified' ? r.text : applyPseudonymMapping(releaseMapping(userDoc, r.text), r.text);
+    return { text, model: r.model, truncated: false };
   };
 
   app.get('/gnap/rs/:res', async (req, res, next) => {
@@ -947,7 +972,7 @@ export default function setupGnapRoutes(app, {
       if (grant.replyOnly) {
         log('gnap_rs_read', { grant: tok.grant, userId: tok.userId, ownWords: true });
         res.set('Cache-Control', 'no-store');
-        return res.json({ type: 'reply', ...entriesOf(grant), retrievedAt: new Date(now()).toISOString(), attribution: entriesNote(grant, userDoc) });
+        return res.json({ type: 'reply', ...entriesOf(grant), retrievedAt: new Date(now()).toISOString(), attribution: entriesNote(grant) });
       }
       if (tok.datatypes) return await sendCategories(req, res, tok, grant, userDoc);
       const artifact = artifactFor(userDoc, requested);
@@ -1056,7 +1081,7 @@ export default function setupGnapRoutes(app, {
     const grant = await getDoc(cloudant, `gr_${reqDoc.gnapGrant}`);
     if (!grant?.policyRequest || grant.state !== 'pending') return null;
     const x = explainDecision(userDoc?.sharingPolicies || [], grant.policyRequest, evaluationOptionsFor(userDoc), {
-      requester: reqDoc.fromAlias || '', group: reqDoc.groupName || ''
+      requester: reqDoc.fromAlias || reqDoc.requester?.name || '', group: reqDoc.groupName || ''
     });
     const reasons = [...x.reasons];
     const missing = Array.isArray(grant.unavailable) ? grant.unavailable : [];
@@ -1108,7 +1133,7 @@ export default function setupGnapRoutes(app, {
     if (reqDoc.document) return { ...view, response: { type: 'document-added', title: reqDoc.document.title || '' } };
     // Each read checks the patient's rules as they are now.
     if (!mayStillRead(userDoc, grant)) return { ...view, state: 'stopped' };
-    if (grant.replyOnly) return { ...view, response: { type: 'reply', ...entriesOf(grant), attribution: entriesNote(grant, userDoc) } };
+    if (grant.replyOnly) return { ...view, response: { type: 'reply', ...entriesOf(grant), attribution: entriesNote(grant) } };
 
     const access = grant.access;
     if (!isCategoryAccess(access)) {
@@ -1122,24 +1147,28 @@ export default function setupGnapRoutes(app, {
       };
     }
     const form = answerForm(userDoc, grant);
-    const { parts, unavailable } = await readDatatypes({ store: recordStore, userDoc, datatypes: access.datatypes, period: access.period || null, form });
-    if (!parts.length) return { ...view, response: { type: 'nothing' } };
+    const anything = isAskAccess(access) && asksAnything(userDoc, grant);
+    const { parts, unavailable } = anything ? { parts: [], unavailable: [] }
+      : await readDatatypes({ store: recordStore, userDoc, datatypes: access.datatypes, period: access.period || null, form });
+    if (!parts.length && !anything) return { ...view, response: { type: 'nothing' } };
     const common = { form, ...(access.period ? { period: access.period } : {}), unavailable };
     if (!isAskAccess(access)) {
       return { ...view, response: { type: 'records', records: parts.map(({ form: _form, ...p }) => p), ...common, attribution: ATTRIBUTION[form] } };
     }
     const job = answerJobs.get(reqDoc.gnapGrant);
-    const held = job && job.form === form ? job : null;
+    const held = job && job.form === form && !!job.whole === anything ? job : null;
     return {
       ...view,
       response: {
         type: 'answer', question: access.question, ...common,
-        basedOn: held?.basedOn || parts.map((p) => ({ datatype: p.datatype, label: p.label, count: p.count })),
+        basedOn: held?.basedOn || (anything ? WHOLE_RECORD : parts.map((p) => ({ datatype: p.datatype, label: p.label, count: p.count }))),
         // collected: their device has asked for the answer. kept: this server still holds it.
+        // failed: the last attempt to write it failed (their device's next read tries again).
         collected: (grant.answerCalls || 0) > 0,
         preparing: held?.state === 'running',
+        failed: held?.state === 'failed',
         ...(held?.state === 'done'
-          ? { kept: true, answer: held.result.text, model: held.result.model, attribution: ATTRIBUTION[form] + ANSWER_NOTE }
+          ? { kept: true, answer: held.result.text, model: held.result.model, attribution: ATTRIBUTION[form] + (held.whole ? WHOLE_RECORD_NOTE : ANSWER_NOTE) }
           : { kept: false })
       }
     };
@@ -1150,47 +1179,49 @@ export default function setupGnapRoutes(app, {
     addPatientEntry(cloudant, grantHandle, { text, ...(thread ? { thread } : {}) }, { now: now() });
 
   /**
-   * The patient asks their MAIA twin a question in front of the requester
-   * (spec Step 7, "Ask MAIA"): the patient's own choice to let the requester
-   * see it, so no rule is consulted. The drafter turns the words into
-   * categories (it sees only the words); the answerer sees only those
-   * categories, in the form this requester may be told (answerForm). The
-   * question is kept with the request in the patient's own words (the model
-   * is given the drafter's wording); the answer is held in memory for the
-   * token's hour, like every other answer. Nothing is spent on a model
-   * when the request can no longer take it.
-   * → { ok: true, grant, decided, entry } or { ok: false, error }:
-   *   entryClosed's codes, NO_ANSWERS (no model here), NOT_A_QUESTION,
-   *   NOTHING_ON_FILE (with `what`), ANSWER_FAILED
+   * The patient asks their MAIA twin a question (spec §3.2.3, "Ask MAIA"):
+   * a private chat turn with their own private AI and their whole record
+   * (private-ask.js). No rule is consulted: the patient is not a requester.
+   * Nothing reaches the requester; the patient reads the answer, then shares
+   * it (patientShare) or keeps it. `history` is this conversation's earlier
+   * questions to the twin and their answers, `context` what the physician
+   * said in it.
+   * → { ok: true, text, model } or { ok: false, error }: NO_ANSWERS (no
+   *   private AI on this server), NO_AGENT (the patient has none yet),
+   *   ANSWER_FAILED
    */
-  const patientAsk = async (grantHandle, { text, thread = null } = {}) => {
-    if (!canAnswer()) return { ok: false, error: 'NO_ANSWERS' };
+  const patientAsk = async ({ userDoc, text, history = [], context = '' }) => {
+    if (!canAskPrivately()) return { ok: false, error: 'NO_ANSWERS' };
+    try {
+      const r = await privateAsk({ userDoc, question: text, history, context, audience: 'patient' });
+      log('gnap_patient_asked', { userId: userDoc.userId, model: r.model });
+      return { ok: true, text: r.text, model: r.model };
+    } catch (e) {
+      if (e?.code === 'NO_AGENT') return { ok: false, error: 'NO_AGENT' };
+      console.warn('[gnap] twin answer failed:', e?.message || e);
+      return { ok: false, error: 'ANSWER_FAILED' };
+    }
+  };
+
+  /**
+   * The patient shares what their twin answered them (patientAsk): the
+   * question and the answer go on the request as the patient's own words do
+   * (store.js addPatientEntry) and are kept with it, the answer with names
+   * replaced unless the patient invited this requester. On a waiting request
+   * that is the answer, as a reply is.
+   * → addPatientEntry's result; its entry has the `answer` and `form` sent.
+   */
+  const patientShare = async (grantHandle, { question, answer, thread = null }) => {
     const grant = await getDoc(cloudant, `gr_${grantHandle}`);
     const closed = await entryClosed(cloudant, grant, now());
     if (closed) return { ok: false, error: closed };
     const userDoc = await cloudant.getDocument(USERS_DB, grant.userId).catch(() => null);
     if (!userDoc) return { ok: false, error: 'NOT_OPEN' };
-    const d = await drafter({ text });
-    if (!d.ok) return { ok: false, error: 'NOT_A_QUESTION' };
-    // Shown as the patient's, so kept as they typed it; the model gets the drafter's standalone wording.
-    const asked = (d.draft.action === 'ask' && d.draft.question ? String(d.draft.question) : text).slice(0, 500);
-    const form = answerForm(userDoc, grant);
-    const { parts } = await readDatatypes({ store: recordStore, userDoc, datatypes: d.draft.datatypes, period: d.draft.period || null, form });
-    if (!parts.length) return { ok: false, error: 'NOTHING_ON_FILE', what: requestWords({ datatypes: d.draft.datatypes }) };
-    let result;
-    try {
-      result = await answerer({ userDoc, question: asked, purpose: grant.access.purpose, parts, form });
-    } catch (e) {
-      console.warn('[gnap] twin answer failed:', e?.message || e);
-      return { ok: false, error: 'ANSWER_FAILED' };
-    }
-    const out = await addPatientEntry(cloudant, grantHandle, { kind: 'twin', question: text, ...(thread ? { thread } : {}) }, { now: now() });
-    if (!out.ok) return out;
-    const basedOn = parts.map((p) => ({ datatype: p.datatype, label: p.label, count: p.count }));
-    forgetOldAnswers();
-    twinAnswers.set(`${grantHandle}|${out.entry.at}`, { text: result.text, basedOn, form, model: result.model, at: now() });
-    log('gnap_patient_asked', { grant: grantHandle, userId: grant.userId, datatypes: basedOn.map((b) => b.datatype), form, model: result.model, decided: out.decided });
-    return { ...out, entry: { ...out.entry, answer: result.text, basedOn, form } };
+    const form = sharedTwinForm(grant);
+    const text = form === 'identified' ? answer : applyPseudonymMapping(releaseMapping(userDoc, answer), answer);
+    const out = await addPatientEntry(cloudant, grantHandle, { kind: 'twin', question, answer: text, form, ...(thread ? { thread } : {}) }, { now: now() });
+    if (out.ok) log('gnap_patient_shared', { grant: grantHandle, userId: grant.userId, form, decided: out.decided });
+    return out;
   };
 
   const decideDocument = async (reqDoc, decision) => {
@@ -1316,7 +1347,7 @@ export default function setupGnapRoutes(app, {
 
   // For groups.js: copies of group requests pulled from the relay, and the
   // patient's later decisions on them.
-  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, patientReply, patientAsk, notices: tell };
+  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, patientReply, patientAsk, patientShare, notices: tell };
 }
 
 

@@ -1,5 +1,5 @@
 /**
- * The shared request vocabulary (vocabulary v4, Blinded_Notary_Spec.md
+ * The shared request vocabulary (vocabulary v4 and v5, Blinded_Notary_Spec.md
  * §3.2.1 and §4.3): record categories and the "ask" action in rules, a
  * request for several categories at once, and what the patient is told
  * when a request is not shared automatically. The specification, the
@@ -14,13 +14,13 @@ import {
 } from '../../server/request-vocabulary.js';
 import {
   normalizeCard, policySentence, evaluatePolicies, evaluateRequest, evaluationOptionsFor,
-  cardBlockers, POLICY_VOCAB_VERSION, POLICY_SCOPES, READ_SCOPES, POLICY_PURPOSES
+  cardBlockers, isAskAnything, POLICY_VOCAB_VERSION, POLICY_SCOPES, READ_SCOPES, POLICY_PURPOSES
 } from '../../server/routes/policies.js';
 import { explainDecision } from '../../server/policy-explain.js';
 import { toPolicyRequest, decideGrant, artifactFor, parseGrantRequest } from '../../server/gnap/grants.js';
 import {
   evaluate, sentenceFor, RECORD_CATEGORIES as CLIENT_CATEGORIES, VERIFIED_DOCUMENTS as CLIENT_DOCUMENTS,
-  categoryKeyOf as clientCategoryKeyOf
+  categoryKeyOf as clientCategoryKeyOf, isAskAnything as clientIsAskAnything, POLICY_VOCAB_VERSION as CLIENT_VOCAB_VERSION
 } from '../../src/utils/policyCards';
 import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
@@ -135,11 +135,12 @@ describe('a v2 access request', () => {
 });
 
 describe('rules, vocabulary v4', () => {
-  it('a categories card lists its categories in order, is stamped v4, and reads as a sentence', () => {
+  it('a categories card lists its categories in order, is stamped v4 or later, and reads as a sentence', () => {
     const c = card('allow', { scope: 'categories', categories: ['lab-results', 'conditions'] });
     expect(c.elements.categories).toEqual(['conditions', 'lab-results']);
-    expect(c.vocabVersion).toBe(4);
-    expect(POLICY_VOCAB_VERSION).toBe(4);
+    expect(c.vocabVersion).toBe(POLICY_VOCAB_VERSION);
+    expect(normalizeCard({ ...c, vocabVersion: 4 }).vocabVersion).toBe(4);
+    expect(normalizeCard({ ...c, vocabVersion: 2 }).vocabVersion).toBe(4);
     expect(c.authoredSentence).toBe('Anyone with verified-email identity or stronger may receive my Conditions and Lab Results for clinical use, privacy-filtered.');
     expect(sentenceFor(c)).toContain('may receive my Conditions and Lab Results for Clinical use, privacy-filtered');
   });
@@ -147,7 +148,7 @@ describe('rules, vocabulary v4', () => {
   it('an ask card reads as answering questions, in both twins', () => {
     const c = card('allow', { action: 'ask', scope: 'categories', categories: ['lab-results'], filtered: false, signature: 'verified-by-me' });
     expect(c.elements.action).toBe('ask');
-    expect(c.vocabVersion).toBe(4);
+    expect(normalizeCard({ ...c, vocabVersion: 1 }).vocabVersion).toBe(4);
     expect(policySentence(c)).toBe('Anyone with verified-by-me identity or stronger may get answers from my Lab Results for clinical use, unfiltered.');
     expect(sentenceFor(c)).toContain('may get answers from my Lab Results');
     expect(policySentence(card('ask', { action: 'ask' }))).toContain('needs my approval to get answers from my Patient Summary');
@@ -222,6 +223,73 @@ describe('rules, vocabulary v4', () => {
     const c = card('allow', { party: { type: 'group', groupId: 'g1', groupName: 'Clinic' }, purpose: 'research', scope: 'meds-allergies', signature: 'verified-by-me', payment: 'spam-deposit' });
     expect(cardBlockers(c, req())).toEqual(['party', 'purpose', 'scope', 'signature', 'payment']);
     expect(cardBlockers(c, { party: { type: 'group', groupId: 'g1' }, purpose: 'research', scope: 'meds-allergies', signature: 'verified-by-me', payment: 'spam-deposit' })).toEqual([]);
+  });
+});
+
+describe('rules, vocabulary v5: one requester, who may ask anything', () => {
+  const KEY = 'A'.repeat(43);
+  const OTHER = 'B'.repeat(43);
+  const anything = (over = {}) => card('allow', {
+    party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, action: 'ask', purpose: 'any', scope: 'everything', signature: 'unverified', ...over
+  });
+
+  it('is edition 5 in the server and the browser', () => {
+    expect(POLICY_VOCAB_VERSION).toBe(5);
+    expect(CLIENT_VOCAB_VERSION).toBe(POLICY_VOCAB_VERSION);
+  });
+
+  it('a requester card names a key and a name, is stamped v5, and reads as a sentence in both twins', () => {
+    const c = anything();
+    expect(c.elements.party).toEqual({ type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' });
+    expect(c.vocabVersion).toBe(5);
+    expect(normalizeCard({ ...c, vocabVersion: 4 }).vocabVersion).toBe(5);
+    expect(isAskAnything(c)).toBe(true);
+    expect(clientIsAskAnything(c)).toBe(true);
+    expect(c.authoredSentence).toBe('Dr. Lee (from the device they asked from) may ask MAIA anything about my record for any purpose, with names replaced.');
+    expect(sentenceFor(c)).toBe(c.authoredSentence);
+    expect(policySentence({ ...c, elements: { ...c.elements, filtered: false } })).toContain('with real names');
+    // About reading, it reads like any other card, named for the one requester.
+    const read = card('allow', { party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, scope: 'patient-summary', signature: 'unverified' });
+    expect(read.authoredSentence).toBe('Dr. Lee (from the device they asked from) may receive my Patient Summary for clinical use, privacy-filtered.');
+    expect(sentenceFor(read)).toContain('Dr. Lee (from the device they asked from) may receive my Patient Summary');
+  });
+
+  it('refuses a requester card without a key, and "ask anything" said of anyone but one requester', () => {
+    expect(card('allow', { party: { type: 'requester', alias: 'Dr. Lee' } })).toBeNull();
+    expect(card('allow', { party: { type: 'requester', thumbprint: 'short' } })).toBeNull();
+    expect(card('allow', { action: 'ask', scope: 'everything' })).toBeNull();
+    expect(card('allow', { action: 'ask', scope: 'everything', party: { type: 'group', groupId: 'g1', groupName: 'G' } })).toBeNull();
+    expect(card('allow', { action: 'ask', scope: 'everything', party: { type: 'peer', pairwiseId: 'p1' } })).toBeNull();
+    // Reading everything stays what it was.
+    expect(isAskAnything(card('allow', { scope: 'everything' }))).toBe(false);
+  });
+
+  it('matches only a request signed with that key, for a question about anything, and never a read', () => {
+    const mine = { party: { type: 'anyone', thumbprint: KEY }, action: 'ask', signature: 'unverified' };
+    for (const scope of ['lab-results', 'conditions', 'clinical-notes', 'patient-summary', 'meds-allergies', 'everything']) {
+      expect(both([anything()], req({ ...mine, scope })).outcome, scope).toBe('allow');
+    }
+    expect(both([anything()], req({ ...mine, party: { type: 'anyone', thumbprint: OTHER } })).outcome).toBe('ask');
+    expect(both([anything()], req({ ...mine, party: { type: 'anyone' } })).outcome).toBe('ask');
+    expect(both([anything()], req({ party: { type: 'anyone', thumbprint: KEY }, signature: 'unverified' })).outcome).toBe('ask');
+    expect(cardBlockers(anything(), req({ ...mine, party: { type: 'anyone', thumbprint: OTHER } }))).toEqual(['party']);
+    // A refusal still wins.
+    expect(both([anything(), card('deny', { scope: 'categories', categories: ['lab-results'], signature: 'unverified' })], req(mine)).outcome).toBe('deny');
+    // Every request a client signs says which key signed it.
+    const { access } = parseAccessV2({ type: ACCESS_TYPE_V2, actions: ['ask'], datatypes: ['lab-results'], purpose: 'clinical', question: 'A1c?' });
+    expect(toPolicyRequest(access, { thumbprint: KEY }).party).toEqual({ type: 'anyone', thumbprint: KEY });
+  });
+
+  it('is offered on a question from someone who signed, with the name they gave', () => {
+    const r = { party: { type: 'anyone', thumbprint: KEY }, action: 'ask', purpose: 'clinical', scopes: ['lab-results'], signature: 'unverified', payment: 'none' };
+    const x = explainDecision([], r, { requireConfirmed: true, asState: 'active' }, { requester: 'Dr. Lee' });
+    const offer = x.options.find((o) => o.anything);
+    expect(offer).toMatchObject({ kind: 'rule', who: 'requester', label: 'Let Dr. Lee ask MAIA anything' });
+    expect(offer.card.elements).toMatchObject({ party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, action: 'ask', scope: 'everything', purpose: 'any', filtered: true });
+    expect(offer.sentence).toBe(offer.card.authoredSentence);
+    // Not on a read, and not without a key.
+    expect(explainDecision([], { ...r, action: undefined }, {}, { requester: 'Dr. Lee' }).options.some((o) => o.anything)).toBe(false);
+    expect(explainDecision([], { ...r, party: { type: 'anyone' } }, {}, { requester: 'Dr. Lee' }).options.some((o) => o.anything)).toBe(false);
   });
 });
 

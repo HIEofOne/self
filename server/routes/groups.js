@@ -108,6 +108,10 @@ const signMembershipCredential = (group, member) => {
  *  admin-curated — "a dozen condition-appropriate entries"). */
 const MAX_TAGS = 24;
 const MAX_TAG_LENGTH = 32;
+// What the patient may ask their twin on one request, and how many earlier
+// questions in a conversation the twin is shown (spec §3.2.3).
+const MAX_TWIN_ASKS = 20;
+const MAX_TWIN_TURNS = 4;
 
 const slugify = (s) =>
   String(s || '')
@@ -3812,6 +3816,9 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           // What the patient wrote back in their own words; `replyOnly` when that was the whole answer.
           replies: Array.isArray(r.replies) ? r.replies : [],
           replyOnly: !!r.replyOnly,
+          // What the patient asked their twin here, privately, and whether they shared each answer (spec §3.2.3).
+          twinAsks: Array.isArray(r.twinAsks) ? r.twinAsks : [],
+          twinForm: r.twinForm || 'pseudonymized',
           autonomous: !!r.autonomous,
           resource: r.resource,
           // A request that names record categories (GNAP `…:v2`): what it
@@ -4034,12 +4041,28 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
     }
   });
 
-  // The patient asks their MAIA twin in front of the requester ("Ask MAIA",
-  // Blinded_Notary_Spec.md Step 7): the requester sees the question and the
-  // twin's answer, which an AI writes from the categories the words name,
-  // in the form this requester may be told. The patient's own choice, so
-  // no rule is consulted; on a waiting request it is the answer, as a reply
-  // is. The question is kept; the answer is held in memory, never stored.
+  /**
+   * What the twin is told of the conversation a question is asked in: what
+   * the physician wrote there, and the patient's earlier questions to the
+   * twin in it with their answers, as chat turns.
+   */
+  const twinContext = (reqDoc, thread) => {
+    const who = reqDoc.requester?.name || reqDoc.fromAlias || 'the physician';
+    const said = String(reqDoc.question || (typeof reqDoc.payload === 'string' ? reqDoc.payload : '') || '').trim();
+    const context = `The patient is asking you this on their phone, during a visit with ${who}, who cannot see your answer unless the patient shares it.${said ? ` ${who} wrote: "${said.slice(0, 1000)}"` : ''}`
+      + ' Leave the patient\'s sharing rules, requests and MAIA settings out of your answer unless the patient asks about them.';
+    const history = (reqDoc.twinAsks || [])
+      .filter((e) => (e.thread || null) === (thread || null) && e.answer)
+      .slice(-MAX_TWIN_TURNS)
+      .flatMap((e) => [{ role: 'user', content: e.question }, { role: 'assistant', content: e.answer }]);
+    return { context, history };
+  };
+
+  // The patient asks their MAIA twin ("Ask MAIA", Blinded_Notary_Spec.md
+  // §3.2.3): a private chat turn with their own private AI and their whole
+  // record; no rule is consulted, because the patient is not a requester.
+  // Only the patient sees the answer. It is kept on their own request row
+  // (`twinAsks`) until they share it (…/ask/share) or keep it private.
   app.post('/api/user-groups/requests/:id/ask', async (req, res) => {
     const userId = requireMatchingUser(req, res);
     if (!userId) return;
@@ -4049,18 +4072,59 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
       const found = await openForEntry(req, userId);
       if (found.error) return res.status(found.status).json({ success: false, error: found.error });
       const { reqDoc } = found;
+      if ((reqDoc.twinAsks || []).length >= MAX_TWIN_ASKS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
+      const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
+      if (!userDoc) return res.status(404).json({ success: false, error: 'User not found' });
       const out = typeof gnapHooks.patientAsk === 'function'
-        ? await gnapHooks.patientAsk(reqDoc.gnapGrant, { text: input.text, thread: input.thread }) : { ok: false, error: 'NO_ANSWERS' };
-      if (!out.ok) {
-        const status = ['NOT_OPEN', 'TOO_LATE', 'TOO_MANY'].includes(out.error) ? 409
-          : ['NOT_A_QUESTION', 'NOTHING_ON_FILE'].includes(out.error) ? 422 : 503;
-        return res.status(status).json({ success: false, error: out.error, ...(out.what ? { what: out.what } : {}) });
-      }
-      await recordEntry(reqDoc, out, { kind: 'twin', question: out.entry.question }, userId, req, 'gnap_patient_asked');
-      return res.json({ success: true, status: reqDoc.status, replyOnly: !!reqDoc.replyOnly, entry: out.entry });
+        ? await gnapHooks.patientAsk({ userDoc, text: input.text, ...twinContext(reqDoc, input.thread) }) : { ok: false, error: 'NO_ANSWERS' };
+      if (!out.ok) return res.status(out.error === 'NO_AGENT' ? 409 : 503).json({ success: false, error: out.error });
+      const entry = { at: new Date().toISOString(), question: input.text, answer: out.text, model: out.model, ...(input.thread ? { thread: input.thread } : {}) };
+      // Saved on a fresh copy: the model call took a while.
+      const latest = await cloudant.getDocument(AS_REQUESTS_DB, reqDoc._id).catch(() => reqDoc);
+      latest.twinAsks = [...(Array.isArray(latest.twinAsks) ? latest.twinAsks : []), entry];
+      await cloudant.saveDocument(AS_REQUESTS_DB, latest);
+      // The words are not logged.
+      auditLog.logEvent({ type: 'gnap_patient_asked', userId, ip: req.ip, details: { grant: reqDoc.gnapGrant } });
+      return res.json({ success: true, entry });
     } catch (e) {
       console.error('[groups] ask failed:', e?.message || e);
       return res.status(500).json({ success: false, error: 'Asking failed' });
+    }
+  });
+
+  // The patient shares what their twin answered them with the requester, or
+  // keeps it private (spec §3.2.3). Shared, the question and the answer go
+  // on the request as the patient's words do, the answer with names
+  // replaced unless they invited this requester; on a waiting request that
+  // is the answer. Each answer is decided once.
+  app.post('/api/user-groups/requests/:id/ask/share', async (req, res) => {
+    const userId = requireMatchingUser(req, res);
+    if (!userId) return;
+    try {
+      const at = typeof req.body?.at === 'string' ? req.body.at : '';
+      if (typeof req.body?.share !== 'boolean') return res.status(400).json({ success: false, error: 'share must be true or false' });
+      const reqDoc = await cloudant.getDocument(AS_REQUESTS_DB, req.params.id).catch(() => null);
+      if (!reqDoc || reqDoc.type !== 'as_request' || reqDoc.userId !== userId) return res.status(404).json({ success: false, error: 'Request not found' });
+      const entry = (reqDoc.twinAsks || []).find((e) => e.at === at);
+      if (!entry) return res.status(404).json({ success: false, error: 'No such answer' });
+      if (entry.sharedAt || entry.keptAt) return res.status(409).json({ success: false, error: 'DECIDED' });
+      if (!req.body.share) {
+        entry.keptAt = new Date().toISOString();
+        await cloudant.saveDocument(AS_REQUESTS_DB, reqDoc);
+        return res.json({ success: true, status: reqDoc.status, entry });
+      }
+      const found = await openForEntry(req, userId);
+      if (found.error) return res.status(found.status).json({ success: false, error: found.error });
+      const out = typeof gnapHooks.patientShare === 'function'
+        ? await gnapHooks.patientShare(reqDoc.gnapGrant, { question: entry.question, answer: entry.answer, thread: entry.thread || null }) : { ok: false, error: 'NOT_OPEN' };
+      if (!out.ok) return res.status(409).json({ success: false, error: out.error });
+      entry.sharedAt = out.entry.at;
+      entry.form = out.entry.form;
+      await recordEntry(reqDoc, out, { kind: 'twin', question: entry.question }, userId, req, 'gnap_patient_shared');
+      return res.json({ success: true, status: reqDoc.status, replyOnly: !!reqDoc.replyOnly, entry });
+    } catch (e) {
+      console.error('[groups] share failed:', e?.message || e);
+      return res.status(500).json({ success: false, error: 'Sharing failed' });
     }
   });
 

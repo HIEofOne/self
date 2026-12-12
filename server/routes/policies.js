@@ -58,8 +58,14 @@ export const evaluationOptionsFor = (userDoc) => ({
  *      also lets them ask; a rule to refuse or to ask first that covers
  *      'everything' or 'not-sensitive' also covers every category, and no
  *      stored rule that shares gains a category it does not name.
+ *   v5 (2.0.17): the party 'requester' — one requester, known by the key
+ *      their client signs with (`thumbprint`, RFC 7638), named by what they
+ *      call themselves (`alias`) — and the rule that lets them ask MAIA
+ *      anything: action 'ask' with scope 'everything', answered from the
+ *      whole record (Blinded_Notary_Spec.md §3.2.1). Only a 'requester'
+ *      card may say it, so no stored card changes meaning.
  */
-export const POLICY_VOCAB_VERSION = 4;
+export const POLICY_VOCAB_VERSION = 5;
 
 const PURPOSES = ['any', 'peer-support', 'clinical', 'research', 'public-health', 'marketing'];
 const SCOPES = ['notification-only', 'meds-allergies', 'patient-summary', 'not-sensitive', 'everything', 'ah-category', 'document'];
@@ -77,7 +83,13 @@ const ACTIONS = ['read', 'add', 'ask'];
 // editable/toggleable, and stays ranked so they keep their strict meaning.
 const SIGNATURES = ['unverified', 'verified-email', 'group-member', 'npi', 'doximity', 'verified-by-me'];
 const PAYMENTS = ['none', 'spam-deposit', 'notification-deposit', 'ai-prepay', 'sharing-payment'];
-const PARTY_TYPES = ['anyone', 'group', 'peer'];
+// v5: 'requester' is one requester: the key their client signs with.
+const PARTY_TYPES = ['anyone', 'group', 'peer', 'requester'];
+/** A JWK thumbprint (RFC 7638, SHA-256, base64url): how a requester's key is named. */
+const THUMBPRINT = /^[A-Za-z0-9_-]{43}$/;
+/** v5: "ask MAIA anything" — a question answered from the whole record, said only of one requester. */
+export const isAskAnything = (card) => !!card && card.elements?.action === 'ask' && card.elements?.scope === 'everything'
+  && card.elements?.party?.type === 'requester';
 // 'ask' is an EXPLICIT approval requirement: it carves an ask-me-first
 // exception out of any broader allow (evaluation: deny → ask → allow →
 // default ask). The default when nothing matches is still ask.
@@ -102,6 +114,10 @@ export const normalizeCard = (raw) => {
   if (action === 'add' && e.signature === 'unverified') return null;
   // v4: a question needs record data to answer from.
   if (action === 'ask' && e.scope === 'notification-only') return null;
+  // v5: a question about everything is answered from the whole record, so
+  // only one named requester may be given it.
+  if (action === 'ask' && e.scope === 'everything' && party.type !== 'requester') return null;
+  if (party.type === 'requester' && !THUMBPRINT.test(String(party.thumbprint || ''))) return null;
   // v4: a categories card names at least one, each a known one, none twice.
   const categories = e.scope === 'categories' ? canonicalDatatypes(e.categories) : null;
   if (e.scope === 'categories' && (!categories || categories.length !== e.categories.length)) return null;
@@ -123,6 +139,10 @@ export const normalizeCard = (raw) => {
         } : {}),
         ...(party.type === 'peer' ? {
           pairwiseId: String(party.pairwiseId || '').slice(0, 80),
+          alias: String(party.alias || '').slice(0, 60)
+        } : {}),
+        ...(party.type === 'requester' ? {
+          thumbprint: String(party.thumbprint),
           alias: String(party.alias || '').slice(0, 60)
         } : {})
       },
@@ -146,8 +166,9 @@ export const normalizeCard = (raw) => {
   const incomingVocab = Number.isInteger(raw.vocabVersion)
     && raw.vocabVersion >= 1 && raw.vocabVersion <= POLICY_VOCAB_VERSION
     ? raw.vocabVersion : null;
-  // An add card exists only from edition 3; a categories or ask card from 4.
-  const since = (categories || action === 'ask') ? 4 : action === 'add' ? 3 : 1;
+  // An add card exists only from edition 3; a categories or ask card from 4;
+  // a card about one requester from 5.
+  const since = party.type === 'requester' ? 5 : (categories || action === 'ask') ? 4 : action === 'add' ? 3 : 1;
   card.vocabVersion = card.elements.signature === 'npi' ? 1
     : Math.max(since, incomingVocab ?? POLICY_VOCAB_VERSION);
   // Consent-language snapshot: the sentence for these elements as rendered
@@ -189,9 +210,17 @@ const PAYMENT_LABELS = {
 export const policySentence = (card) => {
   const e = card.elements;
   const who = e.party.type === 'group' ? `Anyone in ${e.party.groupName || 'the group'}`
-    : e.party.type === 'peer' ? (e.party.alias || 'This member') : 'Anyone';
-  const sig = e.signature === 'unverified' ? '(no identity check)' : `with ${e.signature} identity or stronger`;
+    : e.party.type === 'peer' ? (e.party.alias || 'This member')
+      : e.party.type === 'requester' ? (e.party.alias || 'This requester') : 'Anyone';
+  // v5: one requester is known by their key, not by a check of who they are.
+  const sig = e.party.type === 'requester'
+    ? (e.signature === 'unverified' ? '(from the device they asked from)' : `(from the device they asked from, with ${e.signature} identity or stronger)`)
+    : e.signature === 'unverified' ? '(no identity check)' : `with ${e.signature} identity or stronger`;
   if (e.action === 'add') return `${who} ${sig} ${addVerb(card)} ${purposeWords(e.purpose)}${paymentWords(e.payment)}.`;
+  if (e.action === 'ask' && e.scope === 'everything') {
+    const filtered = card.outcome === 'allow' ? (e.filtered !== false ? ', with names replaced' : ', with real names') : '';
+    return `${who} ${sig} ${anythingVerb(card)} ${purposeWords(e.purpose)}${filtered}${paymentWords(e.payment)}.`;
+  }
   const verb = e.action === 'ask' ? askVerb(card) : card.outcome === 'allow'
     ? 'may receive'
     : card.outcome === 'ask'
@@ -218,6 +247,12 @@ const askVerb = (card) => (card.outcome === 'allow'
   : card.outcome === 'ask'
     ? 'needs my approval to get answers from'
     : (card.denyMode === 'respond' ? 'is declined, with a reason, for answers from' : 'is silently denied answers from'));
+/** v5: what a card about asking anything does (mirrors utils/policyCards.ts). */
+const anythingVerb = (card) => (card.outcome === 'allow'
+  ? 'may ask MAIA anything about my record'
+  : card.outcome === 'ask'
+    ? 'needs my approval to ask MAIA about my record'
+    : (card.denyMode === 'respond' ? 'is declined, with a reason, for questions about my record' : 'is silently denied questions about my record'));
 /** v4: "my Lab Results and Conditions" (mirrors utils/policyCards.ts). */
 const categoriesWords = (list) => `my ${listWords((list || []).map(datatypeLabel))}`;
 
@@ -258,6 +293,8 @@ const coveredScopes = (card) => {
     return [...base, ...(e.ahCategory ? (key ? [key] : []) : CATEGORY_KEYS)];
   }
   if (card.outcome !== 'allow' && (e.scope === 'everything' || e.scope === 'not-sensitive')) return [...base, ...CATEGORY_KEYS];
+  // v5: asking one requester anything covers every category: it says so.
+  if (isAskAnything(card)) return [...base, ...CATEGORY_KEYS];
   return base;
 };
 
@@ -285,6 +322,7 @@ export const cardBlockers = (card, req) => {
     : e.party.groupId;
   if (e.party.type === 'group' && (req.party.type !== 'group' || req.party.groupId !== cardGroupId)) out.push('party');
   else if (e.party.type === 'peer' && req.party.pairwiseId !== e.party.pairwiseId) out.push('party');
+  else if (e.party.type === 'requester' && (!req.party.thumbprint || req.party.thumbprint !== e.party.thumbprint)) out.push('party');
   if (e.purpose !== 'any' && e.purpose !== req.purpose) out.push('purpose');
   // Scope subsumption (Cedar-style, downward; mirrors utils/policyCards.ts):
   // a card covers a request asking for the SAME scope or a CONTAINED one.

@@ -94,6 +94,27 @@ const ruleFor = (req, scopes, party, { invited }) => normalizeCard({
   }
 });
 
+/**
+ * v5: the rule that lets this one requester ask MAIA anything, answered
+ * from the whole record (policies.js isAskAnything). Offered on a question
+ * whose requester signed with a key, the only way MAIA knows them again.
+ */
+const anythingFor = (req, alias, { invited }) => normalizeCard({
+  outcome: 'allow',
+  enabled: true,
+  provenance: 'user',
+  createdFrom: 'request',
+  elements: {
+    party: { type: 'requester', thumbprint: req.party.thumbprint, alias },
+    action: 'ask',
+    purpose: 'any',
+    scope: 'everything',
+    filtered: !invited,
+    signature: req.signature,
+    payment: 'none'
+  }
+});
+
 const alwaysLabel = (req, what, who) => (req.action === 'add'
   ? `Always accept documents from ${who}`
   : `Always share ${what} with ${who}`);
@@ -109,7 +130,8 @@ const onceLabel = (req) => (req.action === 'add' ? 'Accept this one' : req.actio
  * → { outcome, parts, reasons, options }
  *   parts    what each requested scope came to: { scope, label, outcome, sentence }
  *   reasons  why it was not shared automatically: { code, sentence }
- *   options  what the patient can do: { kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now', label, … }
+ *   options  what the patient can do: { kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now', label, … };
+ *            a rule letting this requester ask anything has `anything: true`
  * A request the rules share has no reasons and no options; one they refuse
  * has the refusing rule as its reason and no options.
  */
@@ -192,6 +214,10 @@ export function explainDecision(cards, req, opts = {}, names = {}) {
     } else {
       // A rule with no identity check covers everyone who finds the request link.
       add('class', CLASS_WORDS[req.signature] || 'requesters like this one', { type: 'anyone' }, req.signature === 'unverified' ? { broad: true } : {});
+    }
+    if (req.action === 'ask' && req.party?.thumbprint) {
+      const card = anythingFor(req, names.requester || '', { invited });
+      if (card) options.push({ kind: 'rule', who: 'requester', anything: true, label: `Let ${names.requester || 'this requester'} ask MAIA anything`, card, sentence: card.authoredSentence });
     }
   }
   if (allowed.length && allowed.length < byRules.parts.length) {

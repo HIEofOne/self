@@ -20,6 +20,42 @@ Each entry classifies its changes:
 
 ---
 
+## v5 — 2026-12-12 (app v2.0.17)
+
+One requester, and a rule that lets them ask MAIA anything
+([Blinded_Notary_Spec.md](Blinded_Notary_Spec.md) §3.2.1).
+
+- **Added** the party type `requester`: one requester, known by the key
+  their GNAP client signs with (`thumbprint`, the RFC 7638 SHA-256 JWK
+  thumbprint, base64url), with the name they gave (`alias`, a label only).
+  *Compatible.* No stored card has it. A request's policy input carries
+  the thumbprint of the key that signed it (`party.thumbprint`); a
+  `requester` card matches only a request signed with that key, and every
+  other party type ignores the thumbprint. `normalizeCard` refuses a
+  `requester` card without a well-formed thumbprint.
+- **Added** the card "ask MAIA anything": action `ask` with scope
+  `everything`, allowed only with party `requester`
+  (`isAskAnything`). It covers a question about any datatype, every
+  category included, and the question is answered from the whole record
+  by the patient's own private AI, not only from the datatypes the
+  request names. *Compatible:* `normalizeCard` refused an `ask` card for
+  `everything` with any other party, and no stored card is a `requester`
+  card, so no stored card changes meaning. This is the one card whose
+  answer is not bounded by what a read of the same scope would release
+  (the v4 equivalence): it says so in its sentence, and only the patient's
+  click adds it.
+- `normalizeCard` stamps a `requester` card edition 5.
+- `policySentence` / `sentenceFor`: a `requester` card names the alias and
+  says "(from the device they asked from)" in place of the identity check:
+  "Dr. Lee (from the device they asked from) may ask MAIA anything about my
+  record for any purpose, with names replaced."
+- Requests: `urn:maia:access:record:v2` is unchanged. The direct request
+  endpoint puts the signing key's thumbprint in the policy input of every
+  grant it receives from app v2.0.17; earlier grants have none, so no
+  `requester` card matches them.
+
+---
+
 ## v4 — 2026-12-11 (app v2.0.12)
 
 The request vocabulary of [Blinded_Notary_Spec.md](Blinded_Notary_Spec.md)

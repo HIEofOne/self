@@ -83,6 +83,20 @@
                         </div>
                       </div>
 
+                      <!-- Under a twin's answer only the patient sees: share it, or keep it -->
+                      <div v-else-if="it.ask" class="mp__notes">
+                        <div v-if="it.ask.a.sharedAt" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Shared with {{ nameOf(it.ask.row) }}.</span></div>
+                        <div v-else-if="it.ask.a.keptAt" class="mp__n mp__n--off"><q-icon name="lock" size="15px" class="mp__n-icon" /><span>Kept private. {{ nameOf(it.ask.row) }} didn’t see it.</span></div>
+                        <template v-else>
+                          <div class="mp__n mp__n--prompt"><span>{{ sharePrompt(it.ask.row) }}</span></div>
+                          <div class="mp__pair">
+                            <button type="button" class="mp__btn mp__btn--primary" :disabled="sharing === askKey(it.ask)" @click="shareTwin(it.ask, true)">Share with {{ nameOf(it.ask.row) }}</button>
+                            <button type="button" class="mp__btn mp__btn--plain" :disabled="sharing === askKey(it.ask)" @click="shareTwin(it.ask, false)">Keep private</button>
+                          </div>
+                          <div v-if="shareError && shareErrorKey === askKey(it.ask)" class="mp__n mp__n--error">{{ shareError }}</div>
+                        </template>
+                      </div>
+
                       <!-- What happened to a request, and what the patient can do: right below it -->
                       <template v-else-if="it.row">
                         <div v-if="notesOf(it.row, side).length" class="mp__notes">
@@ -107,8 +121,9 @@
                             <div class="mp__policy-head"><q-icon name="policy" size="16px" /> Suggested rule</div>
                             <div class="mp__policy-rule">“{{ o.sentence }}”</div>
                             <div v-if="o.broad" class="mp__policy-warn">No identity check: it covers anyone who has your request link.</div>
+                            <div v-if="o.anything" class="mp__policy-warn">Your twin answers their questions from your whole record, not only what they name. MAIA knows them by the device they asked from.</div>
                             <template v-if="confirming === `${it.row.id}:${i}`">
-                              <div class="mp__policy-warn">Add it? Later requests like this one are then answered without asking you.<template v-if="sharingOff"> Sharing is turned off now, so that starts when you turn sharing on.</template></div>
+                              <div class="mp__policy-warn">Add it? {{ o.anything ? 'Their later questions are then answered from your whole record without asking you.' : 'Later requests like this one are then answered without asking you.' }}<template v-if="sharingOff"> Sharing is turned off now, so that starts when you turn sharing on.</template></div>
                               <div v-if="ruleError" class="mp__n mp__n--error">{{ ruleError }}</div>
                               <div class="mp__pair">
                                 <button type="button" class="mp__btn mp__btn--primary" :disabled="ruleSaving" @click="saveRule(it.row, o)">Add rule and {{ it.row.action === 'ask' ? 'answer' : 'share' }}</button>
@@ -207,7 +222,8 @@
  *   physician → MAIA     a request drafted from the words (src/gnap), sent on a second tap
  *   physician → patient  a message: a `notify` request MAIA never answers
  *   patient → physician  their own words (POST …/requests/:id/reply)
- *   patient → MAIA       the twin answers from the records, and the physician sees it (POST …/requests/:id/ask)
+ *   patient → MAIA       a private chat turn with their own private AI and whole record (POST …/requests/:id/ask);
+ *                        only the patient sees the answer, then shares it or keeps it (POST …/requests/:id/ask/share)
  * The physician's phone shows what the server would tell the requester
  * (GET …/requests/:id/requester-view): a request the patient ignored still
  * looks like waiting there.
@@ -237,7 +253,9 @@ const $q = useQuasar();
 type Side = 'patient' | 'physician';
 const SIDES: Side[] = ['patient', 'physician'];
 
-interface ExplainOption { kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now'; label: string; sentence?: string; broad?: boolean; scopes?: string[]; card?: PolicyCard }
+interface ExplainOption { kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now'; label: string; sentence?: string; broad?: boolean; anything?: boolean; scopes?: string[]; card?: PolicyCard }
+/** A question the patient asked their twin here, privately, and whether they shared the answer. */
+interface TwinAsk { at: string; question: string; answer: string; thread?: string; sharedAt?: string; keptAt?: string; form?: 'identified' | 'pseudonymized' }
 interface Row {
   id: string;
   fromAlias?: string | null;
@@ -264,6 +282,9 @@ interface Row {
   /** What the patient sent: their own words, or a question they asked their twin. `replyOnly` when that was the whole answer. */
   replies?: PatientEntry[];
   replyOnly?: boolean;
+  /** What the patient asked their twin here, privately; `twinForm` is how a shared answer leaves. */
+  twinAsks?: TwinAsk[];
+  twinForm?: 'identified' | 'pseudonymized';
 }
 interface RecordPart { datatype: string; label: string; count: number; text: string }
 interface RequesterView {
@@ -271,16 +292,16 @@ interface RequesterView {
   silent: boolean;
   response: null | {
     type: 'answer' | 'records' | 'document' | 'notice' | 'nothing' | 'document-added' | 'reply';
-    answer?: string; text?: string; collected?: boolean; kept?: boolean; preparing?: boolean;
+    answer?: string; text?: string; collected?: boolean; kept?: boolean; preparing?: boolean; failed?: boolean;
     form?: 'identified' | 'pseudonymized';
-    basedOn?: Array<{ label: string; count: number }>;
+    basedOn?: Array<{ label: string; count?: number }>;
     records?: RecordPart[];
     replies?: PatientEntry[];
     attribution?: string;
   };
 }
-/** One conversation: its requests, and what the patient sent into it (from any request of theirs). */
-interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; start: number; blank?: boolean; physician?: string }
+/** One conversation: its requests, what the patient sent into it (from any request of theirs), and what they asked their twin in it. */
+interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; asks: Array<{ row: Row; a: TwinAsk }>; start: number; blank?: boolean; physician?: string }
 /** One message on a phone: who wrote it, to whom, and whether a person or the twin did. */
 interface Bubble {
   mine: boolean; model: boolean; icon: string; label: string; tag?: string; at?: string | null;
@@ -288,8 +309,8 @@ interface Bubble {
 }
 /** A status line, alert or prompt: small. `since` adds a running time. */
 interface Note { text: string; tone: 'plain' | 'wait' | 'ok' | 'warn' | 'off'; icon?: string; spin?: boolean; since?: string | null }
-/** A page is these, in time order. */
-interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note }
+/** A page is these, in time order. `ask` is the Share-or-keep prompt under a twin's private answer. */
+interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note; ask?: { row: Row; a: TwinAsk } }
 
 /** The most requests kept: the newest ones. */
 const MAX_ROWS = 80;
@@ -330,24 +351,28 @@ const convs = computed<Conv[]>(() => {
   const map = new Map<string, Conv>();
   const get = (id: string, t: number) => {
     let c = map.get(id);
-    if (!c) { c = { id, rows: [], entries: [], start: t }; map.set(id, c); } else c.start = Math.min(c.start, t);
+    if (!c) { c = { id, rows: [], entries: [], asks: [], start: t }; map.set(id, c); } else c.start = Math.min(c.start, t);
     return c;
   };
   for (const r of rows.value) get(convOf(r), ms(r.receivedAt)).rows.push(r);
   // What the patient sent goes where they sent it: its request's conversation, or the one they named.
   for (const r of rows.value) (r.replies || []).forEach((e, i) => get(e.thread || convOf(r), ms(e.at)).entries.push({ row: r, e, i }));
+  for (const r of rows.value) (r.twinAsks || []).forEach((a) => get(a.thread || convOf(r), ms(a.at)).asks.push({ row: r, a }));
   return [...map.values()].sort((a, b) => a.start - b.start);
 });
 const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
-const physicianOf = (c: Conv | null) => (!c ? '' : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row) : c.physician || '');
+const physicianOf = (c: Conv | null) => (!c ? '' : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row)
+  : c.asks[0] ? nameOf(c.asks[0].row) : c.physician || '');
 
 /** A conversation + just started on one phone: empty until something is sent in it. */
 const blank = reactive<Record<Side, { id: string; physician?: string } | null>>({ patient: null, physician: null });
 const pagesOf = (side: Side): Conv[] => {
   const b = blank[side];
+  // What the patient asked their twin privately is not on the physician's phone, nor a conversation that holds only that.
+  const list = side === 'physician' ? convs.value.filter((c) => c.rows.length || c.entries.length) : convs.value;
   return b && !convs.value.some((c) => c.id === b.id)
-    ? [...convs.value, { id: b.id, rows: [], entries: [], start: Infinity, blank: true, physician: b.physician }]
-    : convs.value;
+    ? [...list, { id: b.id, rows: [], entries: [], asks: [], start: Infinity, blank: true, physician: b.physician }]
+    : list;
 };
 
 // ── Each phone is on its own page ───────────────────────────────────────
@@ -411,7 +436,7 @@ const onUp = () => {
 
 /** + : a new conversation on this phone. The patient's goes to the physician of the conversation they are on. */
 const canStart = (side: Side) => (side === 'physician' ? !!asId.value : !!channelFor(blankFor('patient')));
-const blankFor = (side: Side): Conv => ({ id: '', rows: [], entries: [], start: Infinity, blank: true, physician: side === 'patient' ? physicianOf(shown('patient')) : '' });
+const blankFor = (side: Side): Conv => ({ id: '', rows: [], entries: [], asks: [], start: Infinity, blank: true, physician: side === 'patient' ? physicianOf(shown('patient')) : '' });
 const startNew = async (side: Side) => {
   if (shown(side)?.blank) return;
   blank[side] = { id: newThread(), ...(side === 'patient' ? { physician: physicianOf(shown('patient')) } : {}) };
@@ -461,6 +486,9 @@ const requestCaption = (r: Row) => {
   if (r.document) return `For ${purposeLabel(r.purpose)}`;
   return `${r.action === 'ask' ? 'A question about' : 'Asks for'} ${whatOf(r)} · for ${purposeLabel(r.purpose)}`;
 };
+/** What an answer rests on: each category with its count, or the whole record. */
+const basedOnWords = (list?: Array<{ label: string; count?: number }>) => (list?.length
+  ? `From ${listWords(list.map((b) => (typeof b.count === 'number' ? `${b.label} (${b.count})` : b.label.toLowerCase())))} · ` : '');
 const namesNote = (form?: string) => (form === 'identified' ? 'real names' : 'names replaced with made-up ones');
 /** An answer or list as HTML, with each page of the source file it cites as a link: "(p. 12)". */
 const richText = (text: string) => answerToHtml(text).replace(/\bp\.\s?(\d{1,5})\b/g, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`);
@@ -475,7 +503,7 @@ const loadView = async (r: Row | null, again = false) => {
   if (!r || !r.route) return;
   const had = views[r.id]?.response;
   // An answer can still arrive until their phone has it or MAIA no longer holds it; so can the twin's answer to the patient.
-  const answerDue = had?.type === 'answer' && !had.kept && (!had.collected || !!had.preparing);
+  const answerDue = had?.type === 'answer' && !had.kept && (!had.collected || !!had.preparing || !!had.failed);
   const twinDue = (r.replies || []).some((e) => e.kind === 'twin' && !(had?.replies || []).some((x) => x.at === e.at));
   if (!again && viewFor.get(r.id) === viewKey(r) && !answerDue && !twinDue) return;
   try {
@@ -501,11 +529,9 @@ const loadViews = () => {
 /** An answer this browser read for its own request: its phone has it even after MAIA lets go of it. Kept in memory only. */
 const got = reactive<Record<string, Answer | undefined>>({});
 const answerText = (r: Row) => views[r.id]?.response?.answer || got[r.id]?.text || '';
-/** What the twin answered when the patient asked it here: from the ask itself, until the view has it. */
-const twinGot = reactive<Record<string, PatientEntry | undefined>>({});
 
 // ── A page: messages, and each request's notes right below it ───────────
-const RANK = { request: 0, response: 1, entry: 2, twin: 3, block: 4 } as const;
+const RANK = { request: 0, response: 1, entry: 2, twin: 3, block: 4, prompt: 5 } as const;
 const requestBubble = (r: Row, side: Side): Bubble => {
   const mine = side === 'physician';
   const to = isMessage(r) ? (mine ? patientLabel.value : 'you') : (mine ? 'MAIA twin' : 'your MAIA twin');
@@ -522,7 +548,7 @@ const responseBubble = (r: Row, side: Side): Bubble | null => {
     return {
       mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: r.decidedAt,
       html: richText(answerText(r)),
-      caption: `${resp.basedOn?.length ? `From ${listWords(resp.basedOn.map((b) => `${b.label} (${b.count})`))} · ` : ''}${namesNote(resp.form)}`
+      caption: `${basedOnWords(resp.basedOn)}${namesNote(resp.form)}`
     };
   }
   if (resp?.type === 'records') {
@@ -544,8 +570,9 @@ const entryFor = (r: Row, e: PatientEntry, side: Side): PatientEntry | null => {
   const fromView = views[r.id]?.state === 'ready' ? (views[r.id]?.response?.replies || []).find((x) => x.at === e.at) : undefined;
   if (side === 'physician') return fromView || null;
   if (e.kind !== 'twin') return e;
-  const local = twinGot[`${r.id}|${e.at}`];
-  return { ...e, answer: fromView?.answer ?? local?.answer ?? null, basedOn: fromView?.basedOn || local?.basedOn, form: fromView?.form || local?.form };
+  // A twin's answer the patient shared is on their phone already, where they asked it.
+  if ((r.twinAsks || []).some((a) => a.sharedAt === e.at)) return null;
+  return { ...e, answer: fromView?.answer ?? null, form: fromView?.form };
 };
 const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number): Item[] => {
   const mine = side === 'patient';
@@ -556,7 +583,7 @@ const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number)
     key: `${r.id}:e${i}`, t, rank: RANK.entry, seq,
     bubble: {
       mine, model: false, icon: 'person', label: mine ? 'You' : (patientName.value || 'Patient'), tag: `patient, to ${to}`, at: e.at,
-      text: twin ? e.question : e.text, caption: twin && mine ? `${nameOf(r)} sees your question and the answer` : ''
+      text: twin ? e.question : e.text
     }
   }];
   if (!twin) return out;
@@ -565,13 +592,30 @@ const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number)
       key: `${r.id}:e${i}:a`, t, rank: RANK.twin, seq,
       bubble: {
         mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: e.at, html: richText(e.answer),
-        caption: `Asked by ${mine ? 'you' : 'the patient'} · ${e.basedOn?.length ? `From ${listWords(e.basedOn.map((b) => `${b.label} (${b.count})`))} · ` : ''}${namesNote(e.form)}`
+        caption: `Shared by ${mine ? 'you' : 'the patient'} · From their whole record · ${namesNote(e.form)}`
       }
     });
   } else {
+    // Shared before answers were kept with the request.
     out.push({ key: `${r.id}:e${i}:gone`, t, rank: RANK.twin, seq, note: { tone: 'off', icon: 'info', text: "The twin's answer was shown when it was written. MAIA keeps no copy." } });
   }
   return out;
+};
+/** A question the patient asked their twin, on their own phone: the answer only they see, then Share or Keep private. */
+const askItems = (r: Row, a: TwinAsk, seq: number): Item[] => {
+  const t = ms(a.at);
+  const who = nameOf(r);
+  return [
+    { key: `${r.id}:q${a.at}`, t, rank: RANK.entry, seq, bubble: { mine: true, model: false, icon: 'person', label: 'You', tag: 'patient, to your MAIA twin', at: a.at, text: a.question } },
+    {
+      key: `${r.id}:qa${a.at}`, t, rank: RANK.twin, seq,
+      bubble: {
+        mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: a.at, html: richText(a.answer),
+        caption: a.sharedAt ? `From your whole record · ${who} sees it with ${namesNote(a.form)}` : 'From your whole record · only you can see this'
+      }
+    },
+    { key: `${r.id}:qp${a.at}`, t, rank: RANK.prompt, seq, ask: { row: r, a } }
+  ];
 };
 const itemsOf = (c: Conv, side: Side): Item[] => {
   const out: Item[] = [];
@@ -588,6 +632,7 @@ const itemsOf = (c: Conv, side: Side): Item[] => {
     const shownE = entryFor(row, e, side);
     if (shownE) out.push(...entryItems(row, shownE, i, side, 1000 + n));
   });
+  if (side === 'patient') c.asks.forEach(({ row, a }, n) => out.push(...askItems(row, a, 2000 + n)));
   return out.sort((a, b) => a.t - b.t || a.rank - b.rank || a.seq - b.seq);
 };
 
@@ -611,6 +656,7 @@ const notesOf = (r: Row, side: Side): Note[] => {
     if (resp.type === 'document-added') return [{ tone: 'ok', icon: 'check_circle', text: 'Your document was accepted.' }];
     if (resp.type === 'answer' && !answerText(r)) {
       if (resp.preparing) return [writing];
+      if (resp.failed) return [{ tone: 'warn', icon: 'error_outline', text: "MAIA couldn't write the answer. Asking again tries once more." }];
       return [resp.collected
         ? { tone: 'off', icon: 'info', text: 'The answer was shown here. MAIA keeps no copy of it.' }
         : { tone: 'plain', icon: 'schedule', text: 'The answer is written when this phone asks for it.' }];
@@ -631,6 +677,7 @@ const notesOf = (r: Row, side: Side): Note[] => {
     } else out.push({ tone: 'ok', icon: 'check_circle', text: r.document ? 'You accepted this document.' : r.sharedWhat ? `You shared only ${r.sharedWhat}.` : r.action === 'ask' && r.what ? 'You let your twin answer this.' : 'You shared this.' });
     if (resp?.type === 'answer' && !answerText(r)) {
       if (resp.preparing) out.push(writing);
+      else if (resp.failed) out.push({ tone: 'warn', icon: 'error_outline', text: "Your twin couldn't write the answer. Your private AI may not be set up or reachable." });
       else out.push(resp.collected
         ? { tone: 'off', icon: 'info', text: 'The answer was delivered. MAIA keeps no copy, so it can no longer be shown here.' }
         : { tone: 'plain', icon: 'schedule', text: 'Your twin writes the answer when their phone asks for it.' });
@@ -657,7 +704,7 @@ const subtitleOf = (side: Side) => {
   const c = shown('patient');
   if (!c) return 'Your digital twin';
   if (c.blank) return 'New conversation';
-  const r = c.rows[0] || c.entries[0]?.row;
+  const r = c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
   if (!r) return '';
   if (r.route === 'gnap-group' && r.groupName) return `Through ${r.groupName}`;
   return r.requester?.emailVerified ? `Email verified · ${r.requester.email || ''}` : 'Email not verified';
@@ -791,11 +838,10 @@ const sheetOptions = (side: Side): SheetOption[] => {
   }
   const ch = patientChannel.value;
   const to = ch?.to || 'the physician';
-  const real = ch?.row.formIfShared === 'identified';
   const instead = ch?.decides && !isMessage(ch.row) ? ' This answers their waiting request instead of sharing what they asked for.' : '';
   return [
     { key: 'person', icon: 'person', label: `Send to ${to}`, sub: `Your words only. Nothing from your records is sent.${instead}`, disabled: !ch },
-    { key: 'maia', icon: 'smart_toy', label: 'Ask your MAIA twin', sub: `Your twin answers from your records, and ${to} sees your question and its answer${real ? ', with real names' : ', with names replaced'}.${instead}`, disabled: !ch }
+    { key: 'maia', icon: 'smart_toy', label: 'Ask your MAIA twin', sub: `Your twin answers from your whole record, as in your private chat. Only you see the answer; then you choose whether ${to} sees it.`, disabled: !ch }
   ];
 };
 const onSend = (side: Side) => {
@@ -865,14 +911,14 @@ const afterSent = async (ch: Channel) => {
   emit('changed');
   void syncRequestLog(props.userId).catch(() => null);
 };
-const sentError = (code: string, what = '') => (
+const sentError = (code: string) => (
   code === 'TOO_LATE' ? 'Their hour to read has passed, so it would not reach them.'
     : code === 'NOT_OPEN' ? 'This conversation is closed.'
       : code === 'TOO_MANY' ? 'This request has as many messages as it can take. They can write again.'
-        : code === 'NOT_A_QUESTION' ? "Your twin didn't find a question about your records in those words."
-          : code === 'NOTHING_ON_FILE' ? `You have no ${what || 'records of that kind'} on file to answer from.`
-            : code === 'NO_ANSWERS' ? "Your twin can't answer questions on this server right now."
-              : code === 'ANSWER_FAILED' ? "Your twin couldn't write an answer. Try again."
+        : code === 'NO_AGENT' ? "Your private AI isn't set up yet, so your twin can't answer."
+          : code === 'NO_ANSWERS' ? "Your twin can't answer questions on this server right now."
+            : code === 'ANSWER_FAILED' ? "Your twin couldn't write an answer. Try again."
+              : code === 'DECIDED' ? 'You already decided about this answer.'
                 : "That couldn't be sent. Try again.");
 const sendWords = async () => {
   const ch = patientChannel.value;
@@ -900,12 +946,36 @@ const askTwin = async () => {
   try {
     const res = await post(`/api/user-groups/requests/${encodeURIComponent(ch.row.id)}/ask`, { text, ...(ch.thread ? { thread: ch.thread } : {}) });
     const d = await res.json().catch(() => ({}));
-    if (!res.ok || !d.success) { say.error = sentError(String(d.error || ''), d.what); return; }
-    if (d.entry?.at) twinGot[`${ch.row.id}|${d.entry.at}`] = d.entry;
+    if (!res.ok || !d.success) { say.error = sentError(String(d.error || '')); return; }
     await afterSent(ch);
   } catch {
     say.error = sentError('');
   } finally { say.busy = false; say.asking = false; }
+};
+/** Under a twin's private answer: what sharing it sends. */
+const sharePrompt = (r: Row) => `Share this with ${nameOf(r)}? They see your question and this answer${r.twinForm === 'identified' ? '' : ', with names replaced'}.${
+  r.status === 'pending' && !isMessage(r) ? ' It answers their waiting request in place of what they asked for.' : ''}`;
+const sharing = ref('');
+const shareError = ref('');
+const shareErrorKey = ref('');
+const askKey = (x: { row: Row; a: TwinAsk }) => `${x.row.id}|${x.a.at}`;
+/** Share the twin's answer with the physician, or keep it private. */
+const shareTwin = async (x: { row: Row; a: TwinAsk }, share: boolean) => {
+  sharing.value = askKey(x);
+  shareError.value = '';
+  try {
+    const res = await post(`/api/user-groups/requests/${encodeURIComponent(x.row.id)}/ask/share`, { at: x.a.at, share });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.success) throw new Error(String(d.error || ''));
+    nudge(x.row.id);
+    viewFor.delete(x.row.id);
+    await load();
+    emit('changed');
+    if (share) void syncRequestLog(props.userId).catch(() => null);
+  } catch (e) {
+    shareError.value = sentError(e instanceof Error ? e.message : '');
+    shareErrorKey.value = askKey(x);
+  } finally { sharing.value = ''; }
 };
 // What is typed belongs to the conversation it was typed in.
 watch(() => shown('patient')?.id, () => { say.text = ''; say.error = ''; sheet.patient = false; });

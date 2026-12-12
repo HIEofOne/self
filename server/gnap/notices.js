@@ -368,8 +368,8 @@ export function requestEvents(requests) {
     }
     const part = Array.isArray(r.sharedDatatypes) ? { only: requestWords({ datatypes: r.sharedDatatypes }) } : {};
     // What the patient wrote back in their own words: theirs, so the folder keeps it. A request
-    // answered that way alone shared nothing from the records. A question the patient asked
-    // their twin in front of the requester is kept too; the twin's answer never is (it is not stored).
+    // answered that way alone shared nothing from the records. A question to their twin whose
+    // answer they shared is kept too, without the answer (the folder log keeps what they wrote).
     (Array.isArray(r.replies) ? r.replies : []).forEach((p, i) => {
       if (!p?.at) return;
       events.push(p.kind === 'twin'

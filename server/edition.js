@@ -104,7 +104,7 @@ export const FEATURES = Object.freeze({
     null, UNLOCKABLE),
   // Requests are a Personal AS tab, so the preview of them is too.
   'mobile-preview': feature('Mobile Preview',
-    'Two phone screens in your Workbook, yours and a physician\'s, that show each conversation live between the physician, your MAIA twin and you. Either of you can write to the other or ask your twin.',
+    'Two phone screens in your Workbook, yours and a physician\'s, that show each conversation live between the physician, your MAIA twin and you. Either of you can write to the other or ask your twin; what you ask it, only you see until you share the answer.',
     null, { full: 'off', 'personal-as': 'unlockable' }),
   'privacy-filter-editor': feature('Privacy filter editor',
     'Edit the full list of names and details that are replaced before anything is shared. Reviewing your Patient Summary\'s replacements stays part of Patient Summary.',

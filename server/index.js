@@ -55,6 +55,7 @@ import setupAskMaiaRoutes, { DEFAULT_ASK_MODEL, FALLBACK_ASK_MODEL } from './rou
 import { forumConfig, postAskQuestion, forumWebhookHandler } from './forum.js';
 import { enablePublicAis, probePublicAi } from './public-ais.js';
 import { recordFilesForLegend } from './advisor-context.js';
+import { createPrivateAsk } from './private-ask.js';
 import { createPrHistory } from './pr-history.js';
 import { migrateAgentInstructions, modernizeInstruction } from './utils/agent-instructions.js';
 import { createSpacesHoldStore, sweepExpiredHolds } from './gnap/documents.js';
@@ -1718,7 +1719,10 @@ Object.assign(gnapHooks, setupGnapRoutes(app, {
   cloudant, auditLog, sendEmail: sendPlainEmail, holds: documentHolds,
   answerer: createAnswerer({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) }),
   // A requester's words become a request with the same hosted models; before the key is known, from keywords.
-  drafter: createDrafter({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) })
+  drafter: createDrafter({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) }),
+  // The patient's own private AI: their question to the twin on a phone, as a private chat turn, and a question
+  // from someone a rule lets ask anything.
+  privateAsk: createPrivateAsk({ cloudant, doClient, log: (m) => console.warn(m) })
 }));
 // A member's MAIA asking its groups, after the member clicks Send (P6b).
 const { pollSentRequests } = setupGnapMemberRoutes(app, { cloudant, auditLog, sendEmail: sendPlainEmail });

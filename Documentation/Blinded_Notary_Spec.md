@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.9 (2026-12-12). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)" or "(v0.9)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.10 (2026-12-12). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)" or "(v0.10)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -25,6 +25,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.8:** The patient may answer a request in their own words. On a waiting request the reply is the whole answer and nothing from the records is released; on a request already shared it travels with what is read (Section 4.3, Step 7, Listing 8). Adds open issues 21 and 22 (Section 8.1).
 >
 > **New in v0.9:** An encounter is a conversation among the requester, the patient and the patient's twin. A requester's client names the conversation, and either person may write to the other without the twin answering: the requester by a message, the patient by a reply (Section 3.2.3). The patient may also ask their twin in front of the requester, who sees the question and the answer (Section 4.3, option 7, Listing 9). Entries and answers cite the page of the patient's export they come from (Step 7, Listing 6). Adds open issues 23 to 28 (Section 8.1).
+>
+> **New in v0.10:** The patient is not a requester. When the patient asks their twin, the question goes to their own private AI with their whole record, as in their private chat with MAIA, and only the patient sees the answer; they then share it with the requester or keep it (Sections 3.2.3 and 4.3, Listing 9). A rule may name one requester by the key their client signs with, and may let that requester ask anything, answered from the whole record (Sections 3.2.1 and 4.3, option 8). Resolves open issues 23 and 24; adds open issues 29 to 32 (Section 8.1).
 
 ## 1. Purpose & Design Principles
 
@@ -173,6 +175,8 @@ One vocabulary is used in four places: the GNAP access request (Step 5), the pat
 
 UCAN 1.0 compares only numbers with >= and <=, so dates in pol are written as YYYYMMDD integers. Under Profile B the GNAP access object also carries locations, naming the Resource Server (RFC 9635 Section 8.1).
 
+(v0.10) **One requester, who may ask anything.** A rule may name one requester: the key their client signs requests with (its RFC 7638 thumbprint), with the name they gave as a label. Until the invitation binds a passkey to an invited user (Steps 1–3), that key is how the Patient's Agent knows a requester again; it identifies a device, not a verified person (open issue 29). One rule can be said only of one requester: that they may ask anything. It covers a question about any category, and the answer is written by the patient's own private AI from the whole record, not only from the categories the request names (Step 7); it is pseudonymized unless the requester was invited. It is the one rule whose answer is not bounded by what a read of the same categories would release, so its sentence says so, it is offered only by name on a question from that requester (Section 4.3, option 8), and it is saved only by the patient's tap (open issue 30). In UCAN it is /record/ask with no category constraint, delegated to that requester's key.
+
 #### 3.2.2 A Request from the Requester's Own Words (v0.7)
 
 A clinician should not have to know the vocabulary. The Patient's Agent offers an endpoint that turns what a requester types (later, says) into a request in the vocabulary of Section 3.2.1. The address's discovery document names it as maia\_draft\_endpoint. The requester's software posts the words and gets back a draft, shows it to the requester, and sends it as an ordinary request only when the requester confirms.
@@ -208,7 +212,7 @@ An encounter is a conversation among three parties: the requester, the patient, 
 - **A conversation is named by the requester's client.** A grant request may carry maia\_thread, a label of 8 to 64 letters, digits, "-" or "\_" that the requester's client chooses, at random, for one conversation. Requests with the same label are shown together on the patient's device, in time order. The label groups requests for display only: it grants nothing, and each request is still evaluated by itself (open issue 25). A request without a label is a conversation of its own.
 - **A message to the patient.** A requester who wants to say something rather than ask for records sends a notify request (the earlier access type) with the words in maia\_message. It waits for the patient like a request that no rule allows, and the patient answers it by writing back (Section 4.3, option 6). The twin writes nothing. The requester's software asks on each Send where it goes: to the patient, or to the patient's twin, which drafts a request from the words (Section 3.2.2).
 - **The patient writes back, or asks their twin, in a conversation.** What the patient sends is added to one of the requester's requests that is still open in that conversation: a waiting message first, then a request the requester can still read, then a waiting request, which the patient's entry then answers (Section 4.3). The entry carries the conversation's label. A conversation the patient starts, or one whose requests are closed, uses that requester's newest request they can still read.
-- **The twin, asked by the patient.** The patient's question is answered as a requester's question is (Step 7). It is drafted against the vocabulary to find the categories it needs (Section 3.2.2), and the answer is written from only those categories, in the form this requester may see. The requester sees the patient's own words as the question; the drafted wording is given only to the model. Asking in front of the requester is the patient's consent for the answer to go to them: the patient's device says so before sending, and the patient's rules are not consulted (open issue 24). The question is kept with the request; the answer is held only while the requester can read, like any answer (open issue 23).
+- **The twin, asked by the patient.** (v0.10) The patient is not a requester, and no rule applies to them. Their question goes to their own private AI, with their whole record, as a turn of their private chat with MAIA: the same agent, the same instructions and the same context. The twin is also told that the question comes during a visit and what the requester wrote in this conversation, and it sees the patient's earlier questions to it here, with its answers. Only the patient sees the answer. The patient then shares it with the requester or keeps it private, once for each answer. Shared, the question and the answer are added to one of the requester's open requests as the patient's words are, and kept with it; the answer is pseudonymized unless the patient invited the requester (Listing 9). On a waiting request that is the whole answer, as a reply is. Kept private, nothing reaches the requester. Either way the question and the answer stay on the patient's own copy of the request (open issue 31). (v0.9 drafted the patient's question into categories and showed the answer to the requester at once; that resolved open issues 23 and 24 the wrong way round.)
 
 ## 4. Baseline 7-Step Protocol Flow
 
@@ -296,7 +300,8 @@ No Passkey or Notary interaction occurs in this step. The User's Agent wraps the
 - An answer that takes long returns 202 with a wait, and is collected on a later read. An answer is kept in memory for the token's lifetime and is not stored. A question is answered at most three times.
 - A separate Resource Server (Profile B) returns its own format, for example FHIR resources, for the same categories.
 - (v0.8) *The patient's own words.* The patient may write to the requester (Section 4.3). A reply to a waiting request approves the grant for the reply alone: the read returns only what the patient wrote (Listing 8), never the entries or an answer from them, whatever the request asked for. A reply to a request already shared is added to the read as a replies member beside the records or the answer. A reply is the patient's statement, not a record, and is marked as such. It leaves the same way as everything else: from the Resource Server, to the key the grant is bound to. Under Profile A a request takes at most ten replies of at most 1,000 characters, and none once the requester can no longer read.
-- (v0.9) *The patient's twin, asked by the patient.* A question the patient asks their twin (Section 3.2.3) is an entry in replies with kind "twin", the patient's question, and the twin's answer with the categories it rests on and its form (Listing 9). It counts as a reply, and the attribution says who wrote what. Once the answer is no longer held, the entry keeps the question and answer is null.
+- (v0.10) *The twin's answer the patient shared.* An answer the patient shared (Section 3.2.3) is an entry in replies with kind "twin", the patient's question, the answer as shared, and its form (Listing 9). It counts as a reply, is kept with the request like the patient's own words, and the attribution says the patient asked and chose to share. An entry shared under v0.9, when answers were only held, has answer null.
+- (v0.10) *Asking anything.* Under a rule that lets this requester ask anything (Section 3.2.1), the answer to their question is written by the patient's own private AI from the whole record, told who is asking but not the patient's rules, requests or settings. It is pseudonymized unless the requester was invited, names the whole record as what it rests on, and says it was written under that rule. A category with nothing on file does not hold the request back.
 - (v0.9) *Pages.* Each entry ends with the page of the patient's export it came from, when the export gives one, as "(p. 3)". An answer cites its entries with their pages. The page is a pointer into the patient's own file, which a requester cannot open (open issue 28).
 
 *Listing 6: What a co-located Resource Server returns for read, and for ask (v0.6).*
@@ -344,7 +349,7 @@ No Passkey or Notary interaction occurs in this step. The User's Agent wraps the
 }
 ```
 
-*Listing 9: What a co-located Resource Server returns when, in one conversation, the patient wrote to the requester and then asked their twin in front of them (v0.9).*
+*Listing 9: What a co-located Resource Server returns when, in one conversation, the patient wrote to the requester and then shared an answer their twin gave them (v0.10).*
 
 ```json
 {
@@ -352,17 +357,16 @@ No Passkey or Notary interaction occurs in this step. The User's Agent wraps the
   "replies": [
     { "at": "2026-12-12T12:00:00.000Z", "thread": "c1a6f0e93b2d4f57a8e1d0c4", "text": "Better, about seven hours most nights." },
     {
-      "at": "2026-12-12T12:01:00.000Z",
+      "at": "2026-12-12T12:01:30.000Z",
       "thread": "c1a6f0e93b2d4f57a8e1d0c4",
       "kind": "twin",
-      "question": "What was my last TSH?",
-      "answer": "The most recent TSH was 6.13 uIU/mL on 2025-08-11 (p. 2).",
-      "basedOn": [{ "datatype": "lab-results", "label": "Lab Results", "count": 2 }],
+      "question": "Should we lower my levothyroxine?",
+      "answer": "Your most recent TSH was 6.13 uIU/mL on 2025-08-11 (p. 2), above the reference range, which usually points to too little thyroid hormone rather than too much. Lowering the dose is a decision for your clinician.",
       "form": "pseudonymized"
     }
   ],
-  "retrievedAt": "2026-12-12T12:01:05.000Z",
-  "attribution": "Written by the patient in their own words, and by their MAIA twin where the patient asked it a question: an AI wrote those answers from the records named, with names replaced with made-up ones. Check them against the records before relying on them."
+  "retrievedAt": "2026-12-12T12:01:35.000Z",
+  "attribution": "Written by the patient in their own words, and by their MAIA twin where the patient asked it a question and chose to share the answer: an AI wrote those answers from the patient's whole record, with names replaced with made-up ones. Check them against the records before relying on them."
 }
 ```
 
@@ -445,9 +449,11 @@ A request that no rule allows is not refused. It waits for the patient. Whether 
 
   (v0.8) (6) Reply in my own words. The patient types an answer, and that is what the requester receives: the request is answered, nothing from the records is released, and no rule is added. The requester is told the words are the patient's own (Step 7, Listing 8). The patient may also add words to a request that was already shared, while the requester can still read it.
 
-  (v0.9) (7) Ask my twin, in front of them. The patient asks their twin a question about their records, as they might turn to a family member in the room. The requester sees the question and the twin's answer (Section 3.2.3, Listing 9), and nothing else from the records; on a waiting request that is the whole answer, as with option 6. No rule is added.
+  (v0.10) (7) Ask my twin. The patient asks their twin, privately, as in their own chat with MAIA, and reads the answer. Then they share it with the requester or keep it (Section 3.2.3, Listing 9). Shared on a waiting request, it is the whole answer, as with option 6. No rule is added.
 
-- **Options are computed, not generated.** Each "always" option is the smallest rule that would have allowed this request: the same purpose, the categories no rule yet covers, and this requester or this kind of requester. (v0.7) The rule is always one that shares the categories (read), also when the request was a question: an answer can draw out most of a category (open issue 12), so a rule for questions alone would promise the patient a limit it does not keep, and two kinds of rule for the same records proved confusing in testing. It is a deterministic function of the request and the rules. A language model may explain an option, but it MUST NOT author or choose one. The option is shown to the patient as a sentence and takes effect only when the patient confirms it.
+  (v0.10) (8) Let this requester ask anything. Offered on a question from a requester whose client signed it: a rule that lets them ask the twin anything, answered from the whole record (Section 3.2.1), pseudonymized unless they were invited. Like every "always" option it is shown as a sentence, saved by the patient's tap, and answers the waiting question at once.
+
+- **Options are computed, not generated.** Each "always" option is the smallest rule that would have allowed this request: the same purpose, the categories no rule yet covers, and this requester or this kind of requester. (v0.7) The rule is always one that shares the categories (read), also when the request was a question: an answer can draw out most of a category (open issue 12), so a rule for questions alone would promise the patient a limit it does not keep, and two kinds of rule for the same records proved confusing in testing. It is a deterministic function of the request and the rules. (v0.10) Option 8 is the one exception to "smallest": it covers the whole record, and its sentence says so. A language model may explain an option, but it MUST NOT author or choose one. The option is shown to the patient as a sentence and takes effect only when the patient confirms it.
 
 - **Partial coverage.** A request for several categories is evaluated category by category, and the strictest result decides the whole request (refuse, then ask, then allow). The patient is shown which categories the rules already allow.
 
@@ -606,9 +612,9 @@ Each item says what the problem is and what is proposed. None of the proposals i
 
 22. **(v0.8) Replies are kept by the host in the clear.** Until the request is removed, the patient's words are stored with it, as the requester's question and message are, and the patient's folder log keeps them. They are not sealed to the patient's folder key. *Still open:* whether to seal them, as documents others add are sealed.
 
-23. **(v0.9) The twin's answers are held, not kept.** When the patient asks their twin in front of a requester, the question is kept with the request, but the answer is held in memory only while the requester can read, as every answer is (Step 7). After that, or after the host restarts, neither the patient nor the requester can see it again. *Still open:* whether to seal the answer to the patient's folder key, so the patient keeps what was said.
+23. **(v0.9) The twin's answers are held, not kept.** When the patient asks their twin in front of a requester, the question is kept with the request, but the answer is held in memory only while the requester can read, as every answer is (Step 7). After that, or after the host restarts, neither the patient nor the requester can see it again. *(v0.10) Resolved:* the patient asks privately and shares an answer by choice; a shared answer is kept with the request, like the patient's words (Section 3.2.3).
 
-24. **(v0.9) Asking the twin in front of the requester is consent.** The answer goes to the requester whatever the patient's rules say about the categories it draws on. The patient's device says so before sending, but in an encounter the patient may tap without reading. *Still open:* whether to offer a private question that only the patient sees.
+24. **(v0.9) Asking the twin in front of the requester is consent.** The answer goes to the requester whatever the patient's rules say about the categories it draws on. The patient's device says so before sending, but in an encounter the patient may tap without reading. *(v0.10) Resolved:* the question is private, and the patient shares each answer after reading it (Section 3.2.3).
 
 25. **(v0.9) A conversation is a label, not a permission.** maia\_thread is chosen by the requester's client and only groups requests for display. A requester who reuses another requester's label puts its request on the same page of the patient's device; labels are random and long, so it needs the label first. *Still open:* whether to bind a label to the key that first used it.
 
@@ -617,6 +623,14 @@ Each item says what the problem is and what is proposed. None of the proposals i
 27. **(v0.9) A requester learns of later entries only by reading again.** The patient's words and the twin's answers that come after the first read are returned by the next read, and nothing tells the requester's software to read. *Proposed:* tell it, by GNAP push or a long-held read, once clinicians sign in.
 
 28. **(v0.9) A page points into the patient's own file.** "(p. 3)" names a page of the patient's export, which a requester cannot open. *Still open:* whether the Agent returns the page itself, under the same rule as the entry.
+
+29. **(v0.10) A key is a device, not a person.** A rule about one requester names the key their client signs with. Whoever holds that key asks as them, and the same clinician on a new device is a stranger again. The name in the rule is what they typed. *Proposed:* once the invitation binds a passkey (Steps 1–3), a rule names the invited user, and the key only for requesters who were not invited.
+
+30. **(v0.10) Asking anything draws on the whole record.** Under that rule an answer may use any record the patient's private AI finds, sensitive categories included, and names are replaced only as well as the privacy filter finds them. The requester may also ask many questions. *Still open:* whether the rule should leave out sensitive categories, or cap how many questions it answers.
+
+31. **(v0.10) The twin's private answers are kept on the host.** What the patient asks their twin, and its answers, are kept in the clear on the patient's own copy of the request, as their chat history is. *Still open:* whether to seal them to the patient's folder key, with the replies (open issue 22).
+
+32. **(v0.10) A private answer can mention the patient's own business with MAIA.** The twin answers the patient as in their chat, with their rules, requests and settings in its context, so an answer may mention them. For a question asked during a visit, the twin is told to leave them out unless the patient asks, and the patient reads the answer before sharing; names in it are replaced, and the rest leaves as written. *Still open:* whether to take them out of the context for these questions altogether, at the cost of the answer differing from the chat's.
 
 ## 9. Changes from v0.4
 
@@ -668,6 +682,15 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 21 and 22 moved here from Section 9, where v0.8 put them by mistake; open issues 23 to 28.
 - **Section 10:** conversations, messages and the twin asked by the patient are built in the Mobile Preview.
 
+### 9.5 Changes from v0.9 (v0.10)
+
+- **Section 3.2.3:** the patient asks their twin privately, with their whole record, as in their private chat; then shares the answer or keeps it.
+- **Section 3.2.1:** a rule about one requester, known by their key, and the rule that lets them ask anything.
+- **Section 4.3:** option 7 is private, with a share step; option 8, letting this requester ask anything.
+- **Step 7 and Listing 9:** a shared answer is kept with the request; an answer under the ask-anything rule comes from the whole record.
+- **Section 8.1:** open issues 23 and 24 resolved; open issues 29 to 32.
+- **Section 10:** both are built in the Mobile Preview.
+
 ## 10. MAIA Implementation Status
 
 As of 2026-12-12. The plan follows the order in which the parts are needed for a first demonstration.
@@ -675,7 +698,7 @@ As of 2026-12-12. The plan follows the order in which the parts are needed for a
 | **Part** | **In MAIA today** | **Planned** |
 |---|---|---|
 | GNAP authorization server, RFC 9421 key proof, key-bound tokens | Built ([group_requests.md](group_requests.md) §10). | |
-| The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server and shown with each waiting request in the patient's Requests tab, which refreshes every few seconds while it is in view. | The requester's software is told to check back every few seconds at first, but nothing is pushed to either phone. MAIA's Workbook has an optional Mobile Preview that shows each request as a conversation on the patient's phone and on the requester's phone. (v0.8) Both entry areas work there: the requester's sends a real request from typed words, and the patient's sends a reply in their own words (Section 4.3, option 6), which the Resource Server returns as in Listing 8. (v0.9) Each page of the preview is a conversation (Section 3.2.3): either person can write to the other without the twin answering, the patient can ask the twin in front of the requester (Listing 9), and a cited page opens the patient's file. |
+| The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server and shown with each waiting request in the patient's Requests tab, which refreshes every few seconds while it is in view. | The requester's software is told to check back every few seconds at first, but nothing is pushed to either phone. MAIA's Workbook has an optional Mobile Preview that shows each request as a conversation on the patient's phone and on the requester's phone. (v0.8) Both entry areas work there: the requester's sends a real request from typed words, and the patient's sends a reply in their own words (Section 4.3, option 6), which the Resource Server returns as in Listing 8. (v0.9) Each page of the preview is a conversation (Section 3.2.3): either person can write to the other without the twin answering, and a cited page opens the patient's file. (v0.10) The patient asks the twin privately, as in their chat, and shares each answer or keeps it (Listing 9); the patient can add the rule that lets this requester ask anything. |
 | Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | Categories chosen by hand without typing, and categories through a group. |
 | A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. | Speech, and signing in as a clinician. |
 | Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). Every answer is pseudonymized today, because no request path can yet prove an invitation; the identified form is built and tested for when one can. | Identified answers for invited users, with the invitation. Records beyond the health-record export. |
