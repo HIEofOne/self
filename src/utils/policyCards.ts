@@ -17,10 +17,13 @@
  *  their elements are expressed in; absent = edition 1. Bumps require a
  *  Documentation/Policy_Vocab_Changelog.md entry (design doc §15.6).
  *  v1: original (incl. 'npi'); v2: 'npi' no longer authorable; v3: the
- *  `action` element (read / add) and the scope 'document' (§10.12). */
-export const POLICY_VOCAB_VERSION = 4;
+ *  `action` element (read / add) and the scope 'document' (§10.12); v4: the
+ *  scope 'categories' and the action 'ask'; v5: the party 'requester' and the
+ *  rule that lets one requester ask anything. */
+export const POLICY_VOCAB_VERSION = 5;
 
-export type PartyType = 'anyone' | 'group' | 'peer';
+/** v5: 'requester' is one requester, known by the key their client signs with (`thumbprint`). */
+export type PartyType = 'anyone' | 'group' | 'peer' | 'requester';
 export type Purpose = 'any' | 'peer-support' | 'clinical' | 'research' | 'public-health' | 'marketing';
 export type Scope = 'notification-only' | 'meds-allergies' | 'patient-summary' | 'not-sensitive' | 'everything' | 'ah-category' | 'document' | 'categories';
 /** v3: 'add' (someone gives the patient a document) pairs only with the
@@ -60,7 +63,7 @@ export type Signature = 'unverified' | 'verified-email' | 'group-member' | 'npi'
 export type Payment = 'none' | 'spam-deposit' | 'notification-deposit' | 'ai-prepay' | 'sharing-payment';
 
 export interface PolicyElements {
-  party: { type: PartyType; groupId?: string; groupName?: string; pairwiseId?: string; alias?: string };
+  party: { type: PartyType; groupId?: string; groupName?: string; pairwiseId?: string; alias?: string; thumbprint?: string };
   action?: Action;
   purpose: Purpose;
   scope: Scope;
@@ -104,7 +107,7 @@ export type AsState = 'setup' | 'active' | 'paused';
 /** A hypothetical (simulator) or real incoming request, reduced to the
  *  attributes policies can see. */
 export interface PolicyRequest {
-  party: { type: PartyType; groupId?: string; pairwiseId?: string };
+  party: { type: PartyType; groupId?: string; pairwiseId?: string; thumbprint?: string };
   action?: Action;
   purpose: Purpose;
   /** A scope, or (v4) one record category or verified document by its key. */
@@ -299,6 +302,7 @@ const SIGNATURE_RANK: Record<Signature, number> = {
 const partyPhrase = (e: PolicyElements): string => {
   if (e.party.type === 'group') return `Anyone in ${e.party.groupName || 'the group'}`;
   if (e.party.type === 'peer') return e.party.alias || 'This member';
+  if (e.party.type === 'requester') return e.party.alias || 'This requester';
   return 'Anyone';
 };
 
@@ -326,16 +330,35 @@ const askVerb = (card: PolicyCard): string => (card.outcome === 'allow'
     ? 'needs my approval to get answers from'
     : (card.denyMode === 'respond' ? 'is declined, with a reason, for answers from' : 'is silently denied answers from'));
 
+/** v5: "ask MAIA anything", said only of one requester (mirrors isAskAnything in server/routes/policies.js). */
+export const isAskAnything = (card: PolicyCard): boolean =>
+  card.elements.action === 'ask' && card.elements.scope === 'everything' && card.elements.party.type === 'requester';
+
+/** v5: what a card about asking anything does (mirrors anythingVerb in server/routes/policies.js). */
+const anythingVerb = (card: PolicyCard): string => (card.outcome === 'allow'
+  ? 'may ask MAIA anything about my record'
+  : card.outcome === 'ask'
+    ? 'needs my approval to ask MAIA about my record'
+    : (card.denyMode === 'respond' ? 'is declined, with a reason, for questions about my record' : 'is silently denied questions about my record'));
+
 /** The deterministic plain-language projection of a card. */
 export const sentenceFor = (card: PolicyCard): string => {
   const e = card.elements;
   const who = partyPhrase(e);
-  const sig = e.signature === 'unverified'
-    ? '(no identity check)'
-    : `with ${SIGNATURE_OPTIONS.find((o) => o.value === e.signature)?.label} identity or stronger`;
+  const sigLabel = SIGNATURE_OPTIONS.find((o) => o.value === e.signature)?.label;
+  // v5: one requester is known by their key, not by a check of who they are.
+  const sig = e.party.type === 'requester'
+    ? (e.signature === 'unverified' ? '(from the device they asked from)' : `(from the device they asked from, with ${sigLabel} identity or stronger)`)
+    : e.signature === 'unverified'
+      ? '(no identity check)'
+      : `with ${sigLabel} identity or stronger`;
   const why = e.purpose === 'any' ? 'for any purpose' : `for ${PURPOSE_OPTIONS.find((o) => o.value === e.purpose)?.label} use`;
   const pay = e.payment === 'none' ? '' : `, if they provide ${paymentPhrase(e.payment)}`;
   if (e.action === 'add') return `${who} ${sig} ${addVerb(card)} ${why}${pay}.`;
+  if (isAskAnything(card)) {
+    const names = card.outcome === 'allow' ? (e.filtered ? ', with names replaced' : ', with real names') : '';
+    return `${who} ${sig} ${anythingVerb(card)} ${why}${names}${pay}.`;
+  }
   const verb = e.action === 'ask' ? askVerb(card) : card.outcome === 'allow'
     ? 'may receive'
     : card.outcome === 'ask'
@@ -378,6 +401,8 @@ const coveredScopes = (card: PolicyCard): string[] => {
     return [...base, ...(e.ahCategory ? (key ? [key] : []) : CATEGORY_KEYS)];
   }
   if (card.outcome !== 'allow' && (e.scope === 'everything' || e.scope === 'not-sensitive')) return [...base, ...CATEGORY_KEYS];
+  // v5: asking one requester anything covers every category: it says so.
+  if (isAskAnything(card)) return [...base, ...CATEGORY_KEYS];
   return base;
 };
 
@@ -396,6 +421,7 @@ const matches = (card: PolicyCard, req: PolicyRequest): boolean => {
     : e.party.groupId;
   if (e.party.type === 'group' && (req.party.type !== 'group' || req.party.groupId !== cardGroupId)) return false;
   if (e.party.type === 'peer' && req.party.pairwiseId !== e.party.pairwiseId) return false;
+  if (e.party.type === 'requester' && (!req.party.thumbprint || req.party.thumbprint !== e.party.thumbprint)) return false;
   if (e.purpose !== 'any' && e.purpose !== req.purpose) return false;
   // Scope subsumption (Cedar-style, downward): a card covers a request asking
   // for the SAME scope or a CONTAINED one — "everything" covers a Patient

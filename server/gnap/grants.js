@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes } from 'crypto';
 import {
-  POLICY_SCOPES, POLICY_PURPOSES, evaluateRequest, evaluationOptionsFor
+  POLICY_SCOPES, POLICY_PURPOSES, evaluateRequest, evaluationOptionsFor, isAskAnything
 } from '../routes/policies.js';
 import { ACCESS_TYPE_V2, CATEGORY_KEYS, parseAccessV2 } from '../request-vocabulary.js';
 import { applyPseudonymMapping } from '../privacyFilter.js';
@@ -184,8 +184,9 @@ export function parseMaiaOrigin(o) {
  * access (request-vocabulary.js) names its datatypes as `scopes`, each
  * evaluated on its own (evaluateRequest), and may ask a question.
  */
-export const toPolicyRequest = (access, { verifiedEmail = false } = {}) => ({
-  party: { type: 'anyone' },
+export const toPolicyRequest = (access, { verifiedEmail = false, thumbprint = null } = {}) => ({
+  // The key the client signs with names this requester to a rule about them (v5).
+  party: { type: 'anyone', ...(thumbprint ? { thumbprint } : {}) },
   ...(isAddAccess(access) ? { action: 'add' } : {}),
   ...(access.type === ACCESS_TYPE_V2 && access.actions[0] === 'ask' ? { action: 'ask' } : {}),
   purpose: access.purpose,
@@ -262,6 +263,21 @@ export function mayStillRead(userDoc, grant) {
  *     the request unfiltered.
  * Everything else, including every `…:v1` request, is pseudonymized.
  */
+/**
+ * Does a rule let this requester ask MAIA anything (vocabulary v5,
+ * policies.js isAskAnything)? Then their question is answered from the
+ * whole record, not only the categories the request names. Checked with
+ * the rules as they are now, whoever decided the request: a rule added
+ * when the patient answered it by hand counts too. Sharing paused stops it.
+ */
+export function asksAnything(userDoc, grant) {
+  if (!isCategoryAccess(grant?.access) || grant.access.actions?.[0] !== 'ask' || !grant.policyRequest?.party?.thumbprint) return false;
+  const opts = evaluationOptionsFor(userDoc);
+  if (opts.asState === 'paused') return false;
+  const d = evaluateRequest(userDoc?.sharingPolicies || [], grant.policyRequest, { ...opts, asState: 'active' });
+  return d.outcome === 'allow' && d.parts.every((p) => isAskAnything(p.decidedBy));
+}
+
 export function answerForm(userDoc, grant) {
   const req = grant?.policyRequest || {};
   if (!isCategoryAccess(grant?.access) || grant.access.form === 'pseudonymized') return 'pseudonymized';

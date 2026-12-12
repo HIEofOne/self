@@ -27,7 +27,7 @@ export interface RequestEvent {
   message?: string;
   /** "Share only …": the part that was shared. */
   only?: string;
-  /** What the patient wrote back in their own words, or ('asked_twin') the question they asked their twin in front of the requester. */
+  /** What the patient wrote back in their own words, or ('asked_twin') the question to their twin whose answer they shared. */
   reply?: string;
   by?: 'rule' | 'you';
   payment?: string;
@@ -80,7 +80,7 @@ const OUTCOME: Record<string, (e: RequestEvent) => string> = {
   declined: (e) => (e.by === 'rule' ? 'Declined by your rule' : 'Declined by you'),
   ignored: () => 'Ignored',
   replied: (e) => `You replied in your own words${e.reply ? `: “${e.reply}”` : ''}`,
-  asked_twin: (e) => `You asked your MAIA twin in front of them${e.reply ? `: “${e.reply}”` : ''}. They were shown its answer`,
+  asked_twin: (e) => `You shared what your MAIA twin answered you${e.reply ? ` when you asked “${e.reply}”` : ''}. They were sent the question and the answer`,
   withdrawn: () => 'Withdrawn by the requester',
   stopped: () => 'Sharing stopped',
   forgotten: () => 'Requester forgotten',

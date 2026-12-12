@@ -353,18 +353,22 @@ class FakeCloudant {
 const AS_ID = 'c'.repeat(32);
 
 describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edition) => {
-  let server, cloudant, clock, baseUrl, emails, holds, asked, answering;
+  let server, cloudant, clock, baseUrl, emails, holds, asked, answering, privatelyAsked, privately;
   const live = edition === 'personal-as';
   const patient = () => cloudant.db('maia_users').get('pat01');
   const setCards = (cards) => { patient().sharingPolicies = cards; };
 
-  /** Start the app; `answerer` false is a host that answers no questions. */
-  const start = async ({ answerer = true, answerWaitMs = 2000 } = {}) => {
+  /** What the patient's own private AI says (private-ask.js), from the whole record. */
+  const PRIVATE_ANSWER = 'Your last TSH was 6.13 uIU/mL on 2025-08-11 (p. 2), and Dana Okafor saw you in April. Ask your clinician before changing the dose.';
+  /** Start the app; `answerer` false is a host that answers no questions, `privateAi` false one with no private AI. */
+  const start = async ({ answerer = true, answerWaitMs = 2000, privateAi = true } = {}) => {
     setEditionForTests(edition);
     clock = Date.parse('2026-12-11T12:00:00Z');
     emails = [];
     asked = [];
     answering = async () => ({ text: 'The last TSH was 6.13 uIU/mL on 2025-08-11.', model: 'test-model', truncated: false });
+    privatelyAsked = [];
+    privately = async () => ({ text: PRIVATE_ANSWER, model: 'patients-own-model' });
     cloudant = new FakeCloudant();
     await cloudant.saveDocument('maia_users', patientDoc({ asId: AS_ID }));
     await cloudant.saveDocument('maia_gnap', { _id: `as_${AS_ID}`, type: 'gnap_as', userId: 'pat01', asId: AS_ID, grants: [] });
@@ -375,9 +379,10 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     app.use((req, _res, next) => { const u = req.get('x-test-user'); req.session = u ? { userId: u } : {}; next(); });
     const sendEmail = async (to, subject, text) => { emails.push({ to, subject, text }); return true; };
     const fake = async (input) => { asked.push(input); return answering(input); };
+    const privateAsk = Object.assign(async (input) => { privatelyAsked.push(input); return privately(input); }, { ready: () => true });
     const gnapHooks = setupGnapRoutes(app, {
       cloudant, sendEmail, now: () => clock, publicBaseUrl: () => baseUrl, holds,
-      answerer: answerer ? fake : null, answerWaitMs
+      answerer: answerer ? fake : null, answerWaitMs, privateAsk: privateAi ? privateAsk : null
     });
     setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail, gnapHooks });
     server = await serve(app);
@@ -842,41 +847,57 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(summaryPatientName('Current Medications\n- Levothyroxine')).toBe('');
   });
 
-  it('the patient can ask their twin in front of the requester: the question is kept in their words, the answer only held', async () => {
+  const shareAsk = async (row, at, share, user = 'pat01') => request(server)
+    .post(`/api/user-groups/requests/${row.id}/ask/share`).set('x-test-user', user).send({ userId: user, at, share });
+
+  it('the patient asks their twin privately, from their whole record; the physician sees nothing until the patient shares it', async () => {
     const c = newClient();
-    const r = await ask(c, { datatypes: ['conditions'] });
+    const r = await ask(c, { actions: ['ask'], datatypes: ['medication-records'], question: 'Is she still on levothyroxine?' });
     const row = (await requests())[0];
-    const when = new Date(clock).toISOString();
-    answering = async () => ({ text: 'The last TSH was 6.13 uIU/mL on 2025-08-11 (p. 2).', model: 'test-model', truncated: false });
-    const sent = await ownAsk(row, 'What was my last TSH?', { thread: 'side-talk-01' });
+    const sent = await ownAsk(row, 'Should we reduce my levothyroxine?', { thread: 'side-talk-01' });
     expect(sent.status).toBe(200);
-    const basedOn = [{ datatype: 'lab-results', label: 'Lab Results', count: 2 }];
     expect(sent.body).toEqual({
-      success: true, status: 'accepted', replyOnly: true,
-      entry: { at: when, kind: 'twin', question: 'What was my last TSH?', thread: 'side-talk-01', answer: 'The last TSH was 6.13 uIU/mL on 2025-08-11 (p. 2).', basedOn, form: 'pseudonymized' }
+      success: true,
+      entry: { at: expect.any(String), question: 'Should we reduce my levothyroxine?', answer: PRIVATE_ANSWER, model: 'patients-own-model', thread: 'side-talk-01' }
     });
-    // The model saw only what the words name, in the form this requester may be told, and no rule was asked.
-    expect(asked).toHaveLength(1);
-    expect(asked[0].parts.map((p) => p.datatype)).toEqual(['lab-results']);
-    expect(asked[0].form).toBe('pseudonymized');
-    // The question is kept, the answer never written down.
-    expect((await requests())[0].replies).toEqual([{ at: when, kind: 'twin', question: 'What was my last TSH?', thread: 'side-talk-01' }]);
-    for (const db of ['maia_gnap', 'maia_as_requests']) expect(JSON.stringify([...cloudant.db(db).values()])).not.toContain('6.13');
-    // The requester reads the question, the twin's answer and who wrote what, and nothing of what they asked for.
+    // A private chat turn: the patient's own AI, told where the question was asked, and no rule or category model asked.
+    expect(privatelyAsked).toHaveLength(1);
+    expect(privatelyAsked[0]).toMatchObject({ audience: 'patient', question: 'Should we reduce my levothyroxine?', history: [] });
+    expect(privatelyAsked[0].userDoc.userId).toBe('pat01');
+    expect(privatelyAsked[0].context).toMatch(/during a visit with Dr\. Test, who cannot see your answer unless the patient shares it\. Dr\. Test wrote: "Is she still on levothyroxine\?"/);
+    expect(asked).toHaveLength(0);
+    // Nothing reached the requester: their request still waits, and only the patient's own row has the answer.
+    expect((await cont(c, r.body.continue)).body.access_token).toBeUndefined();
+    const mine = (await requests())[0];
+    expect(mine).toMatchObject({ status: 'pending', replies: [], twinForm: 'pseudonymized' });
+    expect(mine.twinAsks).toEqual([sent.body.entry]);
+    expect(JSON.stringify([...cloudant.db('maia_gnap').values()])).not.toContain('6.13');
+    // A second question in the same conversation sees the first, as a chat would.
+    privately = async () => ({ text: 'Your TSH was high, so a lower dose is unlikely to be right.', model: 'patients-own-model' });
+    const second = (await ownAsk(row, 'And the TSH?', { thread: 'side-talk-01' })).body.entry;
+    expect(privatelyAsked[1].history).toEqual([
+      { role: 'user', content: 'Should we reduce my levothyroxine?' }, { role: 'assistant', content: PRIVATE_ANSWER }
+    ]);
+    // The patient keeps the second private, and shares the first.
+    expect((await shareAsk(row, second.at, false)).body).toMatchObject({ success: true, status: 'pending', entry: { keptAt: expect.any(String) } });
+    expect((await shareAsk(row, second.at, true)).body).toEqual({ success: false, error: 'DECIDED' });
+    const shared = await shareAsk(row, sent.body.entry.at, true);
+    expect(shared.body).toMatchObject({ success: true, status: 'accepted', replyOnly: true, entry: { sharedAt: new Date(clock).toISOString(), form: 'pseudonymized' } });
+    // The requester reads the question and the answer, with names replaced, and nothing of what they asked for.
     const at = (await cont(c, r.body.continue)).body.access_token;
     const got = await read(c, at);
-    expect(got.body).toMatchObject({ type: 'reply', retrievedAt: when });
-    expect(got.body.records).toBeUndefined();
-    expect(got.body.replies).toEqual([{ at: when, thread: 'side-talk-01', kind: 'twin', question: 'What was my last TSH?', answer: sent.body.entry.answer, basedOn, form: 'pseudonymized' }]);
-    expect(got.body.attribution).toMatch(/by their MAIA twin where the patient asked it a question: an AI wrote those answers from the records named, with names replaced/);
+    expect(got.body).toMatchObject({ type: 'reply' });
+    expect(got.body.replies).toEqual([{
+      at: new Date(clock).toISOString(), thread: 'side-talk-01', kind: 'twin', question: 'Should we reduce my levothyroxine?',
+      answer: PRIVATE_ANSWER.replace('Dana Okafor', 'Riley22 Merritt41'), form: 'pseudonymized'
+    }]);
+    expect(got.body.attribution).toMatch(/the patient asked it a question and chose to share the answer: an AI wrote those answers from the patient's whole record, with names replaced/);
+    expect(JSON.stringify(got.body)).not.toMatch(/Dana Okafor|lower dose/);
     expect((await viewOf(row)).body.view.response.replies).toEqual(got.body.replies);
-    // Words can follow, in the same conversation or another.
-    clock += 60 * 1000;
-    await request(server).post(`/api/user-groups/requests/${row.id}/reply`).set('x-test-user', 'pat01').send({ userId: 'pat01', text: 'It was fasting.', thread: 'side-talk-01' });
-    expect((await read(c, at)).body.replies[1]).toEqual({ at: new Date(clock).toISOString(), thread: 'side-talk-01', text: 'It was fasting.' });
-    // After the hour, the question stays and the answer is gone.
-    clock += 60 * 60 * 1000;
-    expect((await viewOf(row)).body.view.response.replies[0]).toEqual({ at: when, thread: 'side-talk-01', kind: 'twin', question: 'What was my last TSH?', answer: null });
+    // The patient's row keeps what was sent, and the shared answer stays readable after the hour.
+    expect((await requests())[0].replies).toEqual([{ at: new Date(clock).toISOString(), kind: 'twin', question: 'Should we reduce my levothyroxine?', thread: 'side-talk-01' }]);
+    clock += 2 * 60 * 60 * 1000;
+    expect((await viewOf(row)).body.view.response.replies[0].answer).toBe(got.body.replies[0].answer);
   });
 
   it('returns the patient\'s words and their twin\'s answer as the specification shows (Listing 9): change the two together', async () => {
@@ -887,15 +908,15 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     const r = await send(c, NOTE, { maia_message: 'How have you been sleeping?', maia_thread: words.thread });
     const row = (await requests())[0];
     await request(server).post(`/api/user-groups/requests/${row.id}/reply`).set('x-test-user', 'pat01').send({ userId: 'pat01', text: words.text, thread: words.thread });
-    answering = async () => ({ text: twin.answer, model: 'test-model', truncated: false });
+    privately = async () => ({ text: twin.answer, model: 'patients-own-model' });
     clock += 60 * 1000;
-    expect((await ownAsk(row, twin.question, { thread: twin.thread })).status).toBe(200);
+    const asked2 = await ownAsk(row, twin.question, { thread: twin.thread });
+    expect((await shareAsk(row, asked2.body.entry.at, true)).status).toBe(200);
     const got = (await read(c, (await cont(c, r.body.continue)).body.access_token)).body;
     expect(Object.keys(got).sort()).toEqual(Object.keys(example).sort());
     expect(got.type).toBe(example.type);
     expect(got.replies.map((e) => Object.keys(e).sort())).toEqual(example.replies.map((e) => Object.keys(e).sort()));
     expect(got.replies[1]).toMatchObject({ kind: 'twin', question: twin.question, answer: twin.answer, form: twin.form });
-    expect(Object.keys(got.replies[1].basedOn[0]).sort()).toEqual(Object.keys(twin.basedOn[0]).sort());
     expect(got.attribution).toBe(example.attribution);
   });
 
@@ -907,24 +928,83 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(parseCategoryFile(LISTS.get('pat01/Lists/lab_results.md')).every((e) => Number.isInteger(e.page))).toBe(true);
   });
 
-  it('asking the twin needs a question about records the patient has, and a request still open', async () => {
+  it('asking the twin needs the patient\'s private AI and a request of theirs still open; each answer is decided once', async () => {
     await ask(newClient(), question);
     const row = (await requests())[0];
-    expect((await ownAsk(row, 'Thanks, see you soon')).body).toEqual({ success: false, error: 'NOT_A_QUESTION' });
-    expect((await ownAsk(row, 'Which procedures have I had?')).body).toEqual({ success: false, error: 'NOTHING_ON_FILE', what: 'Procedures' });
     expect((await ownAsk(row, 'x'.repeat(1001))).status).toBe(400);
     expect((await ownAsk(row, 'What was my TSH?', { thread: 'not a name' })).status).toBe(400);
     expect((await ownAsk(row, 'What was my TSH?', {}, 'eve02')).status).toBe(404);
-    answering = async () => { throw new Error('model down'); };
-    expect((await ownAsk(row, 'What was my TSH?')).body).toEqual({ success: false, error: 'ANSWER_FAILED' });
-    // Nothing was sent, so the request still waits.
-    expect((await requests())[0]).toMatchObject({ status: 'pending', replies: [] });
+    privately = async () => { throw new Error('model down'); };
+    const quiet = console.warn;
+    console.warn = () => {};
+    try {
+      expect((await ownAsk(row, 'What was my TSH?')).body).toEqual({ success: false, error: 'ANSWER_FAILED' });
+    } finally { console.warn = quiet; }
+    privately = async () => { throw Object.assign(new Error('none'), { code: 'NO_AGENT' }); };
+    const none = await ownAsk(row, 'What was my TSH?');
+    expect(none.status).toBe(409);
+    expect(none.body).toEqual({ success: false, error: 'NO_AGENT' });
+    expect((await requests())[0]).toMatchObject({ status: 'pending', replies: [], twinAsks: [] });
+    // Sharing: one of the patient's own answers, once, on a request still open.
+    privately = async () => ({ text: PRIVATE_ANSWER, model: 'patients-own-model' });
+    const entry = (await ownAsk(row, 'What was my TSH?')).body.entry;
+    expect((await shareAsk(row, 'not-an-answer', true)).status).toBe(404);
+    expect((await shareAsk(row, entry.at, 'yes')).status).toBe(400);
+    expect((await shareAsk(row, entry.at, true, 'eve02')).status).toBe(404);
     await decide('decline');
+    expect((await shareAsk(row, entry.at, true)).body).toEqual({ success: false, error: 'NOT_OPEN' });
     expect((await ownAsk(row, 'What was my TSH?')).body).toEqual({ success: false, error: 'NOT_OPEN' });
-    // A host without a model says so.
-    await start({ answerer: false });
+    // A host without a private AI says so.
+    await start({ privateAi: false });
     await send(newClient(), NOTE, { maia_message: 'Hello' });
-    expect((await ownAsk((await requests())[0], 'What was my TSH?')).body).toEqual({ success: false, error: 'NO_ANSWERS' });
+    const off = await ownAsk((await requests())[0], 'What was my TSH?');
+    expect(off.status).toBe(503);
+    expect(off.body).toEqual({ success: false, error: 'NO_ANSWERS' });
+  });
+
+  it('a rule lets one requester ask anything: answered from the whole record, names replaced, for their key only', async () => {
+    const c = newClient();
+    const first = await ask(c, question);
+    expect(first.body.access_token).toBeUndefined();
+    const offer = (await requests())[0].explain.options.find((o) => o.anything);
+    expect(offer).toMatchObject({ kind: 'rule', label: 'Let Dr. Test ask MAIA anything' });
+    expect(offer.sentence).toBe('Dr. Test (from the device they asked from) may ask MAIA anything about my record for any purpose, with names replaced.');
+    setCards([{ ...offer.card, id: 'any1', confirmedAt: '2026-12-12T00:00:00Z' }]);
+    // When the private AI fails, the read says so, and so do both phones; the next read tries again.
+    privately = async () => { throw new Error('model down'); };
+    const failing = await ask(c, { actions: ['ask'], datatypes: ['allergies'], question: 'Any allergies?' });
+    expect((await read(c, failing.body.access_token)).status).toBe(503);
+    const failedRow = (await requests()).find((x) => x.question === 'Any allergies?');
+    expect((await viewOf(failedRow)).body.view.response).toMatchObject({ type: 'answer', failed: true, kept: false, collected: true });
+    privately = async () => ({ text: PRIVATE_ANSWER, model: 'patients-own-model' });
+    expect((await read(c, failing.body.access_token)).body.type).toBe('answer');
+    expect((await viewOf(failedRow)).body.view.response).toMatchObject({ failed: false, kept: true });
+    privatelyAsked.length = 0;
+    // Their next question is answered at once, even about something with no list on file.
+    const r = await ask(c, { actions: ['ask'], datatypes: ['procedures'], question: 'Should we reduce her levothyroxine?' });
+    expect(r.body.access_token).toBeDefined();
+    const got = await read(c, r.body.access_token);
+    expect(got.body).toMatchObject({
+      type: 'answer', question: 'Should we reduce her levothyroxine?', form: 'pseudonymized',
+      answer: PRIVATE_ANSWER.replace('Dana Okafor', 'Riley22 Merritt41'), basedOn: [{ datatype: 'everything', label: 'The whole record' }]
+    });
+    expect(got.body.attribution).toMatch(/An AI wrote this answer from the whole record, under the patient's rule that lets you ask anything/);
+    // The patient's own AI, told who asks; the category model is not used.
+    expect(privatelyAsked.at(-1)).toMatchObject({ audience: 'requester', requester: 'Dr. Test', question: 'Should we reduce her levothyroxine?' });
+    expect(asked).toHaveLength(0);
+    const row = (await requests()).find((x) => x.status === 'accepted' && x.question === 'Should we reduce her levothyroxine?');
+    expect(row.decidedBySentence).toBe(offer.sentence);
+    expect((await viewOf(row)).body.view.response).toMatchObject({ type: 'answer', kept: true, basedOn: [{ datatype: 'everything', label: 'The whole record' }] });
+    // Someone else, with another key, is asked about as before.
+    expect((await ask(newClient('client-2'), question)).body.access_token).toBeUndefined();
+    // The question that arrived before the rule, answered by the patient's hand, is answered from the whole record too.
+    const earlier = `asreq_gnap_${first.body.continue.uri.split('/').pop()}`;
+    await request(server).post(`/api/user-groups/requests/${earlier}/decision`).set('x-test-user', 'pat01').send({ userId: 'pat01', decision: 'accept' });
+    const at1 = (await cont(c, first.body.continue)).body.access_token;
+    expect((await read(c, at1)).body.basedOn).toEqual([{ datatype: 'everything', label: 'The whole record' }]);
+    // Without the rule, the one it decided can no longer be read.
+    setCards([]);
+    expect((await read(c, r.body.access_token)).status).toBe(403);
   });
 
   it('a reply to something already shared travels with it, and a closed request takes none', async () => {

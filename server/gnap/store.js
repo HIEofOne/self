@@ -101,10 +101,10 @@ export async function entryClosed(cloudant, grant, now = Date.now()) {
 
 /**
  * The patient sends something on a request (spec Step 7): their own words
- * (`{ text }`), or a question they asked their MAIA twin in front of the
- * requester (`{ kind: 'twin', question }`; the answer is held in memory by
- * the request endpoint, never written here). `thread` puts it in another
- * conversation than the request's own.
+ * (`{ text }`), or a question they asked their MAIA twin with the answer
+ * they chose to share (`{ kind: 'twin', question, answer, form }`, the
+ * answer already in the form this requester may read). `thread` puts it in
+ * another conversation than the request's own.
  *
  * On a waiting request it is the answer: the grant is approved for what the
  * patient sent alone (`replyOnly`), and nothing else from the records is
@@ -116,7 +116,7 @@ export async function addPatientEntry(cloudant, grantHandle, entry, { now = Date
   const closed = await entryClosed(cloudant, await getDoc(cloudant, `gr_${grantHandle}`), now);
   if (closed) return { ok: false, error: closed };
   const saved = entry.kind === 'twin'
-    ? { at, kind: 'twin', question: String(entry.question || '') }
+    ? { at, kind: 'twin', question: String(entry.question || ''), answer: String(entry.answer || ''), form: entry.form === 'identified' ? 'identified' : 'pseudonymized' }
     : { at, text: String(entry.text || '') };
   if (entry.thread) saved.thread = entry.thread;
   let out = { ok: false, error: 'NOT_OPEN' };

@@ -148,7 +148,7 @@ const readArtifact = async (at) => {
   const show = (text) => { out.push(text); console.log(text); };
   const missing = d.unavailable?.length ? `\nNothing to share for: ${d.unavailable.join(', ')}` : '';
   if (d.type === 'answer') {
-    show(`\n── Answer (${d.form}, ${d.model}, retrieved ${d.retrievedAt}) ──\nQ: ${d.question}\n\n${d.answer}\n\nFrom: ${d.basedOn.map((b) => `${b.label} (${b.count})`).join(', ')}${missing}\n\n${d.attribution}`);
+    show(`\n── Answer (${d.form}, ${d.model}, retrieved ${d.retrievedAt}) ──\nQ: ${d.question}\n\n${d.answer}\n\nFrom: ${d.basedOn.map((b) => (typeof b.count === 'number' ? `${b.label} (${b.count})` : b.label)).join(', ')}${missing}\n\n${d.attribution}`);
   } else if (d.type === 'records') {
     for (const p of d.records) show(`\n── ${p.label}: ${p.count} (${d.form}, retrieved ${d.retrievedAt}) ──\n${p.text || '(none in the period asked for)'}`);
     show(`${missing}\n\n${d.attribution}`);
@@ -160,7 +160,7 @@ const readArtifact = async (at) => {
   // What the patient wrote back themselves, with or in place of the records.
   for (const p of d.replies || []) {
     if (p.kind === 'twin') {
-      show(`\nThe patient asked their MAIA twin (${p.at}): ${p.question}\n${p.answer || '(its answer is no longer held)'}${p.basedOn?.length ? `\nFrom: ${p.basedOn.map((b) => `${b.label} (${b.count})`).join(', ')}` : ''}`);
+      show(`\nThe patient shared what their MAIA twin answered them (${p.at}): ${p.question}\n${p.answer || '(shared before answers were kept)'}`);
     } else show(`\nThe patient wrote (${p.at}):\n${p.text}`);
   }
   if (d.type === 'reply') show(`\n${d.attribution}`);
