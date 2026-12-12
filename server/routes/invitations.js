@@ -1,0 +1,511 @@
+/**
+ * Invitations: the patient makes a one-time link for a clinician; the clinician signs in with a passkey on this host, redeems it, and follows their own conversations with the patient's MAIA (Blinded_Notary_Spec.md Steps 1–3, Profile H).
+ *
+ * The patient's side (their session):
+ *   GET   /api/invitations?userId=            their invitations, newest first
+ *   POST  /api/invitations                    make one: { name, anything, days }
+ *   POST  /api/invitations/:id/withdraw       withdraw one, before or after it is used
+ *
+ * The clinician's side (outside /api; their own session, `clinicianId`):
+ *   POST  /gnap/invite/:token/state           open, redeemed, expired or withdrawn; nothing about the patient
+ *   POST  /gnap/clinician/passkey/register-options, …/register-verify   a new clinician
+ *   POST  /gnap/clinician/passkey/login-options,    …/login-verify      a returning one
+ *   GET   /gnap/clinician/me                  their name and the patients who invited them
+ *   POST  /gnap/clinician/logout
+ *   POST  /gnap/invite/:token/redeem          signed with this device's request key: redeem once
+ *   POST  /gnap/clinician/patients/:asId/bind signed: another device of theirs, for a patient who invited them
+ *   GET   /gnap/clinician/patients/:asId/conversations   what their own device would be told, request by request
+ *
+ * Redeeming binds the device's request key to the invitation as a GNAP
+ * client instance (gnap/instances.js), marked `invited`: the request
+ * endpoint then treats requests from it as from someone the patient
+ * invited (`verified-by-me`), with no email check. When the invitation
+ * says so, it also adds the rule the patient ticked: this person may ask
+ * MAIA anything, with real names (vocabulary v6, policies.js).
+ */
+import {
+  generateRegistrationOptions, verifyRegistrationResponse,
+  generateAuthenticationOptions, verifyAuthenticationResponse
+} from '@simplewebauthn/server';
+import { isoBase64URL } from '@simplewebauthn/server/helpers';
+import { randomBytes } from 'crypto';
+import { isFeatureEnabled } from '../edition.js';
+import { requestedUserId } from '../utils/api-guard.js';
+import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
+import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk } from '../gnap/httpsig.js';
+import {
+  INVITE_DAYS, MAX_INVITE_DAYS, MAX_INVITATIONS, INVITED_INSTANCE_DAYS, TOKEN_RE,
+  newToken, invitationIdFor, indexIdFor, newSubject, newClinicianId, clinicianCredIdFor,
+  invitationState, invitationSummary, indexInvitation
+} from '../gnap/invitations.js';
+import { normalizeCard, policySentence } from './policies.js';
+import { summaryPatientName } from '../privacyFilter.js';
+import { requestWords } from '../request-vocabulary.js';
+
+const USERS_DB = 'maia_users';
+const AS_REQUESTS_DB = 'maia_as_requests';
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const MAX_NAME = 60;
+/** The most of one clinician's requests their phone is shown (the newest). */
+const MAX_ROWS = 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const cleanName = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
+
+export default function setupInvitationRoutes(app, {
+  cloudant, gnapHooks = {}, webauthn = null, now = () => Date.now(),
+  publicBaseUrl = () => process.env.PUBLIC_APP_URL, auditLog = { logEvent: () => {} }
+} = {}) {
+  const on = () => isFeatureEnabled('gnap');
+  const saveNew = (doc) => cloudant.saveDocument(GNAP_DB, doc);
+  const base = () => String(publicBaseUrl() || `http://localhost:${process.env.PORT || 3001}`).replace(/\/$/, '');
+  const rp = () => { const u = new URL(base()); return { rpID: u.hostname, origin: u.origin, rpName: 'MAIA' }; };
+  const log = (type, details) => { try { auditLog.logEvent({ type, details }); } catch { /* audit is best-effort */ } };
+  const iso = (ms) => new Date(ms).toISOString();
+  const linkOf = (token) => `${base()}/i/${token}`;
+
+  // Real ceremonies, or a test's stand-in.
+  const wa = webauthn || {
+    registrationOptions: ({ rpID, rpName, userName, userDisplayName }) => generateRegistrationOptions({
+      rpName, rpID, userID: randomBytes(16), userName, userDisplayName, attestation: 'none',
+      // Discoverable, so a returning clinician signs in without typing a name.
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' }
+    }),
+    async verifyRegistration({ response, expectedChallenge, expectedOrigin, expectedRPID }) {
+      const v = await verifyRegistrationResponse({ response, expectedChallenge, expectedOrigin, expectedRPID, requireUserVerification: true });
+      if (!v.verified) return null;
+      return {
+        credentialId: v.registrationInfo.credential.id,
+        credentialPublicKey: isoBase64URL.fromBuffer(v.registrationInfo.credential.publicKey),
+        counter: v.registrationInfo.credential.counter || 0
+      };
+    },
+    authenticationOptions: ({ rpID }) => generateAuthenticationOptions({ rpID, userVerification: 'required', timeout: 60000 }),
+    async verifyAuthentication({ response, expectedChallenge, expectedOrigin, expectedRPID, credentialPublicKey, counter }) {
+      const v = await verifyAuthenticationResponse({
+        response, expectedChallenge, expectedOrigin, expectedRPID, requireUserVerification: true,
+        credential: { id: response.id, publicKey: isoBase64URL.toBuffer(credentialPublicKey), counter: counter || 0 }
+      });
+      return v.verified ? { newCounter: v.authenticationInfo?.newCounter ?? counter ?? 0 } : null;
+    }
+  };
+
+  // A passkey ceremony in progress: its challenge, for five minutes.
+  const challenges = new Map();
+  const keepChallenge = (entry) => {
+    for (const [k, v] of challenges) if (v.expiresAt < now()) challenges.delete(k);
+    const id = randomBytes(16).toString('base64url');
+    challenges.set(id, { ...entry, expiresAt: now() + CHALLENGE_TTL_MS });
+    return id;
+  };
+  const takeChallenge = (id) => {
+    const c = challenges.get(String(id || ''));
+    challenges.delete(String(id || ''));
+    return c && c.expiresAt >= now() ? c : null;
+  };
+
+  // Signed by the device's request key (RFC 9421), as GNAP requests are.
+  const nonceCache = createNonceCache();
+  const signedBy = (req, jwk) => verifyGnapRequest({
+    method: req.method,
+    targetUri: base() + req.originalUrl,
+    headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v])),
+    rawBody: req.rawBody || Buffer.alloc(0)
+  }, jwk, { nonceCache, now: now() });
+
+  const getUser = (userId) => cloudant.getDocument(USERS_DB, userId).catch(() => null);
+  const updateUser = async (userId, mutate) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const d = await getUser(userId);
+      if (!d) return null;
+      if (mutate(d) === false) return d;
+      try { await cloudant.saveDocument(USERS_DB, d); return d; } catch (e) { if (e?.statusCode !== 409 || attempt === 2) throw e; }
+    }
+    return null;
+  };
+  const sessionUser = (req, res) => {
+    const userId = requestedUserId(req) || req.session?.userId;
+    if (!userId || req.session?.userId !== userId) { res.status(401).json({ success: false, error: 'NOT_AUTHENTICATED' }); return null; }
+    return userId;
+  };
+  const clinicianOf = async (req) => {
+    const id = req.session?.clinicianId;
+    const c = id ? await getDoc(cloudant, `clin_${id}`) : null;
+    return c && c.type === 'gnap_clinician' ? c : null;
+  };
+  const off = (res) => res.status(404).json({ success: false, error: 'NOT_FOUND' });
+
+  // ── The patient's side ────────────────────────────────────────────────
+
+  const listOf = async (userId) => {
+    const idx = await getDoc(cloudant, indexIdFor(userId));
+    const docs = [];
+    for (const id of (idx?.ids || []).slice(-50)) {
+      const d = await getDoc(cloudant, id);
+      if (d && d.type === 'gnap_invitation' && d.userId === userId) docs.push(d);
+    }
+    return docs;
+  };
+
+  app.get('/api/invitations', async (req, res) => {
+    if (!on()) return off(res);
+    const userId = sessionUser(req, res);
+    if (!userId) return;
+    try {
+      const list = (await listOf(userId)).map((d) => ({ ...invitationSummary(d, now()), ...(d.token && invitationState(d, now()) === 'open' ? { url: linkOf(d.token) } : {}) }))
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      res.set('Cache-Control', 'no-store');
+      res.json({ success: true, invitations: list });
+    } catch (e) {
+      console.error('[invitations] list failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to load invitations' });
+    }
+  });
+
+  app.post('/api/invitations', async (req, res) => {
+    if (!on()) return off(res);
+    const userId = sessionUser(req, res);
+    if (!userId) return;
+    try {
+      const name = cleanName(req.body?.name);
+      if (!name) return res.status(400).json({ success: false, error: 'NAME_NEEDED' });
+      const days = Math.min(MAX_INVITE_DAYS, Math.max(1, Math.round(Number(req.body?.days) || INVITE_DAYS)));
+      const standing = (await listOf(userId)).filter((d) => ['open', 'redeemed'].includes(invitationState(d, now())));
+      if (standing.length >= MAX_INVITATIONS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
+      const userDoc = await getUser(userId);
+      if (!userDoc?.asId) return res.status(409).json({ success: false, error: 'NO_REQUEST_LINK' });
+      const token = newToken();
+      const doc = {
+        _id: invitationIdFor(token), type: 'gnap_invitation', userId, token, name,
+        anything: req.body?.anything !== false,
+        createdAt: iso(now()), expiresAt: iso(now() + days * DAY_MS)
+      };
+      await saveNew(doc);
+      await indexInvitation(cloudant, saveNew, userId, doc._id);
+      log('gnap_invitation_created', { userId, invitation: doc._id, anything: doc.anything, days });
+      res.json({ success: true, invitation: { ...invitationSummary(doc, now()), url: linkOf(token) } });
+    } catch (e) {
+      console.error('[invitations] create failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to make the invitation' });
+    }
+  });
+
+  app.post('/api/invitations/:id/withdraw', async (req, res) => {
+    if (!on()) return off(res);
+    const userId = sessionUser(req, res);
+    if (!userId) return;
+    try {
+      const id = String(req.params.id || '');
+      const d = id.startsWith('inv_') ? await getDoc(cloudant, id) : null;
+      if (!d || d.type !== 'gnap_invitation' || d.userId !== userId) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      const done = await updateDoc(cloudant, id, (x) => {
+        if (x.withdrawnAt) return false;
+        x.withdrawnAt = iso(now());
+        delete x.token;
+        return true;
+      });
+      // Every device it stood on stops, and so does the rule it added.
+      for (const ci of done?.instanceIds || []) {
+        await updateDoc(cloudant, `ci_${ci}`, (i) => { if (i.forgottenAt) return false; i.forgottenAt = iso(now()); return true; });
+      }
+      if (done?.subject) {
+        await updateUser(userId, (u) => {
+          const before = (u.sharingPolicies || []).length;
+          u.sharingPolicies = (u.sharingPolicies || []).filter((p) => p?.elements?.party?.invitee !== done.subject);
+          return u.sharingPolicies.length !== before;
+        });
+      }
+      log('gnap_invitation_withdrawn', { userId, invitation: id, redeemed: !!done?.redeemedAt });
+      res.json({ success: true, invitation: invitationSummary(done || d, now()) });
+    } catch (e) {
+      console.error('[invitations] withdraw failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to withdraw the invitation' });
+    }
+  });
+
+  // ── The clinician's side ──────────────────────────────────────────────
+
+  const invitationOf = async (token) => {
+    if (!TOKEN_RE.test(String(token || ''))) return null;
+    const d = await getDoc(cloudant, invitationIdFor(token));
+    return d && d.type === 'gnap_invitation' ? d : null;
+  };
+  const patientNameOf = (userDoc) => summaryPatientName(userDoc?.patientSummary) || 'the patient';
+
+  // Read-only and without the patient's name: a link checker or a preview
+  // bot that opens the page learns only whether it can still be used.
+  app.post('/gnap/invite/:token/state', async (req, res) => {
+    if (!on()) return off(res);
+    res.set('Cache-Control', 'no-store');
+    const d = await invitationOf(req.params.token).catch(() => null);
+    if (!d) return res.json({ state: 'unknown' });
+    const state = invitationState(d, now());
+    const me = req.session?.clinicianId;
+    // The clinician who redeemed it may go on to the patient.
+    if (state === 'redeemed' && me && d.clinicianId === me) {
+      const userDoc = await getUser(d.userId);
+      return res.json({ state, mine: true, asId: userDoc?.asId || null, patientName: patientNameOf(userDoc) });
+    }
+    res.json({ state });
+  });
+
+  app.post('/gnap/clinician/passkey/register-options', async (req, res) => {
+    if (!on()) return off(res);
+    const name = cleanName(req.body?.name);
+    if (!name) return res.status(400).json({ success: false, error: 'NAME_NEEDED' });
+    try {
+      const { rpID, rpName } = rp();
+      const options = await wa.registrationOptions({ rpID, rpName, userName: `${name} (MAIA clinician)`, userDisplayName: `${name} · MAIA clinician` });
+      res.json({ success: true, challengeId: keepChallenge({ type: 'register', name, challenge: options.challenge }), options });
+    } catch (e) {
+      console.error('[clinician] register options failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to start the passkey' });
+    }
+  });
+
+  app.post('/gnap/clinician/passkey/register-verify', async (req, res) => {
+    if (!on()) return off(res);
+    const c = takeChallenge(req.body?.challengeId);
+    if (!c || c.type !== 'register') return res.status(400).json({ success: false, error: 'CHALLENGE_EXPIRED' });
+    try {
+      const { rpID, origin } = rp();
+      const v = await wa.verifyRegistration({ response: req.body?.response, expectedChallenge: c.challenge, expectedOrigin: origin, expectedRPID: rpID });
+      if (!v) return res.status(400).json({ success: false, error: 'PASSKEY_FAILED' });
+      const id = newClinicianId();
+      await saveNew({
+        _id: `clin_${id}`, type: 'gnap_clinician', name: c.name, createdAt: iso(now()),
+        credentials: [{ id: v.credentialId, publicKey: v.credentialPublicKey, counter: v.counter || 0, createdAt: iso(now()) }],
+        patients: []
+      });
+      await saveNew({ _id: clinicianCredIdFor(v.credentialId), type: 'gnap_clinician_credential', clinicianId: id });
+      req.session.clinicianId = id;
+      log('gnap_clinician_registered', { clinician: id });
+      res.json({ success: true, name: c.name });
+    } catch (e) {
+      console.error('[clinician] register failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to save the passkey' });
+    }
+  });
+
+  app.post('/gnap/clinician/passkey/login-options', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const options = await wa.authenticationOptions({ rpID: rp().rpID });
+      res.json({ success: true, challengeId: keepChallenge({ type: 'login', challenge: options.challenge }), options });
+    } catch (e) {
+      console.error('[clinician] login options failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to start the passkey' });
+    }
+  });
+
+  app.post('/gnap/clinician/passkey/login-verify', async (req, res) => {
+    if (!on()) return off(res);
+    const c = takeChallenge(req.body?.challengeId);
+    if (!c || c.type !== 'login') return res.status(400).json({ success: false, error: 'CHALLENGE_EXPIRED' });
+    try {
+      const response = req.body?.response;
+      const link = response?.id ? await getDoc(cloudant, clinicianCredIdFor(response.id)) : null;
+      const clin = link ? await getDoc(cloudant, `clin_${link.clinicianId}`) : null;
+      const cred = clin?.credentials?.find((x) => x.id === response.id);
+      // A patient's own passkey for this site is not a clinician's.
+      if (!clin || !cred) return res.status(404).json({ success: false, error: 'NOT_A_CLINICIAN_PASSKEY' });
+      const { rpID, origin } = rp();
+      const v = await wa.verifyAuthentication({
+        response, expectedChallenge: c.challenge, expectedOrigin: origin, expectedRPID: rpID,
+        credentialPublicKey: cred.publicKey, counter: cred.counter
+      });
+      if (!v) return res.status(400).json({ success: false, error: 'PASSKEY_FAILED' });
+      await updateDoc(cloudant, clin._id, (d) => {
+        const x = d.credentials.find((y) => y.id === cred.id);
+        if (x) { x.counter = v.newCounter; x.usedAt = iso(now()); }
+        return true;
+      });
+      req.session.clinicianId = clin._id.slice(5);
+      res.json({ success: true, name: clin.name });
+    } catch (e) {
+      console.error('[clinician] login failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to sign in' });
+    }
+  });
+
+  app.get('/gnap/clinician/me', async (req, res) => {
+    if (!on()) return off(res);
+    res.set('Cache-Control', 'no-store');
+    const clin = await clinicianOf(req).catch(() => null);
+    if (!clin) return res.json({ signedIn: false });
+    const patients = [];
+    for (const p of clin.patients || []) {
+      const d = await getDoc(cloudant, p.invitationId);
+      if (!d || d.withdrawnAt || d.clinicianId !== clin._id.slice(5)) continue;
+      const userDoc = await getUser(p.userId);
+      if (!userDoc?.asId) continue;
+      patients.push({ asId: userDoc.asId, patientName: patientNameOf(userDoc), since: p.since });
+    }
+    res.json({ signedIn: true, name: clin.name, patients });
+  });
+
+  app.post('/gnap/clinician/logout', (req, res) => {
+    // A browser where a patient is signed in keeps the patient's session; a clinician-only one ends.
+    if (req.session && !req.session.userId && typeof req.session.destroy === 'function') {
+      return req.session.destroy(() => res.json({ success: true }));
+    }
+    if (req.session) delete req.session.clinicianId;
+    res.json({ success: true });
+  });
+
+  /** This device's request key, proved by a signature on the call that names it. */
+  const provenKey = (req) => {
+    const jwk = req.body?.key;
+    if (!isAcceptableClientKey(jwk)) return { error: 'KEY_NEEDED' };
+    const sig = signedBy(req, publicJwk(jwk));
+    return sig.ok ? { jwk: publicJwk(jwk), thumbprint: sig.thumbprint } : { error: 'BAD_SIGNATURE' };
+  };
+  /** A client instance for this device: requests from it are from the person the patient invited. */
+  const invitedInstance = async (invitation, clin, userDoc, key) => {
+    const id = randomBytes(16).toString('base64url');
+    await saveNew({
+      _id: `ci_${id}`, type: 'gnap_instance', userId: invitation.userId, asId: userDoc.asId,
+      clientKey: key.jwk, displayName: clin.name, email: null,
+      invited: { subject: invitation.subject, invitationId: invitation._id },
+      createdAt: iso(now()), expiresAt: iso(now() + INVITED_INSTANCE_DAYS * DAY_MS)
+    });
+    await updateDoc(cloudant, invitation._id, (d) => { d.instanceIds = [...(d.instanceIds || []), id].slice(-20); return true; });
+    return id;
+  };
+
+  app.post('/gnap/invite/:token/redeem', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const clin = await clinicianOf(req);
+      if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
+      const key = provenKey(req);
+      if (key.error) return res.status(400).json({ success: false, error: key.error });
+      const found = await invitationOf(req.params.token);
+      if (!found) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      const me = clin._id.slice(5);
+      const state = invitationState(found, now());
+      if (state === 'redeemed' && found.clinicianId !== me) return res.status(409).json({ success: false, error: 'ALREADY_USED' });
+      if (state === 'withdrawn' || state === 'expired') return res.status(409).json({ success: false, error: state.toUpperCase() });
+      // Once: the first clinician to save it holds it.
+      const inv = await updateDoc(cloudant, found._id, (d) => {
+        if (d.redeemedAt || d.withdrawnAt || Date.parse(d.expiresAt) < now()) return false;
+        Object.assign(d, { redeemedAt: iso(now()), clinicianId: me, subject: newSubject(), redeemerName: clin.name });
+        delete d.token;
+        return true;
+      });
+      if (!inv || inv.clinicianId !== me || inv.withdrawnAt) return res.status(409).json({ success: false, error: 'ALREADY_USED' });
+      const userDoc = await getUser(inv.userId);
+      if (!userDoc?.asId) return res.status(409).json({ success: false, error: 'NOT_AVAILABLE' });
+      const first = state === 'open';
+      if (first) {
+        await updateDoc(cloudant, clin._id, (d) => {
+          d.patients = [...(d.patients || []).filter((p) => p.invitationId !== inv._id), { userId: inv.userId, invitationId: inv._id, since: inv.redeemedAt }];
+          return true;
+        });
+        // The rule the patient ticked when inviting: they may ask anything, with real names.
+        if (inv.anything) {
+          const card = normalizeCard({
+            outcome: 'allow', enabled: true, provenance: 'user', createdFrom: 'request',
+            elements: {
+              party: { type: 'requester', invitee: inv.subject, alias: clin.name },
+              action: 'ask', purpose: 'any', scope: 'everything', filtered: false, signature: 'verified-by-me', payment: 'none'
+            }
+          });
+          if (card) {
+            const at = iso(now());
+            await updateUser(inv.userId, (u) => {
+              if ((u.sharingPolicies || []).some((p) => p?.elements?.party?.invitee === inv.subject)) return false;
+              u.sharingPolicies = [...(u.sharingPolicies || []), {
+                id: `pol_${now()}_${randomBytes(3).toString('hex')}`, ...card, authoredSentence: policySentence(card),
+                fromInvitation: inv._id, createdAt: at, updatedAt: at, confirmedAt: inv.createdAt
+              }];
+              return true;
+            });
+          }
+        }
+        log('gnap_invitation_redeemed', { userId: inv.userId, invitation: inv._id, clinician: me });
+      }
+      const instanceId = await invitedInstance(inv, clin, userDoc, key);
+      res.json({ success: true, asId: userDoc.asId, instanceId, displayName: clin.name, patientName: patientNameOf(userDoc) });
+    } catch (e) {
+      console.error('[invitations] redeem failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to use the invitation' });
+    }
+  });
+
+  /** The invitation by which this clinician stands with the patient at this address, if it still does. */
+  const standingWith = async (clin, asId) => {
+    const as = /^[0-9a-f]{32}$/.test(String(asId || '')) ? await getDoc(cloudant, `as_${asId}`) : null;
+    if (!as || as.retired) return null;
+    for (const p of [...(clin.patients || [])].reverse()) {
+      if (p.userId !== as.userId) continue;
+      const inv = await getDoc(cloudant, p.invitationId);
+      if (inv && inv.redeemedAt && !inv.withdrawnAt && inv.clinicianId === clin._id.slice(5)) return inv;
+    }
+    return null;
+  };
+
+  app.post('/gnap/clinician/patients/:asId/bind', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const clin = await clinicianOf(req);
+      if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
+      const key = provenKey(req);
+      if (key.error) return res.status(400).json({ success: false, error: key.error });
+      const inv = await standingWith(clin, req.params.asId);
+      if (!inv) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      const userDoc = await getUser(inv.userId);
+      if (!userDoc?.asId) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      const instanceId = await invitedInstance(inv, clin, userDoc, key);
+      log('gnap_clinician_device', { userId: inv.userId, invitation: inv._id, clinician: clin._id.slice(5) });
+      res.json({ success: true, asId: userDoc.asId, instanceId, displayName: clin.name, patientName: patientNameOf(userDoc) });
+    } catch (e) {
+      console.error('[clinician] bind failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to add this device' });
+    }
+  });
+
+  // What their own device would be told about each of their requests (the
+  // same view as the Mobile Preview's physician phone, gnap.js requesterView):
+  // never the patient's reasons, options, rules or private questions.
+  app.get('/gnap/clinician/patients/:asId/conversations', async (req, res) => {
+    if (!on()) return off(res);
+    res.set('Cache-Control', 'no-store');
+    try {
+      const clin = await clinicianOf(req);
+      if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
+      const inv = await standingWith(clin, req.params.asId);
+      if (!inv) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      const userDoc = await getUser(inv.userId);
+      const all = (await cloudant.getAllDocuments(AS_REQUESTS_DB).catch(() => [])) || [];
+      const theirs = all
+        .filter((r) => r?.type === 'as_request' && r.userId === inv.userId && r.route === 'gnap-direct' && r.invitee === inv.subject)
+        .sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)))
+        .slice(-MAX_ROWS);
+      const rows = [];
+      const views = {};
+      for (const r of theirs) {
+        const view = typeof gnapHooks.requesterView === 'function' ? await gnapHooks.requesterView(r, userDoc) : null;
+        if (!view) continue;
+        const told = view.state === 'waiting' ? 'pending' : view.state === 'ready' ? 'accepted' : view.state;
+        rows.push({
+          id: r._id, requester: { name: r.requester?.name || clin.name, invited: true },
+          action: r.action, resource: r.resource, purpose: r.purpose || 'any',
+          ...(Array.isArray(r.datatypes) && r.datatypes.length ? {
+            datatypes: r.datatypes, period: r.period || null, question: r.question || null,
+            what: requestWords({ datatypes: r.datatypes, period: r.period })
+          } : {}),
+          payload: r.payload || '', thread: r.thread || null, receivedAt: r.receivedAt,
+          decidedAt: told === 'pending' ? null : (r.decidedAt || null),
+          status: told, route: 'gnap-direct',
+          replies: view.state === 'ready' ? (view.response?.replies || []) : []
+        });
+        views[r._id] = view;
+      }
+      res.json({ success: true, patientName: patientNameOf(userDoc), name: clin.name, rows, views });
+    } catch (e) {
+      console.error('[clinician] conversations failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to load the conversations' });
+    }
+  });
+}

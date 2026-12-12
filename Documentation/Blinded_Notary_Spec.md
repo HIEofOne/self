@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.10 (2026-12-12). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)" or "(v0.10)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.11 (2026-12-12). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)" or "(v0.11)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -27,6 +27,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.9:** An encounter is a conversation among the requester, the patient and the patient's twin. A requester's client names the conversation, and either person may write to the other without the twin answering: the requester by a message, the patient by a reply (Section 3.2.3). The patient may also ask their twin in front of the requester, who sees the question and the answer (Section 4.3, option 7, Listing 9). Entries and answers cite the page of the patient's export they come from (Step 7, Listing 6). Adds open issues 23 to 28 (Section 8.1).
 >
 > **New in v0.10:** The patient is not a requester. When the patient asks their twin, the question goes to their own private AI with their whole record, as in their private chat with MAIA, and only the patient sees the answer; they then share it with the requester or keep it (Sections 3.2.3 and 4.3, Listing 9). A rule may name one requester by the key their client signs with, and may let that requester ask anything, answered from the whole record (Sections 3.2.1 and 4.3, option 8). Resolves open issues 23 and 24; adds open issues 29 to 32 (Section 8.1).
+>
+> **New in v0.11:** The invitation of Steps 1–3 is built under Profile H. The patient makes a one-time link, says how long it stays open, and ticks whether the person may ask anything (ticked by default). The clinician opens it, continues with a passkey on the host, and redeems it once; their requests are then from an invited user, with identified answers and no deposit, on any device they add. A rule may name that person instead of a key (Section 3.2.1, vocabulary v6). The clinician follows their own conversations on their phone. Withdrawing stops their devices, their next read and the rule it added. Resolves open issue 29 for invited users; adds open issues 33–38 (Section 8.1).
 
 ## 1. Purpose & Design Principles
 
@@ -71,7 +73,7 @@ The same protocol runs in three arrangements. They differ in who verifies what, 
 | **B. Separate Resource Server** | The Resource Server is another domain (a laboratory, a vaccine registry, an EHR), bound as in Section 3.1. | A UCAN Invocation over a delegation chain rooted in the Patient's Agent DID, verified offline (Step 7). | Bounded by the delegation's exp. A short exp and a revocation feed are REQUIRED. |
 | **H. Host-held passkey (first demonstration)** | There is no Notary. The host that runs the Patient's Agent is the passkey Relying Party for invited users, and one passkey serves every patient on that host. | As Profile A. | As Profile A. |
 
-Profile H exists so that the invitation, the request vocabulary and the patient's experience can be demonstrated before a Notary is available. It deliberately sets aside two principles of this section: the host operates a WebAuthn Relying Party, and there is no blinded log and no deposit. It issues no credential that another host would accept, so it proves only that a requester is the party who redeemed a given patient's invitation. Passkeys cannot move between Relying Party IDs, so a clinician who later uses a Notary creates a new passkey there. A Patient's Agent SHOULD therefore record an invited user as (issuer, subject identifier), so that the record survives a change of issuer.
+Profile H exists so that the invitation, the request vocabulary and the patient's experience can be demonstrated before a Notary is available. (v0.11) As built, the patient withdraws an invitation in one step, before or after it is redeemed; a withdrawn invitation stops the next request from any device bound to it, the next read of anything already granted, and the rule it added. It deliberately sets aside two principles of this section: the host operates a WebAuthn Relying Party, and there is no blinded log and no deposit. It issues no credential that another host would accept, so it proves only that a requester is the party who redeemed a given patient's invitation. Passkeys cannot move between Relying Party IDs, so a clinician who later uses a Notary creates a new passkey there. A Patient's Agent SHOULD therefore record an invited user as (issuer, subject identifier), so that the record survives a change of issuer.
 
 ## 2. System Actors & Cryptographic Anchors
 
@@ -177,6 +179,8 @@ UCAN 1.0 compares only numbers with >= and <=, so dates in pol are written as YY
 
 (v0.10) **One requester, who may ask anything.** A rule may name one requester: the key their client signs requests with (its RFC 7638 thumbprint), with the name they gave as a label. Until the invitation binds a passkey to an invited user (Steps 1–3), that key is how the Patient's Agent knows a requester again; it identifies a device, not a verified person (open issue 29). One rule can be said only of one requester: that they may ask anything. It covers a question about any category, and the answer is written by the patient's own private AI from the whole record, not only from the categories the request names (Step 7); it is pseudonymized unless the requester was invited. It is the one rule whose answer is not bounded by what a read of the same categories would release, so its sentence says so, it is offered only by name on a question from that requester (Section 4.3, option 8), and it is saved only by the patient's tap (open issue 30). In UCAN it is /record/ask with no category constraint, delegated to that requester's key.
 
+(v0.11) **The person the patient invited.** A rule may instead name an invited user: the subject identifier the Patient's Agent recorded when they redeemed the invitation (Step 3), with the name they gave as a label (vocabulary v6). It matches that person's requests from every device bound to the invitation, and no one else's, and its sentence says "(whom I invited)". A rule names exactly one of a key or a person. A request from an invited user carries both their key and their subject, and counts as verified by the patient (`verified-by-me`), the strongest identity a rule can require. When the patient ticks it on the invitation, redemption adds the rule that this person may ask anything, with real names; the patient's tick is their confirmation of it. In UCAN the audience is the DID of that subject's current key, re-delegated when a device is added.
+
 #### 3.2.2 A Request from the Requester's Own Words (v0.7)
 
 A clinician should not have to know the vocabulary. The Patient's Agent offers an endpoint that turns what a requester types (later, says) into a request in the vocabulary of Section 3.2.1. The address's discovery document names it as maia\_draft\_endpoint. The requester's software posts the words and gets back a draft, shows it to the requester, and sends it as an ordinary request only when the requester confirms.
@@ -222,11 +226,13 @@ The Patient's Agent generates a high-entropy, opaque invitation URL (e.g., https
 
 **Single use (v0.5).** An invitation can be redeemed once. Redemption is a POST made after the passkey ceremony of Step 3 succeeds; nothing before that point consumes the invitation. An invitation expires at a time the patient sets, and the patient can withdraw it before or after it is redeemed.
 
+**As built under Profile H (v0.11).** The link is /i/ followed by a 192-bit random token. The Patient's Agent finds the invitation by a hash of the token; it keeps the token itself only while the link is open, so that the patient can copy it again (open issue 33). The page the link opens shows nothing about the patient: it asks the host, by POST, only whether the invitation is open, redeemed, expired or withdrawn. When making it, the patient names the person as they know them, chooses how long the link stays open (one, seven or thirty days), and ticks whether this person may ask MAIA anything about their record, with real names; the box is ticked by default. The patient's phone shows the link with a QR code and a share control, and lists their invitations with when each was redeemed and the name the redeemer gave.
+
 ### Step 2: Opening Challenge (\[Continue with Notary Passkey\] / \[Not Yet\])
 
 The invitation landing page displays the patient's accepted Notaries and offers two actions: \[Continue with Notary Passkey\] and \[Not Yet\]. Selecting \[Not Yet\] leaves the invitation unredeemed and surfaces a copy/share control so the recipient can forward the exact link to a colleague, care coordinator, or another device before use.
 
-**Forwarding (v0.5).** Forwarding an unredeemed invitation is the only delegation an invitation provides: whoever redeems it becomes the invited user. Delegation after redemption is UCAN sub-delegation (Section 4.1). The Patient's Agent MUST show the patient when an invitation was redeemed and the name the redeemer gave, so that a forwarded invitation never changes hands silently. Under Profile H the first action reads \[Continue with passkey\] and the ceremony takes place at the host.
+**Forwarding (v0.5).** Forwarding an unredeemed invitation is the only delegation an invitation provides: whoever redeems it becomes the invited user. Delegation after redemption is UCAN sub-delegation (Section 4.1). The Patient's Agent MUST show the patient when an invitation was redeemed and the name the redeemer gave, so that a forwarded invitation never changes hands silently. Under Profile H the first action reads \[Continue with passkey\] and the ceremony takes place at the host. (v0.11) As built, \[Not yet\] shows the link with Copy and Share and changes nothing.
 
 ### Step 3: Notary Passkey Authentication & SD-JWT VC Issuance
 
@@ -239,6 +245,8 @@ Selecting \[Continue with Notary Passkey\] redirects the recipient to their chos
 The Notary verifies the user's real identity (sub\_real) and issues a key-bound SD-JWT VC (typ: "dc+sd-jwt") whose cnf.jwk claim binds it to the User's Agent did:key. Identifying claims (full\_name, npi) and role claims (role, license\_state) are encoded as selectively disclosable salted SHA-256 digests in \_sd.
 
 **What redemption binds (v0.5).** On return from the Notary, the User's Agent redeems the invitation by presenting the VC (under Profile H, the host's statement that the passkey ceremony succeeded) with proof that it holds the bound key. The Patient's Agent then records an invited user: the issuer, a subject identifier that is stable for this clinician at this Patient's Agent, the key of the User's Agent, and the name shown to the patient. Later requests from that subject are requests from an invited user (Section 1.1), including requests from a new device whose key the issuer has bound to the same subject. The subject identifier MUST NOT allow two Patient's Agents to recognize the same clinician; how a Notary provides that without learning which patient it is for is open (Section 8.1, item 5).
+
+**As built under Profile H (v0.11).** A new clinician gives their name as the patient should see it and creates one discoverable passkey at the host, with user verification; a returning clinician signs in with it, and a patient's own passkey for the same host is refused there (open issue 34). The User's Agent is the browser: it holds an Ed25519 key and redeems the invitation with a POST signed by that key (RFC 9421) that names the key, sent with the clinician's host session. The first redemption to be saved holds the invitation; any later one by another clinician is refused. The Patient's Agent then records a subject identifier, 22 random characters made for this clinician at this patient, and binds the key as a GNAP client instance marked as invited. Another device of the same clinician is added by signing in there and signing the same kind of POST; it gets its own client instance under the same subject. The clinician's phone page lists the patients who invited them and, for each, only the requests their own devices made, drawn from what the Resource Server would tell those devices: never the patient's reasons, options, rules or private questions.
 
 ### Step 4: Patient-Specific Authorization Request Endpoint (QR + Link)
 
@@ -624,13 +632,25 @@ Each item says what the problem is and what is proposed. None of the proposals i
 
 28. **(v0.9) A page points into the patient's own file.** "(p. 3)" names a page of the patient's export, which a requester cannot open. *Still open:* whether the Agent returns the page itself, under the same rule as the entry.
 
-29. **(v0.10) A key is a device, not a person.** A rule about one requester names the key their client signs with. Whoever holds that key asks as them, and the same clinician on a new device is a stranger again. The name in the rule is what they typed. *Proposed:* once the invitation binds a passkey (Steps 1–3), a rule names the invited user, and the key only for requesters who were not invited.
+29. **(v0.10) A key is a device, not a person.** A rule about one requester names the key their client signs with. Whoever holds that key asks as them, and the same clinician on a new device is a stranger again. The name in the rule is what they typed. *Proposed:* once the invitation binds a passkey (Steps 1–3), a rule names the invited user, and the key only for requesters who were not invited. *(v0.11) Resolved for invited users:* a rule may name the person the patient invited (Section 3.2.1); for anyone else it still names a key.
 
 30. **(v0.10) Asking anything draws on the whole record.** Under that rule an answer may use any record the patient's private AI finds, sensitive categories included, and names are replaced only as well as the privacy filter finds them. The requester may also ask many questions. *Still open:* whether the rule should leave out sensitive categories, or cap how many questions it answers.
 
 31. **(v0.10) The twin's private answers are kept on the host.** What the patient asks their twin, and its answers, are kept in the clear on the patient's own copy of the request, as their chat history is. *Still open:* whether to seal them to the patient's folder key, with the replies (open issue 22).
 
 32. **(v0.10) A private answer can mention the patient's own business with MAIA.** The twin answers the patient as in their chat, with their rules, requests and settings in its context, so an answer may mention them. For a question asked during a visit, the twin is told to leave them out unless the patient asks, and the patient reads the answer before sharing; names in it are replaced, and the rest leaves as written. *Still open:* whether to take them out of the context for these questions altogether, at the cost of the answer differing from the chat's.
+
+33. **(v0.11) An open link is kept on the host.** So that the patient can copy an unused link again, the Patient's Agent keeps the token while the invitation is open, and deletes it once it is redeemed or withdrawn; an expired link keeps its token but can no longer be redeemed. Anyone who can read the host's database while a link is open can redeem it. *Proposed:* keep only the hash, and show the link once when it is made.
+
+34. **(v0.11) Clinician and patient passkeys share the host.** Under Profile H both are passkeys for the same Relying Party ID, so a browser's passkey picker may offer a patient's passkey on the clinician's page, and the reverse. Each sign-in refuses the other kind, but the choice can confuse someone who is both. A Notary removes this (Step 3).
+
+35. **(v0.11) The clinician's session is the host's session.** It lasts a day, after which the clinician signs in with their passkey again; their devices keep their standing. On a browser where a patient is also signed in, it is the same session, so signing out as the patient signs the clinician out too.
+
+36. **(v0.11) The name a clinician gives is not verified.** Under Profile H the patient sees the name typed at redemption beside the name they invited, and should compare them; a forwarded link is redeemed under whatever name its holder types. A Notary credential would carry a verified name.
+
+37. **(v0.11) The rule added at redemption is saved by the host.** The patient ticked it, so it is confirmed, but the copy of the patient's rules in their own folder is written by their app and is not updated until the app next saves the rules.
+
+38. **(v0.11) An invited user's answers are not yet sealed.** Identified answers travel to the clinician's device under TLS and the key-bound token, as other answers do, but are not encrypted to the device's key. *Proposed:* seal identified answers to the key the invitation bound, as documents are sealed to the patient's folder key.
 
 ## 9. Changes from v0.4
 
@@ -691,6 +711,14 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 23 and 24 resolved; open issues 29 to 32.
 - **Section 10:** both are built in the Mobile Preview.
 
+### 9.6 Changes from v0.10 (v0.11)
+
+- **Steps 1–3:** the invitation as built under Profile H: the link, the patient's choices, \[Not yet\], the clinician's passkey at the host, redemption signed by the device's key, the subject identifier, another device, and the clinician's own conversations.
+- **Section 1.2:** withdrawing an invitation, as built.
+- **Section 3.2.1:** a rule may name the person the patient invited (vocabulary v6); their requests count as verified by the patient.
+- **Section 8.1:** open issue 29 resolved for invited users; open issues 33 to 38.
+- **Section 10:** the invitation and invited users are built.
+
 ## 10. MAIA Implementation Status
 
 As of 2026-12-12. The plan follows the order in which the parts are needed for a first demonstration.
@@ -700,9 +728,9 @@ As of 2026-12-12. The plan follows the order in which the parts are needed for a
 | GNAP authorization server, RFC 9421 key proof, key-bound tokens | Built ([group_requests.md](group_requests.md) §10). | |
 | The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server and shown with each waiting request in the patient's Requests tab, which refreshes every few seconds while it is in view. | The requester's software is told to check back every few seconds at first, but nothing is pushed to either phone. MAIA's Workbook has an optional Mobile Preview that shows each request as a conversation on the patient's phone and on the requester's phone. (v0.8) Both entry areas work there: the requester's sends a real request from typed words, and the patient's sends a reply in their own words (Section 4.3, option 6), which the Resource Server returns as in Listing 8. (v0.9) Each page of the preview is a conversation (Section 3.2.3): either person can write to the other without the twin answering, and a cited page opens the patient's file. (v0.10) The patient asks the twin privately, as in their chat, and shares each answer or keeps it (Listing 9); the patient can add the rule that lets this requester ask anything. |
 | Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | Categories chosen by hand without typing, and categories through a group. |
-| A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. | Speech, and signing in as a clinician. |
-| Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). Every answer is pseudonymized today, because no request path can yet prove an invitation; the identified form is built and tested for when one can. | Identified answers for invited users, with the invitation. Records beyond the health-record export. |
-| Single-use invitation and invited users (Profile H) | Not built. Today there is a reusable link, and a one-time code that works only through a group. | Next after the vocabulary. |
+| A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. (v0.11) An invited clinician drafts and sends the same way from their own phone page. | Speech. |
+| Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). (v0.11) Answers to an invited user are identified as Section 1.1 says; every other answer is pseudonymized. | Records beyond the health-record export. |
+| Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. A rule may name the invited person (vocabulary v6). | A Notary in place of the host (last row). |
 | Requests drafted from speech (Section 4.4) | Not built. | After the invitation. |
 | UCAN delegations and a separate Resource Server (Profile B) | Not built. | After the encounter. |
 | Notary: passkey identity provider, SD-JWT VC, blinded log, deposits | Not built. MAIA has its own returnable credit deposits on one host. | Last. |

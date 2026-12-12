@@ -64,8 +64,13 @@ export const evaluationOptionsFor = (userDoc) => ({
  *      anything: action 'ask' with scope 'everything', answered from the
  *      whole record (Blinded_Notary_Spec.md §3.2.1). Only a 'requester'
  *      card may say it, so no stored card changes meaning.
+ *   v6 (2.0.18): a 'requester' card may name the person the patient
+ *      invited (`invitee`, their identifier at this MAIA, set when they
+ *      redeem the invitation with a passkey) instead of a device key. It
+ *      matches every device they sign in from (Blinded_Notary_Spec.md
+ *      Steps 1–3). A card names one or the other, never both.
  */
-export const POLICY_VOCAB_VERSION = 5;
+export const POLICY_VOCAB_VERSION = 6;
 
 const PURPOSES = ['any', 'peer-support', 'clinical', 'research', 'public-health', 'marketing'];
 const SCOPES = ['notification-only', 'meds-allergies', 'patient-summary', 'not-sensitive', 'everything', 'ah-category', 'document'];
@@ -84,9 +89,12 @@ const ACTIONS = ['read', 'add', 'ask'];
 const SIGNATURES = ['unverified', 'verified-email', 'group-member', 'npi', 'doximity', 'verified-by-me'];
 const PAYMENTS = ['none', 'spam-deposit', 'notification-deposit', 'ai-prepay', 'sharing-payment'];
 // v5: 'requester' is one requester: the key their client signs with.
+// v6: or the person the patient invited (`invitee`).
 const PARTY_TYPES = ['anyone', 'group', 'peer', 'requester'];
 /** A JWK thumbprint (RFC 7638, SHA-256, base64url): how a requester's key is named. */
 const THUMBPRINT = /^[A-Za-z0-9_-]{43}$/;
+/** v6: an invited person's identifier at this MAIA (invitations.js newSubject). */
+const INVITEE = /^[A-Za-z0-9_-]{22}$/;
 /** v5: "ask MAIA anything" — a question answered from the whole record, said only of one requester. */
 export const isAskAnything = (card) => !!card && card.elements?.action === 'ask' && card.elements?.scope === 'everything'
   && card.elements?.party?.type === 'requester';
@@ -117,7 +125,9 @@ export const normalizeCard = (raw) => {
   // v5: a question about everything is answered from the whole record, so
   // only one named requester may be given it.
   if (action === 'ask' && e.scope === 'everything' && party.type !== 'requester') return null;
-  if (party.type === 'requester' && !THUMBPRINT.test(String(party.thumbprint || ''))) return null;
+  // One requester is named by a device key (v5) or as the person invited (v6): one of them.
+  if (party.type === 'requester'
+    && THUMBPRINT.test(String(party.thumbprint || '')) === INVITEE.test(String(party.invitee || ''))) return null;
   // v4: a categories card names at least one, each a known one, none twice.
   const categories = e.scope === 'categories' ? canonicalDatatypes(e.categories) : null;
   if (e.scope === 'categories' && (!categories || categories.length !== e.categories.length)) return null;
@@ -142,7 +152,7 @@ export const normalizeCard = (raw) => {
           alias: String(party.alias || '').slice(0, 60)
         } : {}),
         ...(party.type === 'requester' ? {
-          thumbprint: String(party.thumbprint),
+          ...(INVITEE.test(String(party.invitee || '')) ? { invitee: String(party.invitee) } : { thumbprint: String(party.thumbprint) }),
           alias: String(party.alias || '').slice(0, 60)
         } : {})
       },
@@ -167,8 +177,9 @@ export const normalizeCard = (raw) => {
     && raw.vocabVersion >= 1 && raw.vocabVersion <= POLICY_VOCAB_VERSION
     ? raw.vocabVersion : null;
   // An add card exists only from edition 3; a categories or ask card from 4;
-  // a card about one requester from 5.
-  const since = party.type === 'requester' ? 5 : (categories || action === 'ask') ? 4 : action === 'add' ? 3 : 1;
+  // a card about one requester from 5; one about a person the patient invited from 6.
+  const since = party.type === 'requester' ? (card.elements.party.invitee ? 6 : 5)
+    : (categories || action === 'ask') ? 4 : action === 'add' ? 3 : 1;
   card.vocabVersion = card.elements.signature === 'npi' ? 1
     : Math.max(since, incomingVocab ?? POLICY_VOCAB_VERSION);
   // Consent-language snapshot: the sentence for these elements as rendered
@@ -212,10 +223,14 @@ export const policySentence = (card) => {
   const who = e.party.type === 'group' ? `Anyone in ${e.party.groupName || 'the group'}`
     : e.party.type === 'peer' ? (e.party.alias || 'This member')
       : e.party.type === 'requester' ? (e.party.alias || 'This requester') : 'Anyone';
-  // v5: one requester is known by their key, not by a check of who they are.
-  const sig = e.party.type === 'requester'
+  // v5: one requester is known by their key, not by a check of who they are; v6: or as the person invited.
+  const sig = e.party.type === 'requester' && e.party.invitee ? '(whom I invited)'
+    : e.party.type === 'requester'
     ? (e.signature === 'unverified' ? '(from the device they asked from)' : `(from the device they asked from, with ${e.signature} identity or stronger)`)
-    : e.signature === 'unverified' ? '(no identity check)' : `with ${e.signature} identity or stronger`;
+    : e.signature === 'unverified' ? '(no identity check)'
+      // The top of the ladder: someone the patient invited (v6), or vouched for through a group.
+      : e.signature === 'verified-by-me' ? (e.party.type === 'anyone' ? 'I invited' : 'whom I vouched for')
+        : `with ${e.signature} identity or stronger`;
   if (e.action === 'add') return `${who} ${sig} ${addVerb(card)} ${purposeWords(e.purpose)}${paymentWords(e.payment)}.`;
   if (e.action === 'ask' && e.scope === 'everything') {
     const filtered = card.outcome === 'allow' ? (e.filtered !== false ? ', with names replaced' : ', with real names') : '';
@@ -298,6 +313,11 @@ const coveredScopes = (card) => {
   return base;
 };
 
+/** The one requester a card names: the person invited (v6) on any device, or one device key (v5). */
+const sameRequester = (cardParty, reqParty) => (cardParty.invitee
+  ? !!reqParty.invitee && reqParty.invitee === cardParty.invitee
+  : !!reqParty.thumbprint && reqParty.thumbprint === cardParty.thumbprint);
+
 /** v3: reading and adding never match each other, and no action means read
  *  (I-32). v4: a card about reading also covers asking a question — an
  *  answer discloses no more than the records it is drawn from — but a card
@@ -322,7 +342,7 @@ export const cardBlockers = (card, req) => {
     : e.party.groupId;
   if (e.party.type === 'group' && (req.party.type !== 'group' || req.party.groupId !== cardGroupId)) out.push('party');
   else if (e.party.type === 'peer' && req.party.pairwiseId !== e.party.pairwiseId) out.push('party');
-  else if (e.party.type === 'requester' && (!req.party.thumbprint || req.party.thumbprint !== e.party.thumbprint)) out.push('party');
+  else if (e.party.type === 'requester' && !sameRequester(e.party, req.party)) out.push('party');
   if (e.purpose !== 'any' && e.purpose !== req.purpose) out.push('purpose');
   // Scope subsumption (Cedar-style, downward; mirrors utils/policyCards.ts):
   // a card covers a request asking for the SAME scope or a CONTAINED one.

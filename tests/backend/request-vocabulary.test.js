@@ -1,5 +1,5 @@
 /**
- * The shared request vocabulary (vocabulary v4 and v5, Blinded_Notary_Spec.md
+ * The shared request vocabulary (vocabulary v4 to v6, Blinded_Notary_Spec.md
  * §3.2.1 and §4.3): record categories and the "ask" action in rules, a
  * request for several categories at once, and what the patient is told
  * when a request is not shared automatically. The specification, the
@@ -149,7 +149,7 @@ describe('rules, vocabulary v4', () => {
     const c = card('allow', { action: 'ask', scope: 'categories', categories: ['lab-results'], filtered: false, signature: 'verified-by-me' });
     expect(c.elements.action).toBe('ask');
     expect(normalizeCard({ ...c, vocabVersion: 1 }).vocabVersion).toBe(4);
-    expect(policySentence(c)).toBe('Anyone with verified-by-me identity or stronger may get answers from my Lab Results for clinical use, unfiltered.');
+    expect(policySentence(c)).toBe('Anyone I invited may get answers from my Lab Results for clinical use, unfiltered.');
     expect(sentenceFor(c)).toContain('may get answers from my Lab Results');
     expect(policySentence(card('ask', { action: 'ask' }))).toContain('needs my approval to get answers from my Patient Summary');
     expect(policySentence(card('deny', { action: 'ask' }))).toContain('is silently denied answers from my Patient Summary');
@@ -233,15 +233,15 @@ describe('rules, vocabulary v5: one requester, who may ask anything', () => {
     party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, action: 'ask', purpose: 'any', scope: 'everything', signature: 'unverified', ...over
   });
 
-  it('is edition 5 in the server and the browser', () => {
-    expect(POLICY_VOCAB_VERSION).toBe(5);
+  it('is edition 6 in the server and the browser (v5 cards are still understood)', () => {
+    expect(POLICY_VOCAB_VERSION).toBe(6);
     expect(CLIENT_VOCAB_VERSION).toBe(POLICY_VOCAB_VERSION);
   });
 
-  it('a requester card names a key and a name, is stamped v5, and reads as a sentence in both twins', () => {
+  it('a requester card names a key and a name, is stamped v5 or later, and reads as a sentence in both twins', () => {
     const c = anything();
     expect(c.elements.party).toEqual({ type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' });
-    expect(c.vocabVersion).toBe(5);
+    expect(c.vocabVersion).toBe(6);
     expect(normalizeCard({ ...c, vocabVersion: 4 }).vocabVersion).toBe(5);
     expect(isAskAnything(c)).toBe(true);
     expect(clientIsAskAnything(c)).toBe(true);
@@ -290,6 +290,51 @@ describe('rules, vocabulary v5: one requester, who may ask anything', () => {
     // Not on a read, and not without a key.
     expect(explainDecision([], { ...r, action: undefined }, {}, { requester: 'Dr. Lee' }).options.some((o) => o.anything)).toBe(false);
     expect(explainDecision([], { ...r, party: { type: 'anyone' } }, {}, { requester: 'Dr. Lee' }).options.some((o) => o.anything)).toBe(false);
+  });
+});
+
+describe('rules, vocabulary v6: someone the patient invited', () => {
+  const SUBJECT = 'S'.repeat(22);
+  const KEY = 'A'.repeat(43);
+  const invited = (over = {}) => card('allow', {
+    party: { type: 'requester', invitee: SUBJECT, alias: 'Dr. Lee' }, action: 'ask', purpose: 'any', scope: 'everything', filtered: false, signature: 'verified-by-me', ...over
+  });
+
+  it('names the person, not a device, is stamped v6, and reads "whom I invited" in both twins', () => {
+    const c = invited();
+    expect(c.elements.party).toEqual({ type: 'requester', invitee: SUBJECT, alias: 'Dr. Lee' });
+    expect(c.vocabVersion).toBe(6);
+    expect(isAskAnything(c)).toBe(true);
+    expect(c.authoredSentence).toBe('Dr. Lee (whom I invited) may ask MAIA anything about my record for any purpose, with real names.');
+    expect(sentenceFor(c)).toBe(c.authoredSentence);
+    // A key-named card from v5 is still understood, and still stamped v5 or later.
+    expect(card('allow', { party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, action: 'ask', purpose: 'any', scope: 'everything', signature: 'unverified' }).elements.party.thumbprint).toBe(KEY);
+  });
+
+  it('names exactly one of a person or a key', () => {
+    expect(card('allow', { party: { type: 'requester', invitee: SUBJECT, thumbprint: KEY } })).toBeNull();
+    expect(card('allow', { party: { type: 'requester', invitee: 'short' } })).toBeNull();
+  });
+
+  it('matches that person on any device, and no one else', () => {
+    const theirs = { party: { type: 'anyone', thumbprint: KEY, invitee: SUBJECT }, action: 'ask', signature: 'verified-by-me' };
+    expect(both([invited()], req(theirs)).outcome).toBe('allow');
+    // Another of their devices: another key, the same person.
+    expect(both([invited()], req({ ...theirs, party: { type: 'anyone', thumbprint: 'B'.repeat(43), invitee: SUBJECT } })).outcome).toBe('allow');
+    // Someone else, or the same key not invited.
+    expect(both([invited()], req({ ...theirs, party: { type: 'anyone', thumbprint: KEY, invitee: 'T'.repeat(22) } })).outcome).toBe('ask');
+    expect(both([invited()], req({ ...theirs, party: { type: 'anyone', thumbprint: KEY } })).outcome).toBe('ask');
+    expect(cardBlockers(invited(), req({ ...theirs, party: { type: 'anyone', thumbprint: KEY } }))).toEqual(['party']);
+  });
+
+  it('a request from them counts as verified by the patient, and offers the rule for them with real names', () => {
+    const { access } = parseAccessV2({ type: ACCESS_TYPE_V2, actions: ['ask'], datatypes: ['lab-results'], purpose: 'clinical', question: 'A1c?' });
+    const r = toPolicyRequest(access, { thumbprint: KEY, invitee: SUBJECT, verifiedEmail: true });
+    expect(r.party).toEqual({ type: 'anyone', thumbprint: KEY, invitee: SUBJECT });
+    expect(r.signature).toBe('verified-by-me');
+    const offer = explainDecision([], r, { requireConfirmed: true, asState: 'active' }, { requester: 'Dr. Lee' }).options.find((o) => o.anything);
+    expect(offer.card.elements).toMatchObject({ party: { type: 'requester', invitee: SUBJECT, alias: 'Dr. Lee' }, filtered: false, signature: 'verified-by-me' });
+    expect(offer.sentence).toBe('Dr. Lee (whom I invited) may ask MAIA anything about my record for any purpose, with real names.');
   });
 });
 
@@ -366,7 +411,7 @@ describe('telling the patient why a request was not shared, and what they can do
     expect(rule.label).toBe('Always share Lab Results with anyone I invite');
     expect(rule.card.elements).toMatchObject({ filtered: false, signature: 'verified-by-me', payment: 'none' });
     expect(rule.card.elements.action).toBeUndefined();
-    expect(rule.sentence).toBe('Anyone with verified-by-me identity or stronger may receive my Lab Results for clinical use, unfiltered.');
+    expect(rule.sentence).toBe('Anyone I invited may receive my Lab Results for clinical use, unfiltered.');
     expect(rule.broad).toBeUndefined();
     expect(x.reasons[0].sentence).toBe('None of your rules shares Lab Results with this requester.');
     expect(x.options[0]).toEqual({ kind: 'once', label: 'Answer once' });

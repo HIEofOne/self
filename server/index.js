@@ -45,6 +45,7 @@ import setupFileRoutes from './routes/files.js';
 import { getUserBucketSize } from './routes/files.js';
 import setupGroupRoutes from './routes/groups.js';
 import setupGnapRoutes from './routes/gnap.js';
+import setupInvitationRoutes from './routes/invitations.js';
 import setupGnapGroupRoutes from './routes/gnap-group.js';
 import setupGnapMemberRoutes from './routes/gnap-member.js';
 import setupRequestLogRoutes from './routes/requests-log.js';
@@ -1724,6 +1725,8 @@ Object.assign(gnapHooks, setupGnapRoutes(app, {
   // from someone a rule lets ask anything.
   privateAsk: createPrivateAsk({ cloudant, doClient, log: (m) => console.warn(m) })
 }));
+// One-time invitations to a clinician, their passkey on this host, and their own phone (spec Steps 1–3).
+setupInvitationRoutes(app, { cloudant, gnapHooks, auditLog });
 // A member's MAIA asking its groups, after the member clicks Send (P6b).
 const { pollSentRequests } = setupGnapMemberRoutes(app, { cloudant, auditLog, sendEmail: sendPlainEmail });
 // The request log for the patient's folder, and what the notices know of it (P8).

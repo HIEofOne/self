@@ -1,6 +1,6 @@
 <template>
-  <div class="mp">
-    <div class="mp__bar">
+  <div class="mp" :class="{ 'mp--live': live }">
+    <div v-if="!live" class="mp__bar">
       <div class="col">
         <div class="text-subtitle2">Mobile Preview</div>
         <div class="text-caption text-grey-7">
@@ -13,18 +13,19 @@
       </q-input>
     </div>
 
-    <div ref="stage" class="mp__stage" :style="{ height: `${stageHeight}px` }">
-      <div v-for="side in SIDES" :key="side" class="mp__col">
-        <div class="mp__who">
+    <div ref="stage" class="mp__stage" :style="live ? {} : { height: `${stageHeight}px` }">
+      <div v-for="side in sides" :key="side" class="mp__col">
+        <div v-if="!live" class="mp__who">
           <template v-if="side === 'patient'"><strong>Patient</strong> · you</template>
           <template v-else><strong>Physician</strong> · {{ askingAs }}</template>
         </div>
-        <div class="mp__fit" :style="fitStyle">
-          <div class="mp__phone" :style="phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
+        <div class="mp__fit" :style="live ? {} : fitStyle">
+          <div class="mp__phone" :style="live ? {} : phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
             <div class="mp__screen">
               <div class="mp__island"></div>
               <div class="mp__status"><span>{{ clock }}</span><span class="mp__status-icons"><q-icon name="signal_cellular_alt" /><q-icon name="wifi" /><q-icon name="battery_full" /></span></div>
               <div class="mp__appbar">
+                <a v-if="live" href="/c" class="mp__nav mp__back" aria-label="Your patients"><q-icon name="chevron_left" size="24px" /></a>
                 <div class="mp__head">
                   <div class="mp__apptitle">{{ titleOf(side) }}</div>
                   <div class="mp__appsub">{{ subtitleOf(side) }}</div>
@@ -35,9 +36,12 @@
                     <span>{{ at[side] + 1 }} of {{ pagesOf(side).length }}</span>
                     <button type="button" class="mp__nav" :disabled="at[side] >= pagesOf(side).length - 1" aria-label="Later conversation" @click="goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
                   </template>
+                  <button v-if="side === 'patient'" type="button" class="mp__nav mp__plus" aria-label="Invite a physician" @click="openInvite">
+                    <q-icon name="person_add" size="21px" />
+                  </button>
                   <button type="button" class="mp__nav mp__plus" :disabled="!canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
                     <q-icon name="add" size="22px" />
-                    <q-tooltip v-if="!canStart(side)">{{ side === 'patient' ? 'A new conversation needs a physician who can still read what you send.' : 'Asking needs your request link (Requests tab).' }}</q-tooltip>
+                    <q-tooltip v-if="!canStart(side) && !live">{{ side === 'patient' ? 'A new conversation needs a physician who can still read what you send.' : 'Asking needs your request link (Requests tab).' }}</q-tooltip>
                   </button>
                 </div>
               </div>
@@ -188,6 +192,53 @@
                 </template>
               </div>
 
+              <!-- Invite a physician: a one-time link (server/routes/invitations.js) -->
+              <div v-if="side === 'patient' && inv.open" class="mp__sheet-back mp__sheet-back--top" @click.self="inv.open = false">
+                <div class="mp__card" role="dialog" aria-label="Invite a physician">
+                  <div class="mp__card-head">
+                    <span>Invite a physician</span>
+                    <button type="button" class="mp__nav" aria-label="Close" @click="inv.open = false"><q-icon name="close" size="20px" /></button>
+                  </div>
+                  <template v-if="inv.made">
+                    <div class="mp__n mp__n--plain">Send this link to {{ inv.made.name }}. It works once: whoever opens it first and continues with a passkey holds it.</div>
+                    <img v-if="inv.qr" :src="inv.qr" class="mp__qr" alt="QR code of the invitation link" />
+                    <div class="mp__inv-link">{{ inv.made.url }}</div>
+                    <div class="mp__inv-actions">
+                      <button type="button" class="mp__chip" @click="copyInvite(inv.made.url || '')"><q-icon name="content_copy" size="16px" />{{ inv.copied ? 'Copied' : 'Copy' }}</button>
+                      <button v-if="canShare" type="button" class="mp__chip" @click="shareInvite(inv.made.url || '')"><q-icon name="ios_share" size="16px" />Share</button>
+                      <button type="button" class="mp__chip" @click="inv.made = null; inv.qr = ''">Done</button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <label class="mp__field"><span>Physician's name, as you know them</span>
+                      <input v-model="inv.name" class="mp__line" maxlength="60" placeholder="Dr. Lee Park" @keydown.enter="makeInvite" />
+                    </label>
+                    <label class="mp__tick">
+                      <input v-model="inv.anything" type="checkbox" />
+                      <span>{{ inv.name.trim() || 'They' }} may ask MAIA anything about my record, with real names.</span>
+                    </label>
+                    <div class="mp__n mp__n--plain">{{ inv.anything ? 'Their questions are answered from your whole record without asking you. You can withdraw this any time.' : 'Each of their questions waits for you. Answers you share use real names.' }}</div>
+                    <label class="mp__field"><span>The link stays open for</span>
+                      <select v-model.number="inv.days" class="mp__line"><option :value="1">1 day</option><option :value="7">7 days</option><option :value="30">30 days</option></select>
+                    </label>
+                    <div v-if="inv.anything && !sharingOn" class="mp__n mp__n--warn">Sharing is off in Sharing Policies, so their questions will wait for you until you turn it on.</div>
+                    <div v-if="inv.error" class="mp__n mp__n--error">{{ inv.error }}</div>
+                    <button type="button" class="mp__primary" :disabled="!inv.name.trim() || inv.busy" @click="makeInvite">{{ inv.busy ? 'Making the link…' : 'Make the invitation link' }}</button>
+                  </template>
+                  <div v-if="inv.list.length" class="mp__inv-list">
+                    <div class="mp__inv-title">Your invitations</div>
+                    <div v-for="i in inv.list" :key="i.id" class="mp__inv-row">
+                      <div class="mp__inv-who">
+                        <span>{{ i.name }}</span>
+                        <span class="mp__inv-state">{{ invState(i) }}</span>
+                      </div>
+                      <button v-if="i.url" type="button" class="mp__link" @click="copyInvite(i.url)">Copy link</button>
+                      <button v-if="i.state === 'open' || i.state === 'redeemed'" type="button" class="mp__link mp__link--danger" :disabled="inv.busy" @click="withdrawInvite(i)">Withdraw</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <!-- Send: to the other person, or to MAIA -->
               <div v-if="sheet[side]" class="mp__sheet-back" @click.self="sheet[side] = false">
                 <div class="mp__sheet" role="dialog" :aria-label="`Send to`">
@@ -203,7 +254,7 @@
             </div>
           </div>
         </div>
-        <div class="mp__note">{{ noteOf(side) }}</div>
+        <div v-if="!live" class="mp__note">{{ noteOf(side) }}</div>
       </div>
     </div>
     <PdfViewerModal v-model="pdf.show" :file="pdf.file || undefined" :initial-page="pdf.page" />
@@ -244,8 +295,17 @@ import {
 } from '../gnap/client';
 import { syncRequestLog } from '../utils/requestLog';
 import { useFolderPdfs } from '../composables/useFolderPdfs';
+import QRCode from 'qrcode';
 
-const props = defineProps<{ userId: string }>();
+/**
+ * `userId`: the patient's own preview of both phones. `clinicianAsId`: the
+ * live page of a clinician the patient invited (ClinicianPage.vue): their
+ * phone alone, full screen, drawn from what their own device is told
+ * (GET /gnap/clinician/patients/:asId/conversations), never from the
+ * patient's request list.
+ */
+const props = defineProps<{ userId?: string; clinicianAsId?: string }>();
+const live = computed(() => !!props.clinicianAsId);
 const emit = defineEmits<{ changed: [] }>();
 const { saveSharingPoliciesPdf } = useFolderPdfs();
 const $q = useQuasar();
@@ -260,7 +320,7 @@ interface Row {
   id: string;
   fromAlias?: string | null;
   groupName?: string | null;
-  requester?: { name?: string | null; email?: string | null; emailVerified?: boolean } | null;
+  requester?: { name?: string | null; email?: string | null; emailVerified?: boolean; invited?: boolean } | null;
   resource: string;
   action?: string;
   what?: string;
@@ -319,7 +379,7 @@ const MAX_REPLIES = 10;
 /** A token is good for an hour: after that the requester can read nothing more of a request. */
 const READ_MS = 60 * 60 * 1000;
 /** The preview's own requests are kept apart from the request page's (`/r/<asId>`). */
-const STORE = 'preview';
+const store = () => (live.value ? 'clinician' : 'preview');
 const ROW_PREFIX = 'asreq_gnap_';
 
 const rows = ref<Row[]>([]);
@@ -332,7 +392,8 @@ const error = ref('');
 const errorRow = ref('');
 const now = ref(Date.now());
 
-const q = () => `userId=${encodeURIComponent(props.userId)}`;
+const q = () => `userId=${encodeURIComponent(props.userId || '')}`;
+const sides = computed<Side[]>(() => (live.value ? ['physician'] : SIDES));
 const post = (url: string, body: Record<string, unknown> = {}) => fetch(url, {
   method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ userId: props.userId, ...body })
@@ -491,7 +552,8 @@ const basedOnWords = (list?: Array<{ label: string; count?: number }>) => (list?
   ? `From ${listWords(list.map((b) => (typeof b.count === 'number' ? `${b.label} (${b.count})` : b.label.toLowerCase())))} · ` : '');
 const namesNote = (form?: string) => (form === 'identified' ? 'real names' : 'names replaced with made-up ones');
 /** An answer or list as HTML, with each page of the source file it cites as a link: "(p. 12)". */
-const richText = (text: string) => answerToHtml(text).replace(/\bp\.\s?(\d{1,5})\b/g, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`);
+// A page of the patient's file opens only on the patient's own screen; a clinician's phone shows the page number.
+const richText = (text: string) => (live.value ? answerToHtml(text) : answerToHtml(text).replace(/\bp\.\s?(\d{1,5})\b/g, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`));
 
 // ── What the other phone shows ──────────────────────────────────────────
 /** The state on the requester's screen. Before the server says, a decided request is read from its status. */
@@ -501,6 +563,8 @@ const seen = (r: Row): RequesterView['state'] => views[r.id]?.state
 const viewKey = (r: Row) => `${r.status}:${r.replies?.length || 0}`;
 const loadView = async (r: Row | null, again = false) => {
   if (!r || !r.route) return;
+  // A clinician's page gets every view with the list.
+  if (live.value) { if (again) void load(); return; }
   const had = views[r.id]?.response;
   // An answer can still arrive until their phone has it or MAIA no longer holds it; so can the twin's answer to the patient.
   const answerDue = had?.type === 'answer' && !had.kept && (!had.collected || !!had.preparing || !!had.failed);
@@ -514,6 +578,7 @@ const loadView = async (r: Row | null, again = false) => {
 };
 /** The requests on the pages in view on either phone, and a swipe away, and the ones whose entries are there. */
 const loadViews = () => {
+  if (live.value) return;
   const want = new Set<Row>();
   for (const side of SIDES) {
     const pages = pagesOf(side);
@@ -707,6 +772,7 @@ const subtitleOf = (side: Side) => {
   const r = c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
   if (!r) return '';
   if (r.route === 'gnap-group' && r.groupName) return `Through ${r.groupName}`;
+  if (r.requester?.invited) return 'You invited them · signed in with a passkey';
   return r.requester?.emailVerified ? `Email verified · ${r.requester.email || ''}` : 'Email not verified';
 };
 /** Under each phone: what the other side is and isn't told. */
@@ -728,11 +794,20 @@ const firstPage = (pages: Conv[]) => {
   return Math.max(0, pages.length - 1);
 };
 const load = async () => {
-  if (!props.userId) return;
+  if (!props.userId && !live.value) return;
   try {
-    const res = await fetch(`/api/user-groups/requests?${q()}`, { credentials: 'include' });
+    const res = live.value
+      ? await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/conversations`, { credentials: 'include', cache: 'no-store' })
+      : await fetch(`/api/user-groups/requests?${q()}`, { credentials: 'include' });
     const d = await res.json();
     if (!res.ok || !d.success) return;
+    if (live.value) {
+      // What their own device is told about each request, with the list.
+      for (const id of Object.keys(views)) if (!d.views?.[id]) delete views[id];
+      for (const [id, v] of Object.entries(d.views || {})) views[id] = v as RequesterView;
+      if (typeof d.name === 'string') clinicianName.value = d.name;
+      d.requests = d.rows;
+    }
     const list: Row[] = ((d.requests || []) as Row[])
       .sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)))
       .slice(-MAX_ROWS);
@@ -789,7 +864,7 @@ const decide = async (r: Row, decision: 'accept' | 'decline' | 'block', only?: s
     nudge(r.id);
     await load();
     emit('changed');
-    void syncRequestLog(props.userId).catch(() => null);
+    void syncRequestLog(props.userId || '').catch(() => null);
   } catch { error.value = "That decision couldn't be saved. Try again."; errorRow.value = r.id; } finally { busyId.value = ''; }
 };
 
@@ -820,7 +895,7 @@ const saveRule = async (r: Row, o: ExplainOption) => {
     confirming.value = '';
     await decide(r, 'accept');
     const list = await (await fetch(`/api/user-policies?${q()}`, { credentials: 'include' })).json();
-    if (list.success) void saveSharingPoliciesPdf(props.userId, { cards: list.policies, asState: list.asState });
+    if (list.success) void saveSharingPoliciesPdf(props.userId || '', { cards: list.policies, asState: list.asState });
   } catch (e) {
     ruleError.value = e instanceof Error && e.message.startsWith('Policy limit') ? e.message : 'The rule couldn’t be added. Try again.';
   } finally { ruleSaving.value = false; }
@@ -828,6 +903,80 @@ const saveRule = async (r: Row, o: ExplainOption) => {
 
 // ── Send: to the other person, or to MAIA ───────────────────────────────
 const sheet = reactive<Record<Side, boolean>>({ patient: false, physician: false });
+
+// ── Inviting a physician (server/routes/invitations.js) ─────────────────
+interface Invitation { id: string; name: string; anything: boolean; state: 'open' | 'redeemed' | 'expired' | 'withdrawn'; createdAt: string; expiresAt: string; redeemedAt: string | null; redeemerName: string | null; url?: string }
+const inv = reactive({
+  open: false, name: '', anything: true, days: 7, busy: false, error: '', copied: false, qr: '',
+  made: null as Invitation | null, list: [] as Invitation[]
+});
+const sharingOn = ref(true);
+const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+const dayOf = (iso: string | null) => { try { return iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''; } catch { return ''; } };
+const invState = (i: Invitation) => (i.state === 'redeemed' ? `Accepted ${dayOf(i.redeemedAt)}${i.redeemerName && i.redeemerName !== i.name ? ` as ${i.redeemerName}` : ''}`
+  : i.state === 'open' ? `Not used yet · until ${dayOf(i.expiresAt)}` : i.state === 'expired' ? 'Expired' : 'Withdrawn');
+const loadInvites = async () => {
+  try {
+    const [l, p] = await Promise.all([
+      fetch(`/api/invitations?${q()}`, { credentials: 'include', cache: 'no-store' }).then((r) => r.json()),
+      fetch(`/api/user-policies?${q()}`, { credentials: 'include' }).then((r) => r.json()).catch(() => null)
+    ]);
+    if (l?.success) {
+      const all: Invitation[] = l.invitations || [];
+      inv.list = all.filter((i) => i.state !== 'withdrawn' && i.state !== 'expired').slice(0, 8);
+      // The link just made was accepted (or ended) while the sheet was open: show the list instead.
+      if (inv.made && all.some((i) => i.id === inv.made?.id && i.state !== 'open')) { inv.made = null; inv.qr = ''; }
+    }
+    if (p?.success) sharingOn.value = !!p.asState?.enabled;
+  } catch { /* the list is a convenience */ }
+};
+const openInvite = () => { inv.open = true; inv.error = ''; void loadInvites(); };
+const qrOf = async (url: string) => { try { return await QRCode.toDataURL(url, { margin: 1, width: 220 }); } catch { return ''; } };
+const makeInvite = async () => {
+  if (!inv.name.trim() || inv.busy) return;
+  inv.busy = true;
+  inv.error = '';
+  try {
+    const res = await fetch('/api/invitations', {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: props.userId, name: inv.name.trim(), anything: inv.anything, days: inv.days })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.success) {
+      inv.error = d.error === 'NO_REQUEST_LINK' ? 'Make your request link first (Requests tab).'
+        : d.error === 'TOO_MANY' ? 'You have too many invitations open. Withdraw one first.' : "The invitation couldn't be made. Try again.";
+      return;
+    }
+    inv.made = d.invitation;
+    inv.qr = await qrOf(d.invitation.url);
+    inv.name = '';
+    inv.anything = true;
+    void loadInvites();
+  } catch {
+    inv.error = "The invitation couldn't be made. Try again.";
+  } finally { inv.busy = false; }
+};
+const copyInvite = async (url: string) => {
+  try { await navigator.clipboard.writeText(url); inv.copied = true; setTimeout(() => { inv.copied = false; }, 2000); } catch { /* the link is on screen */ }
+};
+const shareInvite = async (url: string) => { try { await navigator.share({ title: 'MAIA invitation', url }); } catch { /* cancelled */ } };
+const withdrawInvite = (i: Invitation) => {
+  $q.dialog({
+    title: `Withdraw the invitation to ${i.name}?`,
+    message: i.state === 'redeemed'
+      ? `${i.redeemerName || i.name} can no longer ask your MAIA, and the rule it added is removed. What they already received stays with them.`
+      : 'The link stops working.',
+    cancel: true, ok: { label: 'Withdraw', color: 'negative', flat: true }
+  }).onOk(async () => {
+    inv.busy = true;
+    try {
+      await fetch(`/api/invitations/${encodeURIComponent(i.id)}/withdraw?${q()}`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: props.userId }) });
+      if (inv.made?.id === i.id) { inv.made = null; inv.qr = ''; }
+      await loadInvites();
+      void load();
+    } finally { inv.busy = false; }
+  });
+};
 interface SheetOption { key: 'person' | 'maia'; icon: string; label: string; sub: string; disabled?: boolean }
 const sheetOptions = (side: Side): SheetOption[] => {
   if (side === 'physician') {
@@ -909,7 +1058,7 @@ const afterSent = async (ch: Channel) => {
   if (ch.thread) turnTo.patient = ch.thread;
   await load();
   emit('changed');
-  void syncRequestLog(props.userId).catch(() => null);
+  void syncRequestLog(props.userId || '').catch(() => null);
 };
 const sentError = (code: string) => (
   code === 'TOO_LATE' ? 'Their hour to read has passed, so it would not reach them.'
@@ -971,7 +1120,7 @@ const shareTwin = async (x: { row: Row; a: TwinAsk }, share: boolean) => {
     viewFor.delete(x.row.id);
     await load();
     emit('changed');
-    if (share) void syncRequestLog(props.userId).catch(() => null);
+    if (share) void syncRequestLog(props.userId || '').catch(() => null);
   } catch (e) {
     shareError.value = sentError(e instanceof Error ? e.message : '');
     shareErrorKey.value = askKey(x);
@@ -987,7 +1136,8 @@ const NAME_KEY = 'maia.preview.clinician';
 const clinician = ref('Dr. Preview');
 try { clinician.value = localStorage.getItem(NAME_KEY) || 'Dr. Preview'; } catch { /* private mode */ }
 const saveClinician = () => { try { localStorage.setItem(NAME_KEY, clinician.value.trim()); } catch { /* private mode */ } };
-const askingAs = computed(() => known.value?.displayName || clinician.value.trim() || 'Dr. Preview');
+const clinicianName = ref('');
+const askingAs = computed(() => known.value?.displayName || (live.value ? clinicianName.value : clinician.value.trim()) || 'Dr. Preview');
 /** This browser's own requests, with the patient's row for each where it can tell. */
 const mine = ref<SavedRequest[]>([]);
 const rowIdOf = (m: SavedRequest) => (m.continueUri ? `${ROW_PREFIX}${m.continueUri.split('/').pop()}` : (m.row || ''));
@@ -1001,12 +1151,19 @@ const keep = (next: SavedRequest) => {
   if (i >= 0) mine.value[i] = next; else mine.value.push(next);
 };
 const setUpAsking = async () => {
+  if (live.value) {
+    // A clinician asks at the address they were invited to, with the instance their device was given.
+    asId.value = props.clinicianAsId || '';
+    known.value = await loadInstance(asId.value).catch(() => null);
+    mine.value = await loadRequests(asId.value, store()).catch(() => []);
+    return;
+  }
   try {
     const d = await (await fetch(`/api/gnap/request-link?${q()}`, { credentials: 'include' })).json();
     if (!d.success || !d.asId) return;
     asId.value = d.asId;
     known.value = await loadInstance(d.asId).catch(() => null);
-    mine.value = await loadRequests(d.asId, STORE).catch(() => []);
+    mine.value = await loadRequests(d.asId, store()).catch(() => []);
   } catch { /* asking stays off */ }
 };
 const physicianPlaceholder = computed(() => {
@@ -1070,7 +1227,7 @@ const sendAsk = async () => {
     const saved = await startRequest(asId.value, {
       name: askingAs.value, organization: '', datatype: '', purpose: 'clinical',
       message: draft.action === 'read' ? ask.typed || text : '', draft, what: draftWords(draft)
-    }, window.location.href, { verify: false, store: STORE, thread });
+    }, window.location.href, { verify: false, store: store(), thread });
     ask.text = '';
     ask.typed = '';
     ask.draft = null;
@@ -1093,7 +1250,7 @@ const sendToPatient = async () => {
     const thread = threadFor();
     const saved = await startRequest(asId.value, {
       name: askingAs.value, organization: '', datatype: 'notification-only', purpose: 'clinical', message: text.slice(0, 1000)
-    }, window.location.href, { verify: false, store: STORE, thread });
+    }, window.location.href, { verify: false, store: store(), thread });
     ask.text = '';
     ask.typed = '';
     ask.draft = null;
@@ -1208,45 +1365,54 @@ const phoneStyle = computed(() => ({ transform: `scale(${scale.value})` }));
 const timeNow = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
 const clock = ref(timeNow());
 
-let live: ReturnType<typeof setInterval> | null = null;
+let timer: ReturnType<typeof setInterval> | null = null;
 let second: ReturnType<typeof setInterval> | null = null;
 let sizes: ResizeObserver | null = null;
 onMounted(() => {
   void load();
   void setUpAsking();
-  live = setInterval(() => {
+  timer = setInterval(() => {
     if (document.visibilityState === 'visible' && !busyId.value && !ruleSaving.value && !say.busy) void load();
+    if (document.visibilityState === 'visible' && inv.open && !inv.busy) void loadInvites();
   }, LIVE_MS);
   second = setInterval(() => {
     now.value = Date.now();
     clock.value = timeNow();
     void step();
   }, 1000);
-  fit();
-  window.addEventListener('resize', fit);
+  if (!live.value) { fit(); window.addEventListener('resize', fit); }
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   // The width changes without the window's when the Workbook opens or closes beside the chat.
-  if (stage.value?.parentElement && typeof ResizeObserver !== 'undefined') {
+  if (!live.value && stage.value?.parentElement && typeof ResizeObserver !== 'undefined') {
     sizes = new ResizeObserver(fit);
     sizes.observe(stage.value.parentElement);
   }
 });
 onUnmounted(() => {
-  if (live) clearInterval(live);
+  if (timer) clearInterval(timer);
   if (second) clearInterval(second);
   window.removeEventListener('resize', fit);
   window.removeEventListener('pointermove', onMove);
   window.removeEventListener('pointerup', onUp);
   sizes?.disconnect();
 });
-watch(() => props.userId, () => {
+watch(() => [props.userId, props.clinicianAsId], () => {
   first = true; rows.value = []; asId.value = ''; mine.value = []; blank.patient = null; blank.physician = null; sourceFile = null;
   void load(); void setUpAsking();
 });
 </script>
 <style scoped>
 .mp { display: flex; flex-direction: column; padding: 16px 16px 0; }
+/* A clinician's own phone (ClinicianPage.vue): the screen is the page. */
+.mp--live { padding: 0; height: 100dvh; }
+.mp--live .mp__stage { display: block; padding: 0; height: 100%; }
+.mp--live .mp__col, .mp--live .mp__fit { display: block; height: 100%; width: 100%; }
+.mp--live .mp__phone { position: static; width: 100%; height: 100%; padding: 0; border-radius: 0; box-shadow: none; background: none; transform: none; }
+.mp--live .mp__screen { width: 100%; height: 100%; border-radius: 0; }
+.mp--live .mp__island, .mp--live .mp__status, .mp--live .mp__home { display: none; }
+.mp--live .mp__appbar { padding-top: max(10px, env(safe-area-inset-top)); }
+.mp__back { margin-left: -12px; text-decoration: none; }
 .mp__bar { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .mp__name { flex: none; width: 210px; }
 .mp__stage { flex: none; display: flex; justify-content: center; align-items: flex-start; gap: 40px; padding-top: 8px; overflow: hidden; }
@@ -1375,6 +1541,25 @@ watch(() => props.userId, () => {
 .mp__send:disabled { background: #b8c4d6; cursor: default; }
 
 /* Send: a sheet from the bottom of the screen, as iOS draws one. */
+.mp__sheet-back--top { justify-content: flex-start !important; padding-top: 64px !important; overflow-y: auto; }
+.mp__card { background: #fff; border-radius: 18px; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
+.mp__card-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 17px; }
+.mp__field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #55555c; }
+.mp__line { font: inherit; font-size: 16px; color: #1c1c1e; border: 1px solid #c9ccd3; border-radius: 10px; padding: 8px 10px; background: #fff; }
+.mp__tick { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; line-height: 1.35; }
+.mp__tick input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+.mp__primary { border: 0; border-radius: 12px; background: #1565c0; color: #fff; font: inherit; font-size: 16px; font-weight: 600; padding: 11px; cursor: pointer; }
+.mp__primary:disabled { background: #9db8dc; cursor: default; }
+.mp__qr { align-self: center; width: 180px; height: 180px; }
+.mp__inv-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; background: #f4f6f9; border-radius: 8px; padding: 8px; }
+.mp__inv-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mp__chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #c9ccd3; border-radius: 16px; background: #fff; padding: 6px 12px; font: inherit; font-size: 14px; color: #1565c0; cursor: pointer; }
+.mp__inv-list { border-top: 1px solid #e3e5ea; padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.mp__inv-title { font-size: 12px; font-weight: 600; color: #6b6b72; text-transform: uppercase; letter-spacing: 0.04em; }
+.mp__inv-row { display: flex; align-items: center; gap: 10px; }
+.mp__inv-who { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 15px; }
+.mp__inv-state { font-size: 12px; color: #6b6b72; }
+.mp__link--danger { color: #b3261e !important; }
 .mp__sheet-back { position: absolute; inset: 0; z-index: 4; background: rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; justify-content: flex-end; padding: 0 10px 30px; }
 .mp__sheet { display: flex; flex-direction: column; gap: 8px; }
 .mp__sheet-title { align-self: center; font-size: 13px; color: #fff; font-weight: 600; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }

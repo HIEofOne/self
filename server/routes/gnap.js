@@ -47,6 +47,7 @@ import {
 } from '../gnap/documents.js';
 import { GNAP_DB, getDoc, updateDoc, addPatientEntry, entryClosed } from '../gnap/store.js';
 import { issueInstance, resolveInstance } from '../gnap/instances.js';
+import { invitationStands } from '../gnap/invitations.js';
 import { attachPayment, settleGrantPayment, creditsFor, GNAP_PAYMENTS } from '../gnap/payments.js';
 import { verifyAttestation, bodySha256, COPY_SENDER_PREFIX } from '../gnap/group.js';
 import { sealTo, isX25519PublicJwk } from '../utils/sealed-box.js';
@@ -263,8 +264,12 @@ export default function setupGnapRoutes(app, {
       ...(fromMember ? { fromPairwiseId: grant.fromMember.pairwiseId, fromAlias: grant.fromMember.alias || null } : {}),
       requester: {
         name: grant.displayName || null, nameVerified: false,
-        email: grant.requester?.email || null, emailVerified: !!grant.requester?.emailVerified
+        email: grant.requester?.email || null, emailVerified: !!grant.requester?.emailVerified,
+        // Someone the patient invited, signed in with a passkey (invitations.js).
+        ...(grant.invited ? { invited: true } : {})
       },
+      // Their identifier at this MAIA: their own phone lists the requests that carry it.
+      ...(grant.invited ? { invitee: grant.invited.subject } : {}),
       action: isAddAccess(grant.access) ? 'add' : isAskAccess(grant.access) ? 'ask' : 'request',
       // A request that names record categories lists them; `formIfShared`
       // is what the patient's own "Share" would release (grants.js answerForm).
@@ -580,6 +585,9 @@ export default function setupGnapRoutes(app, {
       // instance it was given (§10.6), and it is judged at verified-email.
       const inst = parsed.clientInstance ? await resolveInstance(cloudant, req.params.asId, parsed.clientInstance, now()) : null;
       if (inst && inst.userId !== as.userId) throw new GnapError('invalid_client', 'Unknown client instance', 401);
+      // Someone the patient invited (invitations.js): only while the invitation stands.
+      const invited = inst?.invited && await invitationStands(cloudant, inst.invited.invitationId) ? inst.invited : null;
+      if (inst?.invited && !invited) throw new GnapError('invalid_client', 'Unknown client instance', 401);
       const clientKey = inst ? inst.clientKey : parsed.clientKey;
       const sig = checkSignature(req, clientKey);
       if (isAddAccess(parsed.access)) {
@@ -603,8 +611,10 @@ export default function setupGnapRoutes(app, {
         clientKey, keyThumbprint: sig.thumbprint, displayName: inst ? inst.displayName : parsed.displayName,
         message: parsed.message, access: parsed.access, origin: parsed.origin,
         ...(parsed.thread ? { thread: parsed.thread } : {}),
-        policyRequest: toPolicyRequest(parsed.access, { verifiedEmail: !!inst, thumbprint: sig.thumbprint }),
-        requester: inst ? { email: inst.email, emailVerified: true } : { email: null, emailVerified: false },
+        policyRequest: toPolicyRequest(parsed.access, { verifiedEmail: !!inst && !invited, thumbprint: sig.thumbprint, invitee: invited?.subject || null }),
+        requester: invited ? { email: null, emailVerified: false, invited: true }
+          : inst ? { email: inst.email, emailVerified: true } : { email: null, emailVerified: false },
+        ...(invited ? { invited: { subject: invited.subject, invitationId: invited.invitationId } } : {}),
         ...(inst ? { instanceId: inst._id.slice(3), recognized: true } : {}),
         state: 'pending', decision: null, silent: false, asRequestId: null,
         continueTokenHash: null, polls: 0, nextPollAt: 0,
@@ -968,6 +978,8 @@ export default function setupGnapRoutes(app, {
       const grant = await getDoc(cloudant, `gr_${tok.grant}`);
       const userDoc = await cloudant.getDocument(USERS_DB, tok.userId).catch(() => null);
       if (!grant || !userDoc || !mayStillRead(userDoc, grant)) throw new GnapError('insufficient_access', 'No longer shared', 403);
+      // A withdrawn invitation stops the next read (spec §1.2, Profile A).
+      if (grant.invited && !(await invitationStands(cloudant, grant.invited.invitationId))) throw new GnapError('insufficient_access', 'No longer shared', 403);
       // The patient answered in their own words: that is all this grant reads.
       if (grant.replyOnly) {
         log('gnap_rs_read', { grant: tok.grant, userId: tok.userId, ownWords: true });
@@ -1133,6 +1145,7 @@ export default function setupGnapRoutes(app, {
     if (reqDoc.document) return { ...view, response: { type: 'document-added', title: reqDoc.document.title || '' } };
     // Each read checks the patient's rules as they are now.
     if (!mayStillRead(userDoc, grant)) return { ...view, state: 'stopped' };
+    if (grant.invited && !(await invitationStands(cloudant, grant.invited.invitationId))) return { ...view, state: 'stopped' };
     if (grant.replyOnly) return { ...view, response: { type: 'reply', ...entriesOf(grant), attribution: entriesNote(grant) } };
 
     const access = grant.access;

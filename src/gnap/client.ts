@@ -70,14 +70,17 @@ export async function getClientKey(): Promise<ClientKey> {
 
 export interface GnapResult { status: number; body: any }
 
-async function signedCall(key: ClientKey, method: string, url: string, { body = null as unknown, token = null as string | null } = {}): Promise<GnapResult> {
+async function signedCall(
+  key: ClientKey, method: string, url: string,
+  { body = null as unknown, token = null as string | null, withSession = false } = {}
+): Promise<GnapResult> {
   const text = body ? JSON.stringify(body) : null;
   const headers: Record<string, string> = {
     ...(text ? { 'content-type': 'application/json' } : {}),
     ...(token ? { authorization: `GNAP ${token}` } : {})
   };
   const sig = await signRequest({ method, url, headers, body: text, privateKey: key.privateKey, kid: key.jwk.kid });
-  const res = await fetch(url, { method, headers: { ...headers, ...sig }, body: text, credentials: 'omit', cache: 'no-store' });
+  const res = await fetch(url, { method, headers: { ...headers, ...sig }, body: text, credentials: withSession ? 'include' : 'omit', cache: 'no-store' });
   const out = res.status === 204 ? {} : await res.json().catch(() => ({}));
   return { status: res.status, body: out };
 }
@@ -145,7 +148,7 @@ const requestsKey = (asId: string, store?: string) => (store ? `requests:${store
 // After an email check the AS gives this browser an instance_id; the next
 // request to the same link presents it instead of a new code.
 
-export interface SavedInstance { id: string; displayName: string }
+export interface SavedInstance { id: string; displayName: string; invited?: boolean }
 const instanceKey = (asId: string) => `instance:${asId}`;
 export const loadInstance = async (asId: string) => (await kvGet<SavedInstance>(instanceKey(asId))) || null;
 export const forgetInstance = (asId: string) => kvSet(instanceKey(asId), null);
@@ -153,6 +156,27 @@ const rememberInstance = async (r: SavedRequest, res: GnapResult) => {
   const id = res.body?.instance_id;
   if (typeof id === 'string' && id) await kvSet(instanceKey(r.asId), { id, displayName: r.displayName || '' }).catch(() => {});
 };
+
+// ── An invited clinician (spec Steps 1–3, server/routes/invitations.js) ──
+
+export interface InvitedDevice { asId: string; instanceId: string; displayName: string; patientName: string }
+/**
+ * Redeem an invitation, or (`asId`) add this device for a patient who
+ * invited them: signed with this browser's request key, which the call
+ * names, and sent with the clinician's session. Requests from this browser
+ * to that patient then carry the instance it gets, as someone invited.
+ */
+export async function bindInvitedDevice(how: { token: string } | { asId: string }): Promise<InvitedDevice> {
+  const key = await getClientKey();
+  const url = 'token' in how
+    ? `${location.origin}/gnap/invite/${encodeURIComponent(how.token)}/redeem`
+    : `${location.origin}/gnap/clinician/patients/${encodeURIComponent(how.asId)}/bind`;
+  const res = await signedCall(key, 'POST', url, { body: { key: key.jwk }, withSession: true });
+  if (res.status !== 200 || !res.body?.success) throw Object.assign(new Error(res.body?.error || `HTTP ${res.status}`), { code: res.body?.error || '' });
+  const d: InvitedDevice = { asId: res.body.asId, instanceId: res.body.instanceId, displayName: res.body.displayName, patientName: res.body.patientName };
+  await kvSet(instanceKey(d.asId), { id: d.instanceId, displayName: d.displayName, invited: true });
+  return d;
+}
 export const loadRequests = async (asId: string, store?: string) => (await kvGet<SavedRequest[]>(requestsKey(asId, store))) || [];
 export async function saveRequest(r: SavedRequest) {
   // A plain copy: the page hands in Vue-reactive objects, which IndexedDB
@@ -238,6 +262,8 @@ export async function startRequest(
   // start over as a first-time requester.
   if (known && res.status === 401 && res.body?.error?.code === 'invalid_client') {
     await forgetInstance(asId);
+    // Someone invited doesn't quietly become a stranger: their invitation was withdrawn.
+    if (known.invited) throw new Error('The patient withdrew your invitation, so this was not sent.');
     const named = form.name.trim() ? form : { ...form, name: known.displayName, organization: '' };
     return startRequest(asId, named, returnUrl, { verify, store, thread });
   }
@@ -303,6 +329,7 @@ export async function startDocument(asId: string, form: DocumentForm, file: File
   if (known && res.status === 401 && res.body?.error?.code === 'invalid_client') {
     await forgetInstance(asId);
     await kvSet(uploadKey(id), null);
+    if (known.invited) throw new Error('The patient withdrew your invitation, so this was not sent.');
     const named = form.name.trim() ? form : { ...form, name: known.displayName, organization: '' };
     return startDocument(asId, named, file, returnUrl);
   }
