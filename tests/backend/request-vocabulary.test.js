@@ -294,11 +294,14 @@ describe('telling the patient why a request was not shared, and what they can do
   it('someone the patient invited: the rule gives identified answers and asks for no deposit', () => {
     const x = explainDecision([], many(['lab-results'], { action: 'ask', signature: 'verified-by-me' }));
     const rule = x.options.find((o) => o.kind === 'rule');
-    expect(rule.label).toBe('Always answer questions about Lab Results for anyone I invite');
-    expect(rule.card.elements).toMatchObject({ action: 'ask', filtered: false, signature: 'verified-by-me', payment: 'none' });
-    expect(rule.sentence).toBe('Anyone with verified-by-me identity or stronger may get answers from my Lab Results for clinical use, unfiltered.');
+    // A question is offered a rule about sharing, which covers questions too.
+    expect(rule.label).toBe('Always share Lab Results with anyone I invite');
+    expect(rule.card.elements).toMatchObject({ filtered: false, signature: 'verified-by-me', payment: 'none' });
+    expect(rule.card.elements.action).toBeUndefined();
+    expect(rule.sentence).toBe('Anyone with verified-by-me identity or stronger may receive my Lab Results for clinical use, unfiltered.');
     expect(rule.broad).toBeUndefined();
-    expect(x.reasons[0].sentence).toBe('None of your rules answers questions about Lab Results for this requester.');
+    expect(x.reasons[0].sentence).toBe('None of your rules shares Lab Results with this requester.');
+    expect(x.options[0]).toEqual({ kind: 'once', label: 'Answer once' });
   });
 
   it('a requester with no identity check: the rule is marked as broad', () => {

@@ -39,13 +39,20 @@ export async function updateDoc(cloudant, id, mutate) {
  * deny-silent card (I-29). Nothing is emailed with an artifact (I-31).
  * → { grant, changed } — changed is false when the grant was not pending.
  */
-export async function recordPatientDecision(cloudant, grantHandle, decision) {
+export async function recordPatientDecision(cloudant, grantHandle, decision, { only = null } = {}) {
   let changed = false;
   const grant = await updateDoc(cloudant, `gr_${grantHandle}`, (g) => {
     changed = false;
     if (g.state !== 'pending') return false;
     changed = true;
     const at = new Date().toISOString();
+    // "Share only …": the grant is narrowed before anything is issued, so
+    // the token, the records and an answer all cover just that part.
+    if (decision === 'accept' && Array.isArray(only) && Array.isArray(g.access?.datatypes)) {
+      g.askedDatatypes = [...g.access.datatypes];
+      g.access.datatypes = g.access.datatypes.filter((d) => only.includes(d));
+      if (Array.isArray(g.policyRequest?.scopes)) g.policyRequest.scopes = [...g.access.datatypes];
+    }
     // An answer is ready: the requester may collect it at once, whatever
     // wait they were given (an hour, after many polls).
     if (decision === 'accept') {

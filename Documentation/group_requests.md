@@ -260,6 +260,7 @@ Two design disciplines (not invariants):
 | `peer-messaging` | Threads, Everyone broadcast, directory, mentors, member invites | Unlockable |
 | `vouch` | "People I vouch for" (`verified-by-me`) | Unlockable |
 | `diary`, `references`, `privacy-filter-editor` | The corresponding Workbook tabs (the PS pseudonym mapping stays core, inside Summary) | Unlockable |
+| `mobile-preview` | The Mobile Preview tab: two phone screens that show each request live, as the patient and as the requester would see it without the desktop interface | Unlockable. Off in `full`, which has no Requests tab |
 
 Admin surfaces (`/admin`, AdminUsers, AdminGroups, credits config) are unchanged in both editions.
 

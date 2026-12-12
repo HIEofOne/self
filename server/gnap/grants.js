@@ -279,7 +279,22 @@ export function uploadVerdict(userDoc, grant, tokenKind) {
 }
 
 /** Wait before the next poll: 60 s, doubling to an hour. */
-export const nextWait = (polls) => Math.min(MAX_WAIT_S, FIRST_WAIT_S * 2 ** Math.max(0, polls));
+/**
+ * Seconds a waiting client is told to wait before it continues again.
+ * Someone may be standing by for the answer, so it is asked for every 5
+ * seconds for the first two minutes and every 15 for the next three; after
+ * that, a minute, doubling to an hour.
+ */
+export const QUICK_WAIT_S = 5;
+export const QUICK_POLLS = 24;
+export const STEADY_WAIT_S = 15;
+export const STEADY_POLLS = 12;
+export const nextWait = (polls) => {
+  const n = Math.max(0, polls);
+  if (n < QUICK_POLLS) return QUICK_WAIT_S;
+  if (n < QUICK_POLLS + STEADY_POLLS) return STEADY_WAIT_S;
+  return Math.min(MAX_WAIT_S, FIRST_WAIT_S * 2 ** (n - QUICK_POLLS - STEADY_POLLS));
+};
 
 /** RFC 9635 §4.2.3 interaction hash. */
 export const interactionHash = (clientNonce, serverNonce, interactRef, grantEndpoint) =>

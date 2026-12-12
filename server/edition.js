@@ -102,6 +102,10 @@ export const FEATURES = Object.freeze({
   references: feature('References',
     'Links and reference documents you keep for your private AI.',
     null, UNLOCKABLE),
+  // Requests are a Personal AS tab, so the preview of them is too.
+  'mobile-preview': feature('Mobile Preview',
+    'Two phone screens in your Workbook that show each request live, as you and the person asking would see it on a phone.',
+    null, { full: 'off', 'personal-as': 'unlockable' }),
   'privacy-filter-editor': feature('Privacy filter editor',
     'Edit the full list of names and details that are replaced before anything is shared. Reviewing your Patient Summary\'s replacements stays part of Patient Summary.',
     null, UNLOCKABLE),

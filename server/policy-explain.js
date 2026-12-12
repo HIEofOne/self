@@ -46,10 +46,8 @@ const CLASS_WORDS = {
 
 const quote = (card) => `“${card.authoredSentence || policySentence(card)}”`;
 
-/** "shares Lab Results with", by what the request does. */
-const doesWords = (req, what) => (req.action === 'add'
-  ? 'accepts documents from'
-  : req.action === 'ask' ? `answers questions about ${what} for` : `shares ${what} with`);
+/** "shares Lab Results with", by what the request does. A question is a kind of sharing. */
+const doesWords = (req, what) => (req.action === 'add' ? 'accepts documents from' : `shares ${what} with`);
 
 /** One sentence on why an allow rule that fails a single element did not apply. */
 const nearMissSentence = (card, blocker, req) => {
@@ -67,9 +65,14 @@ const usable = (cards, requireConfirmed) =>
 
 /**
  * The rule the patient could save so that a request like this one is
- * shared without asking: the same action, purpose and payment, the scopes
- * no rule covers yet, and `party`. It goes through normalizeCard, so an
- * option is never a card the patient could not have written.
+ * shared without asking: the same purpose and payment, the scopes no rule
+ * covers yet, and `party`. It goes through normalizeCard, so an option is
+ * never a card the patient could not have written.
+ *
+ * A question is offered a rule about sharing, which covers questions too.
+ * One question can draw out most of a category, so a rule for questions
+ * alone would promise a limit it does not keep, and two kinds of rule for
+ * the same records confuse the patient (spec §4.3, open issue 12).
  */
 const ruleFor = (req, scopes, party, { invited }) => normalizeCard({
   outcome: 'allow',
@@ -78,7 +81,7 @@ const ruleFor = (req, scopes, party, { invited }) => normalizeCard({
   createdFrom: 'request',
   elements: {
     party,
-    ...(req.action && req.action !== 'read' ? { action: req.action } : {}),
+    ...(req.action === 'add' ? { action: 'add' } : {}),
     purpose: req.purpose,
     ...(req.scopes
       ? { scope: 'categories', categories: scopes }
@@ -93,9 +96,8 @@ const ruleFor = (req, scopes, party, { invited }) => normalizeCard({
 
 const alwaysLabel = (req, what, who) => (req.action === 'add'
   ? `Always accept documents from ${who}`
-  : req.action === 'ask'
-    ? `Always answer questions about ${what} for ${who}`
-    : `Always share ${what} with ${who}`);
+  : `Always share ${what} with ${who}`);
+const onceLabel = (req) => (req.action === 'add' ? 'Accept this one' : req.action === 'ask' ? 'Answer once' : 'Share once');
 
 /**
  * Explain a decision to the patient.
@@ -140,7 +142,7 @@ export function explainDecision(cards, req, opts = {}, names = {}) {
   if (byRules.outcome === 'deny') {
     // Sharing is off, and a rule would refuse this once it is on.
     reasons.push({ code: 'deny-rule', sentence: `Your rule ${quote(byRules.decidedBy)} refuses this.` });
-    return { outcome: 'ask', parts, reasons, options: [{ kind: 'once', label: 'Share once' }, { kind: 'not-now', label: 'Not now' }] };
+    return { outcome: 'ask', parts, reasons, options: [{ kind: 'once', label: onceLabel(req) }, { kind: 'not-now', label: 'Not now' }] };
   }
 
   // Rules that say to ask first.
@@ -174,7 +176,7 @@ export function explainDecision(cards, req, opts = {}, names = {}) {
     }
   }
 
-  const options = [{ kind: 'once', label: req.action === 'add' ? 'Accept this one' : 'Share once' }];
+  const options = [{ kind: 'once', label: onceLabel(req) }];
   if (uncovered.length) {
     const invited = req.signature === 'verified-by-me';
     const what = whatWords(uncovered, req);
@@ -193,7 +195,7 @@ export function explainDecision(cards, req, opts = {}, names = {}) {
     }
   }
   if (allowed.length && allowed.length < byRules.parts.length) {
-    options.push({ kind: 'less', scopes: allowed, label: `Share only ${whatWords(allowed, req)}` });
+    options.push({ kind: 'less', scopes: allowed, label: `${req.action === 'ask' ? 'Answer from' : 'Share'} only ${whatWords(allowed, req)}` });
   }
   for (const c of askRules) options.push({ kind: 'edit-rule', policyId: c.id || null, label: 'Change the rule that says to ask first', sentence: c.authoredSentence || policySentence(c) });
   options.push({ kind: 'not-now', label: 'Not now' });

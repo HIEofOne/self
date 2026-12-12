@@ -37,7 +37,9 @@ import {
   isCategoryAccess, isAskAccess, answerForm, ACCESS_TYPE, ACCESS_TYPE_V2, GRANT_TTL_MS, TOKEN_TTL_S
 } from '../gnap/grants.js';
 import { readDatatypes, availableDatatypes } from '../gnap/records.js';
-import { requestWords } from '../request-vocabulary.js';
+import { createDrafter, MAX_WORDS } from '../gnap/draft.js';
+import { requestWords, datatypeLabel, listWords } from '../request-vocabulary.js';
+import { explainDecision } from '../policy-explain.js';
 import {
   MAX_DOCUMENT_BYTES, sha256Hex, matchesDeclaredType, sealDocument, hasFolderKey, holdKeyFor,
   capExceeded, createMemoryHoldStore, KIND_WORDS
@@ -48,13 +50,15 @@ import { attachPayment, settleGrantPayment, creditsFor, GNAP_PAYMENTS } from '..
 import { verifyAttestation, bodySha256, COPY_SENDER_PREFIX } from '../gnap/group.js';
 import { sealTo, isX25519PublicJwk } from '../utils/sealed-box.js';
 import { createNotices } from '../gnap/notices.js';
-import { scopeCovers } from './policies.js';
+import { scopeCovers, evaluationOptionsFor, policySentence } from './policies.js';
 
 const USERS_DB = 'maia_users';
 const AS_REQUESTS_DB = 'maia_as_requests';
 const MAX_BODY = 64 * 1024;
 const MAX_PENDING_PER_AS = 50;
 const GRANTS_PER_IP_PER_10MIN = 30;
+/** Drafts of a request from typed or spoken words (gnap/draft.js): each may call a model. */
+const DRAFTS_PER_IP_PER_10MIN = 60;
 /** One question is answered at most this many times (each is a model call). */
 const MAX_ANSWER_CALLS = 3;
 /** A read waits this long for an answer, then says "preparing: come back". */
@@ -82,13 +86,17 @@ export default function setupGnapRoutes(app, {
   records = null,
   // Answers a question from the records a request was granted
   // (gnap/answers.js); without one, this host refuses questions.
-  answerer = null, answerWaitMs = ANSWER_WAIT_MS
+  answerer = null, answerWaitMs = ANSWER_WAIT_MS,
+  // Turns a requester's words into a request (gnap/draft.js). Without a
+  // model access key it drafts from a keyword table.
+  drafter = createDrafter()
 } = {}) {
   const recordStore = records || holds;
   const canAnswer = () => !!answerer && (typeof answerer.ready !== 'function' || answerer.ready());
   const answerJobs = new Map(); // grant handle → { form, state, result, basedOn, unavailable, promise, at }
   const nonceCache = createNonceCache();
   const ipWindow = new Map(); // ip → [timestamps]
+  const draftWindow = new Map(); // ip → [timestamps]
   const on = () => isFeatureEnabled('gnap');
   const base = () => String(publicBaseUrl() || `http://localhost:${process.env.PORT || 3001}`).replace(/\/$/, '');
   const log = (type, details) => { try { auditLog.logEvent({ type, details }); } catch { /* audit is best-effort */ } };
@@ -129,6 +137,14 @@ export default function setupGnapRoutes(app, {
     list.push(t);
     ipWindow.set(ip, list);
     return list.length > GRANTS_PER_IP_PER_10MIN;
+  };
+
+  const draftLimited = (ip) => {
+    const t = now();
+    const list = (draftWindow.get(ip) || []).filter((x) => t - x < 10 * 60 * 1000);
+    list.push(t);
+    draftWindow.set(ip, list);
+    return list.length > DRAFTS_PER_IP_PER_10MIN;
   };
 
   // ── Responses ──────────────────────────────────────────────────────────
@@ -258,6 +274,12 @@ export default function setupGnapRoutes(app, {
   };
 
   /** Decide (or re-decide) a pending grant with the current cards and act. */
+  /** The rule that decided, in the patient's words: for the patient's own list, never for the requester (I-4). */
+  const ruleSentence = (userDoc, policyId) => {
+    const c = (userDoc?.sharingPolicies || []).find((x) => x && x.id === policyId);
+    return c ? (c.authoredSentence || policySentence(c)) : null;
+  };
+
   const decideAndRespond = async (grant, userDoc, { first = false, extra = {} } = {}) => {
     const adding = isAddAccess(grant.access);
     // Adding needs a verified email first (D15): until the interaction
@@ -271,14 +293,14 @@ export default function setupGnapRoutes(app, {
     const at = new Date(now()).toISOString();
     if (d.outcome === 'allow') {
       await updateDoc(cloudant, grant._id, (g) => { g.decision = { outcome: 'allow', by: 'policy', policyId: d.policyId, at }; return true; });
-      const asRequestId = await recordRequest(grant, 'accepted', { autonomous: true, decidedAt: at });
+      const asRequestId = await recordRequest(grant, 'accepted', { autonomous: true, decidedAt: at, decidedBySentence: ruleSentence(userDoc, d.policyId) });
       await settleGrantPayment(cloudant, grant._id.slice(3), 'accepted');
       void tell.shared(userDoc, asRequestId);
       log('gnap_decided', { grant: grant._id.slice(3), userId: grant.userId, outcome: 'allow', policyId: d.policyId });
       return { status: 200, body: await tokenResponse(await getDoc(cloudant, grant._id)) };
     }
     if (d.outcome === 'deny-respond') {
-      await recordRequest(grant, 'declined', { autonomous: true, decidedAt: at });
+      await recordRequest(grant, 'declined', { autonomous: true, decidedAt: at, decidedBySentence: ruleSentence(userDoc, d.policyId) });
       await settleGrantPayment(cloudant, grant._id.slice(3), 'declined');
       log('gnap_decided', { grant: grant._id.slice(3), userId: grant.userId, outcome: 'deny', policyId: d.policyId });
       return deniedResponse(grant);
@@ -286,7 +308,7 @@ export default function setupGnapRoutes(app, {
     if (d.outcome === 'deny-silent') {
       if (first) {
         await updateDoc(cloudant, grant._id, (g) => { g.silent = true; g.decision = { outcome: 'deny-silent', by: 'policy', policyId: d.policyId, at }; return true; });
-        await recordRequest(grant, 'declined', { autonomous: true, decidedAt: at });
+        await recordRequest(grant, 'declined', { autonomous: true, decidedAt: at, decidedBySentence: ruleSentence(userDoc, d.policyId) });
         log('gnap_decided', { grant: grant._id.slice(3), userId: grant.userId, outcome: 'deny-silent', policyId: d.policyId });
       }
       return { status: 200, body: await waitResponse(await getDoc(cloudant, grant._id), extra) };
@@ -294,7 +316,9 @@ export default function setupGnapRoutes(app, {
     // ask: the patient decides in their requests list.
     if (first || !grant.asRequestId) {
       const asRequestId = await recordRequest(grant, 'pending');
-      await updateDoc(cloudant, grant._id, (g) => { g.asRequestId = asRequestId; return true; });
+      // What the patient has nothing on file for: told to the patient with the reasons (explainRequest).
+      const missing = available ? grant.access.datatypes.filter((s) => !available.has(s)) : [];
+      await updateDoc(cloudant, grant._id, (g) => { g.asRequestId = asRequestId; g.unavailable = missing; return true; });
       void tell.ask(userDoc);
     }
     return { status: 200, body: await waitResponse(await getDoc(cloudant, grant._id), extra) };
@@ -464,8 +488,33 @@ export default function setupGnapRoutes(app, {
       // MAIA's own: the access types this address takes, and whether it
       // answers questions (`actions: ["ask"]`).
       maia_access_types_supported: [ACCESS_TYPE, ACCESS_TYPE_V2],
-      maia_answers_questions: canAnswer()
+      maia_answers_questions: canAnswer(),
+      // Where a requester's own words are turned into a request to send here.
+      maia_draft_endpoint: `${base()}/gnap/as/${req.params.asId}/draft`
     });
+  });
+
+  // A requester's own words → the request they could send (spec §3.2.2).
+  // The drafter is given the words and the vocabulary, never this patient's
+  // records, rules or categories, so the reply says nothing about them: it
+  // is the same at every patient's address. Nothing is sent or recorded;
+  // the requester sends the request themselves. The words are not logged.
+  app.post('/gnap/as/:asId/draft', async (req, res, next) => {
+    if (!on()) return next();
+    cors(res);
+    try {
+      const as = await getDoc(cloudant, `as_${req.params.asId}`);
+      if (!as || as.retired) return next(); // the same 404 as any other path
+      if (draftLimited(req.ip || 'unknown')) throw new GnapError('too_many_attempts', 'Too many requests', 429);
+      const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (!text || text.length > MAX_WORDS) throw new GnapError('invalid_request', `text must be 1 to ${MAX_WORDS} characters`);
+      const d = await drafter({ text });
+      log('gnap_draft', { drafted: !!d.ok, by: d.by || null, model: d.model || null });
+      res.set('Cache-Control', 'no-store');
+      return res.json(d.ok ? { draft: d.draft, words: d.words, by: d.by } : { draft: null, reason: d.reason });
+    } catch (e) {
+      return fail(res, e);
+    }
   });
 
   app.post('/gnap/as/:asId', async (req, res, next) => {
@@ -949,6 +998,99 @@ export default function setupGnapRoutes(app, {
    * the hold is deleted. A verified sender hears Accept or Decline (no
    * PHI, not even the title — I-31); Ignore says nothing (I-29).
    */
+  /**
+   * Why a waiting request was not answered by a rule, and what the patient
+   * can do about it (policy-explain.js), from the patient's rules as they
+   * are now. For the patient only: the requester is never told any of it
+   * (I-4). Null when the request is not waiting for the patient.
+   */
+  const explainRequest = async (reqDoc, userDoc) => {
+    if (!reqDoc?.gnapGrant || reqDoc.status !== 'pending' || reqDoc.document) return null;
+    const grant = await getDoc(cloudant, `gr_${reqDoc.gnapGrant}`);
+    if (!grant?.policyRequest || grant.state !== 'pending') return null;
+    const x = explainDecision(userDoc?.sharingPolicies || [], grant.policyRequest, evaluationOptionsFor(userDoc), {
+      requester: reqDoc.fromAlias || '', group: reqDoc.groupName || ''
+    });
+    const reasons = [...x.reasons];
+    const missing = Array.isArray(grant.unavailable) ? grant.unavailable : [];
+    if (missing.length) {
+      reasons.push({
+        code: 'nothing-on-file',
+        sentence: `You have no ${listWords(missing.map(datatypeLabel))} on file, so there is nothing to share for ${missing.length > 1 ? 'them' : 'it'}.`
+      });
+    } else if (x.outcome === 'allow') {
+      // A rule added after the request arrived: the request still waits.
+      reasons.push({ code: 'arrived-first', sentence: 'Your rules would share this now, but it arrived before they did, so it waits for you.' });
+    }
+    // A rule for categories with nothing on file would change nothing now,
+    // and sharing once already shares just what there is.
+    let options = x.options.filter((o) => o.kind !== 'rule' || (o.card?.elements?.categories || [o.card?.elements?.scope]).some((s) => !missing.includes(s)));
+    if (missing.length && !options.some((o) => o.kind === 'rule')) options = options.filter((o) => o.kind !== 'less');
+    // The patient can always decide this one by hand.
+    if (!options.some((o) => o.kind === 'once')) options.unshift({ kind: 'once', label: isAskAccess(grant.access) ? 'Answer once' : 'Share once' });
+    return { reasons, options };
+  };
+
+  /**
+   * What the requester's own screen shows for a request, told to the
+   * patient (the Workbook's Mobile Preview): the state as the requester is
+   * told it, and what a read returns now. A request the patient ignored, or
+   * one a rule declined silently, still looks like waiting to them (I-29),
+   * and `silent` says so. Nothing here is logged as a requester's read, and
+   * an answer is shown only while this server still holds it in memory
+   * (answers are never written down).
+   */
+  const requesterView = async (reqDoc, userDoc) => {
+    if (!reqDoc?.gnapGrant) return null;
+    const grant = await getDoc(cloudant, `gr_${reqDoc.gnapGrant}`);
+    const status = reqDoc.status;
+    const silent = status === 'blocked' || (status === 'declined' && !!grant?.silent);
+    const state = status === 'pending' || silent ? 'waiting'
+      : status === 'accepted' ? 'ready'
+        : status === 'declined' ? 'declined'
+          : status === 'stopped' ? 'stopped'
+            : status === 'withdrawn' ? 'withdrawn' : 'expired';
+    const view = { state, silent, response: null };
+    if (state !== 'ready' || !grant || !userDoc) return view;
+    if (reqDoc.document) return { ...view, response: { type: 'document-added', title: reqDoc.document.title || '' } };
+    // Each read checks the patient's rules as they are now.
+    if (!mayStillRead(userDoc, grant)) return { ...view, state: 'stopped' };
+
+    const access = grant.access;
+    if (!isCategoryAccess(access)) {
+      const datatype = access.datatypes[0];
+      const artifact = artifactFor(userDoc, datatype);
+      return {
+        ...view,
+        response: datatype === 'notification-only' ? { type: 'notice' }
+          : artifact ? { type: 'document', datatype, text: artifact.text, attribution: ATTRIBUTION.pseudonymized }
+            : { type: 'nothing' }
+      };
+    }
+    const form = answerForm(userDoc, grant);
+    const { parts, unavailable } = await readDatatypes({ store: recordStore, userDoc, datatypes: access.datatypes, period: access.period || null, form });
+    if (!parts.length) return { ...view, response: { type: 'nothing' } };
+    const common = { form, ...(access.period ? { period: access.period } : {}), unavailable };
+    if (!isAskAccess(access)) {
+      return { ...view, response: { type: 'records', records: parts.map(({ form: _form, ...p }) => p), ...common, attribution: ATTRIBUTION[form] } };
+    }
+    const job = answerJobs.get(reqDoc.gnapGrant);
+    const held = job && job.form === form ? job : null;
+    return {
+      ...view,
+      response: {
+        type: 'answer', question: access.question, ...common,
+        basedOn: held?.basedOn || parts.map((p) => ({ datatype: p.datatype, label: p.label, count: p.count })),
+        // collected: their device has asked for the answer. kept: this server still holds it.
+        collected: (grant.answerCalls || 0) > 0,
+        preparing: held?.state === 'running',
+        ...(held?.state === 'done'
+          ? { kept: true, answer: held.result.text, model: held.result.model, attribution: ATTRIBUTION[form] + ANSWER_NOTE }
+          : { kept: false })
+      }
+    };
+  };
+
   const decideDocument = async (reqDoc, decision) => {
     if (reqDoc.status !== 'pending' || reqDoc.document?.state !== 'held') return { ok: false, error: 'NOT_WAITING' };
     const at = new Date(now()).toISOString();
@@ -1072,7 +1214,7 @@ export default function setupGnapRoutes(app, {
 
   // For groups.js: copies of group requests pulled from the relay, and the
   // patient's later decisions on them.
-  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, notices: tell };
+  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, notices: tell };
 }
 
 
