@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.7 (2026-12-11). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)" or "(v0.7)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.8 (2026-12-11). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)" or "(v0.8)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -21,6 +21,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.6:** Says what a co-located Resource Server returns for record categories and for a question, and how an answer is written (Step 7, Listing 6); says exactly what "pseudonymized" covers and when an answer is identified (Section 1.1); states the limit of a rule that allows only questions (Section 3.2.1); and adds open issues 12–17 (Section 8.1).
 >
 > **New in v0.7:** The patient is offered one kind of rule. A question is offered a rule about sharing, not a rule for questions alone (Sections 3.2.1 and 4.3). "Share less" narrows the grant itself, and the patient is told when there is nothing on file for part of a request (Section 4.3). A requester's own words are turned into a request (Section 3.2.2, Listing 7), and a waiting requester hears back within seconds (Section 4.3).
+>
+> **New in v0.8:** The patient may answer a request in their own words. On a waiting request the reply is the whole answer and nothing from the records is released; on a request already shared it travels with what is read (Section 4.3, Step 7, Listing 8). Adds open issues 21 and 22 (Section 8.1).
 
 ## 1. Purpose & Design Principles
 
@@ -282,6 +284,7 @@ No Passkey or Notary interaction occurs in this step. The User's Agent wraps the
 - *ask* returns one answer and never the entries. The answer is written by a language model that the patient's host runs. The model is given only the granted categories, within the period, in the form the requester may see, and the question; it has no tools and no access to the rest of the record. The answer names the entries it rests on and says so when the records do not answer the question. It is marked as written by an AI.
 - An answer that takes long returns 202 with a wait, and is collected on a later read. An answer is kept in memory for the token's lifetime and is not stored. A question is answered at most three times.
 - A separate Resource Server (Profile B) returns its own format, for example FHIR resources, for the same categories.
+- (v0.8) *The patient's own words.* The patient may write to the requester (Section 4.3). A reply to a waiting request approves the grant for the reply alone: the read returns only what the patient wrote (Listing 8), never the entries or an answer from them, whatever the request asked for. A reply to a request already shared is added to the read as a replies member beside the records or the answer. A reply is the patient's statement, not a record, and is marked as such. It leaves the same way as everything else: from the Resource Server, to the key the grant is bound to. Under Profile A a request takes at most ten replies of at most 1,000 characters, and none once the requester can no longer read.
 
 *Listing 6: What a co-located Resource Server returns for read, and for ask (v0.6).*
 
@@ -312,6 +315,19 @@ No Passkey or Notary interaction occurs in this step. The User's Agent wraps the
   "truncated": false,
   "model": "qwen3.8-max",
   "attribution": "Released by the patient's MAIA under the patient's sharing rules. Names are replaced with made-up ones. An AI wrote this answer from the records named here; check it against them before relying on it."
+}
+```
+
+*Listing 8: What a co-located Resource Server returns when the patient answered a waiting request in their own words (v0.8).*
+
+```json
+{
+  "type": "reply",
+  "replies": [
+    { "at": "2026-12-11T12:00:00.000Z", "text": "It was normal in August. I can bring the report." }
+  ],
+  "retrievedAt": "2026-12-11T12:00:05.000Z",
+  "attribution": "Written by the patient, in their own words. Nothing here comes from the records."
 }
 ```
 
@@ -391,6 +407,8 @@ A request that no rule allows is not refused. It waits for the patient. Whether 
 - **The patient's options.** (1) Share once. (2) Always share these categories with this requester. (3) Always share these categories with anyone I invite. (4) Share less: only the part the rules already allow. (5) Not now.
 
   (v0.7) "Always" adds the rule and shares the waiting request in one step, after the patient has read the rule as a sentence. "Share less" narrows the grant before anything is issued, so the token, the records and an answer cover only that part, and the requester sees exactly what was granted. When the patient has nothing on file for part of a request, the patient is told so, and no rule is offered for that part.
+
+  (v0.8) (6) Reply in my own words. The patient types an answer, and that is what the requester receives: the request is answered, nothing from the records is released, and no rule is added. The requester is told the words are the patient's own (Step 7, Listing 8). The patient may also add words to a request that was already shared, while the requester can still read it.
 
 - **Options are computed, not generated.** Each "always" option is the smallest rule that would have allowed this request: the same purpose, the categories no rule yet covers, and this requester or this kind of requester. (v0.7) The rule is always one that shares the categories (read), also when the request was a question: an answer can draw out most of a category (open issue 12), so a rule for questions alone would promise the patient a limit it does not keep, and two kinds of rule for the same records proved confusing in testing. It is a deterministic function of the request and the rules. A language model may explain an option, but it MUST NOT author or choose one. The option is shown to the patient as a sentence and takes effect only when the patient confirms it.
 
@@ -573,6 +591,10 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 12–17.
 - **Section 10:** the request endpoint accepts the vocabulary, and the co-located Resource Server serves categories and answers.
 
+21. **(v0.8) The patient's own words are a statement, not a record.** A reply is typed by the patient, is checked against nothing, and may say more or less than the records do. The response marks it, but a requester's software could store it beside record data. *Proposed:* a separate Resource Server (Profile B) carries a patient's statement as its own resource type, never as an observation.
+
+22. **(v0.8) Replies are kept by the host in the clear.** Until the request is removed, the patient's words are stored with it, as the requester's question and message are, and the patient's folder log keeps them. They are not sealed to the patient's folder key. *Still open:* whether to seal them, as documents others add are sealed.
+
 ### 9.2 Changes from v0.6 (v0.7)
 
 - **Sections 3.2.1 and 4.3:** the patient is offered one kind of rule, about sharing, also for a question.
@@ -582,6 +604,13 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 18 to 20.
 - **Section 10:** the reasons and options are shown to the patient; drafting from typed words; a preview of both phones.
 
+### 9.3 Changes from v0.7 (v0.8)
+
+- **Section 4.3:** a sixth option, a reply in the patient's own words.
+- **Step 7 and Listing 8 (new):** what the Resource Server returns for a reply, alone or beside records or an answer.
+- **Section 8.1:** open issues 21 and 22.
+- **Section 10:** the reply is built; the preview of both phones is a conversation that both sides can type into.
+
 ## 10. MAIA Implementation Status
 
 As of 2026-12-11. The plan follows the order in which the parts are needed for a first demonstration.
@@ -589,7 +618,7 @@ As of 2026-12-11. The plan follows the order in which the parts are needed for a
 | **Part** | **In MAIA today** | **Planned** |
 |---|---|---|
 | GNAP authorization server, RFC 9421 key proof, key-bound tokens | Built ([group_requests.md](group_requests.md) §10). | |
-| The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server and shown with each waiting request in the patient's Requests tab, which refreshes every few seconds while it is in view. | The requester's software is told to check back every few seconds at first, but nothing is pushed to either phone. MAIA's Workbook has an optional Mobile Preview that shows each request as the patient's phone and the requester's phone would show it. |
+| The patient's rules, evaluated deterministically | Built. Rules can name categories and the ask command. Why a request was not automatic, and the options of Section 4.3, are computed on the server and shown with each waiting request in the patient's Requests tab, which refreshes every few seconds while it is in view. | The requester's software is told to check back every few seconds at first, but nothing is pushed to either phone. MAIA's Workbook has an optional Mobile Preview that shows each request as a conversation on the patient's phone and on the requester's phone. (v0.8) Both entry areas work there: the requester's sends a real request from typed words, and the patient's sends a reply in their own words (Section 4.3, option 6), which the Resource Server returns as in Listing 8. |
 | Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | Categories chosen by hand without typing, and categories through a group. |
 | A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. | Speech, and signing in as a clinician. |
 | Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). Every answer is pseudonymized today, because no request path can yet prove an invitation; the identified form is built and tested for when one can. | Identified answers for invited users, with the invitation. Records beyond the health-record export. |

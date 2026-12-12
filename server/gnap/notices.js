@@ -367,7 +367,12 @@ export function requestEvents(requests) {
       continue;
     }
     const part = Array.isArray(r.sharedDatatypes) ? { only: requestWords({ datatypes: r.sharedDatatypes }) } : {};
-    if (r.status === 'accepted') add('shared', r.decidedAt, { by: r.autonomous ? 'rule' : 'you', ...part });
+    // What the patient wrote back in their own words: theirs, so the folder keeps it. A request
+    // answered that way alone shared nothing from the records.
+    (Array.isArray(r.replies) ? r.replies : []).forEach((p, i) => {
+      if (p?.at) events.push({ id: `${r._id}:replied:${i}`, at: p.at, type: 'replied', ...base, reply: String(p.text || '') });
+    });
+    if (r.status === 'accepted' && !r.replyOnly) add('shared', r.decidedAt, { by: r.autonomous ? 'rule' : 'you', ...part });
     if (r.status === 'declined') add('declined', r.decidedAt, { by: r.autonomous ? 'rule' : 'you' });
     if (r.status === 'blocked') add('ignored', r.decidedAt, { by: 'you' });
     if (r.status === 'stopped') { add('shared', r.decidedAt, { by: r.autonomous ? 'rule' : 'you' }); add('stopped', r.stoppedAt); }

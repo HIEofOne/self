@@ -108,6 +108,12 @@ export interface SavedRequest {
   document?: DocumentDescriptor;
   /** Set when this request names record categories: what was asked, as it was sent. */
   draft?: Draft;
+  /** The list this request is saved in, when not the request page's own. */
+  store?: string;
+  /** When this device read the answer (the Mobile Preview reads each one once). */
+  collectedAt?: number;
+  /** The patient's row for this request, where the Mobile Preview had to work it out (a rule answered at once). */
+  row?: string;
 }
 
 /** A request drafted from the requester's own words: a v2 access object, less its purpose. */
@@ -130,7 +136,8 @@ export async function draftRequest(asId: string, text: string): Promise<DraftRep
   return body as DraftReply;
 }
 
-const requestsKey = (asId: string) => `requests:${asId}`;
+/** `store` keeps a second list apart from the request page's own, e.g. the Mobile Preview's. */
+const requestsKey = (asId: string, store?: string) => (store ? `requests:${store}:${asId}` : `requests:${asId}`);
 
 // ── Recognition (§10.6) ──────────────────────────────────────────────────
 // After an email check the AS gives this browser an instance_id; the next
@@ -144,15 +151,15 @@ const rememberInstance = async (r: SavedRequest, res: GnapResult) => {
   const id = res.body?.instance_id;
   if (typeof id === 'string' && id) await kvSet(instanceKey(r.asId), { id, displayName: r.displayName || '' }).catch(() => {});
 };
-export const loadRequests = async (asId: string) => (await kvGet<SavedRequest[]>(requestsKey(asId))) || [];
+export const loadRequests = async (asId: string, store?: string) => (await kvGet<SavedRequest[]>(requestsKey(asId, store))) || [];
 export async function saveRequest(r: SavedRequest) {
   // A plain copy: the page hands in Vue-reactive objects, which IndexedDB
   // can't clone (and a token the AS just issued must not be lost to that).
   const plain: SavedRequest = JSON.parse(JSON.stringify(r));
-  const all = await loadRequests(plain.asId);
+  const all = await loadRequests(plain.asId, plain.store);
   const i = all.findIndex((x) => x.id === plain.id);
   if (i >= 0) all[i] = plain; else all.push(plain);
-  await kvSet(requestsKey(plain.asId), all);
+  await kvSet(requestsKey(plain.asId, plain.store), all);
 }
 
 /** Apply a grant or continue response to the saved request. */
@@ -194,14 +201,19 @@ export interface RequestForm {
 
 /** Ask. A first-time requester is then sent to verify an email (and may
  *  add credits there), and the AS brings them back to `returnUrl`. A
- *  recognized one skips that, unless they want to add credits. */
-export async function startRequest(asId: string, form: RequestForm, returnUrl: string, { withCredits = false } = {}): Promise<SavedRequest> {
+ *  recognized one skips that, unless they want to add credits.
+ *  `verify: false` asks without the email step, as an unverified requester
+ *  (the Mobile Preview, where there is no page to leave). */
+export async function startRequest(
+  asId: string, form: RequestForm, returnUrl: string,
+  { withCredits = false, verify = true, store = undefined as string | undefined } = {}
+): Promise<SavedRequest> {
   const key = await getClientKey();
   const grantEndpoint = `${location.origin}/gnap/as/${asId}`;
   const clientNonce = randomToken();
   const known = await loadInstance(asId);
   const display = known ? known.displayName : [form.name.trim(), form.organization.trim()].filter(Boolean).join(', ');
-  const interact = !known || withCredits;
+  const interact = (!known && verify) || withCredits;
   const d = form.draft;
   const access = d
     ? {
@@ -223,7 +235,7 @@ export async function startRequest(asId: string, form: RequestForm, returnUrl: s
   if (known && res.status === 401 && res.body?.error?.code === 'invalid_client') {
     await forgetInstance(asId);
     const named = form.name.trim() ? form : { ...form, name: known.displayName, organization: '' };
-    return startRequest(asId, named, returnUrl);
+    return startRequest(asId, named, returnUrl, { verify, store });
   }
   if (res.status >= 400 && res.body?.error?.code !== 'request_denied') {
     throw new Error(res.body?.error?.description || `The request failed (HTTP ${res.status})`);
@@ -232,6 +244,7 @@ export async function startRequest(asId: string, form: RequestForm, returnUrl: s
     id: randomToken(9), asId, displayName: display, grantEndpoint, createdAt: new Date().toISOString(),
     what: d ? (form.what || 'records') : form.datatype, why: form.purpose, status: 'verify',
     ...(d ? { draft: d } : {}),
+    ...(store ? { store } : {}),
     ...(res.body?.interact?.redirect
       ? { interact: { redirect: res.body.interact.redirect, clientNonce, serverNonce: res.body.interact.finish } }
       : {})
@@ -366,6 +379,8 @@ export interface Answer {
   question?: string;
   basedOn?: Array<{ label: string; count: number }>;
   records?: AnswerRecords[];
+  /** What the patient wrote back in their own words. With datatype 'reply', that is the whole answer. */
+  replies?: Array<{ at: string; text: string }>;
 }
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -390,11 +405,15 @@ export async function readAnswer(r: SavedRequest): Promise<Answer> {
     ), { code });
   }
   const b = res.body;
+  const replies = Array.isArray(b?.replies) ? { replies: b.replies } : {};
   if (b?.type === 'answer') {
-    return { datatype: 'answer', text: String(b.answer || ''), retrievedAt: b.retrievedAt, attribution: b.attribution, question: b.question, basedOn: b.basedOn };
+    return { datatype: 'answer', text: String(b.answer || ''), retrievedAt: b.retrievedAt, attribution: b.attribution, question: b.question, basedOn: b.basedOn, ...replies };
   }
   if (b?.type === 'records') {
-    return { datatype: 'records', text: '', retrievedAt: b.retrievedAt, attribution: b.attribution, records: b.records };
+    return { datatype: 'records', text: '', retrievedAt: b.retrievedAt, attribution: b.attribution, records: b.records, ...replies };
+  }
+  if (b?.type === 'reply') {
+    return { datatype: 'reply', text: '', retrievedAt: b.retrievedAt, attribution: b.attribution, ...replies };
   }
   return b as Answer;
 }

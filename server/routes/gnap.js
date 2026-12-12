@@ -44,7 +44,7 @@ import {
   MAX_DOCUMENT_BYTES, sha256Hex, matchesDeclaredType, sealDocument, hasFolderKey, holdKeyFor,
   capExceeded, createMemoryHoldStore, KIND_WORDS
 } from '../gnap/documents.js';
-import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
+import { GNAP_DB, getDoc, updateDoc, addPatientReply } from '../gnap/store.js';
 import { issueInstance, resolveInstance } from '../gnap/instances.js';
 import { attachPayment, settleGrantPayment, creditsFor, GNAP_PAYMENTS } from '../gnap/payments.js';
 import { verifyAttestation, bodySha256, COPY_SENDER_PREFIX } from '../gnap/group.js';
@@ -70,6 +70,10 @@ const ATTRIBUTION = {
   identified: "Released by the patient's MAIA under the patient's sharing rules, with real names."
 };
 const ANSWER_NOTE = ' An AI wrote this answer from the records named here; check it against them before relying on it.';
+const OWN_WORDS_NOTE = 'Written by the patient, in their own words. Nothing here comes from the records.';
+/** What the patient wrote to the requester (store.js addPatientReply), as a response member. */
+const repliesOf = (grant) => (Array.isArray(grant?.replies) && grant.replies.length
+  ? { replies: grant.replies.map(({ at, text }) => ({ at, text })) } : {});
 
 export const SCOPE_WORDS = {
   'notification-only': 'a notification', 'meds-allergies': 'current medications and allergies',
@@ -843,7 +847,7 @@ export default function setupGnapRoutes(app, {
       return res.json({
         type: 'records',
         records: parts.map(({ form: _form, ...p }) => p),
-        ...common, attribution: ATTRIBUTION[form]
+        ...common, attribution: ATTRIBUTION[form], ...repliesOf(grant)
       });
     }
 
@@ -884,7 +888,7 @@ export default function setupGnapRoutes(app, {
     return res.json({
       type: 'answer', question: access.question, answer: job.result.text, basedOn: job.basedOn,
       ...common, unavailable: job.unavailable, truncated: !!job.result.truncated, model: job.result.model,
-      attribution: ATTRIBUTION[form] + ANSWER_NOTE
+      attribution: ATTRIBUTION[form] + ANSWER_NOTE, ...repliesOf(grant)
     });
   };
 
@@ -903,6 +907,12 @@ export default function setupGnapRoutes(app, {
       const grant = await getDoc(cloudant, `gr_${tok.grant}`);
       const userDoc = await cloudant.getDocument(USERS_DB, tok.userId).catch(() => null);
       if (!grant || !userDoc || !mayStillRead(userDoc, grant)) throw new GnapError('insufficient_access', 'No longer shared', 403);
+      // The patient answered in their own words: that is all this grant reads.
+      if (grant.replyOnly) {
+        log('gnap_rs_read', { grant: tok.grant, userId: tok.userId, ownWords: true });
+        res.set('Cache-Control', 'no-store');
+        return res.json({ type: 'reply', ...repliesOf(grant), retrievedAt: new Date(now()).toISOString(), attribution: OWN_WORDS_NOTE });
+      }
       if (tok.datatypes) return await sendCategories(req, res, tok, grant, userDoc);
       const artifact = artifactFor(userDoc, requested);
       if (!artifact) throw new GnapError('not_available', 'Nothing to share yet', 404);
@@ -912,7 +922,8 @@ export default function setupGnapRoutes(app, {
         datatype: artifact.datatype,
         text: artifact.text,
         retrievedAt: new Date(now()).toISOString(),
-        attribution: "Released by the patient's MAIA under the patient's sharing rules. Names are replaced with made-up ones."
+        attribution: "Released by the patient's MAIA under the patient's sharing rules. Names are replaced with made-up ones.",
+        ...repliesOf(grant)
       });
     } catch (e) {
       return fail(res, e);
@@ -1043,6 +1054,12 @@ export default function setupGnapRoutes(app, {
   const requesterView = async (reqDoc, userDoc) => {
     if (!reqDoc?.gnapGrant) return null;
     const grant = await getDoc(cloudant, `gr_${reqDoc.gnapGrant}`);
+    const view = await viewOf(reqDoc, userDoc, grant);
+    // What the patient wrote travels with whatever else is read.
+    if (view.state === 'ready' && view.response && view.response.type !== 'reply') view.response = { ...view.response, ...repliesOf(grant) };
+    return view;
+  };
+  const viewOf = async (reqDoc, userDoc, grant) => {
     const status = reqDoc.status;
     const silent = status === 'blocked' || (status === 'declined' && !!grant?.silent);
     const state = status === 'pending' || silent ? 'waiting'
@@ -1055,6 +1072,7 @@ export default function setupGnapRoutes(app, {
     if (reqDoc.document) return { ...view, response: { type: 'document-added', title: reqDoc.document.title || '' } };
     // Each read checks the patient's rules as they are now.
     if (!mayStillRead(userDoc, grant)) return { ...view, state: 'stopped' };
+    if (grant.replyOnly) return { ...view, response: { type: 'reply', ...repliesOf(grant), attribution: OWN_WORDS_NOTE } };
 
     const access = grant.access;
     if (!isCategoryAccess(access)) {
@@ -1090,6 +1108,9 @@ export default function setupGnapRoutes(app, {
       }
     };
   };
+
+  /** The patient writes back in their own words (store.js addPatientReply), on this router's clock. */
+  const patientReply = (grantHandle, text) => addPatientReply(cloudant, grantHandle, text, { now: now() });
 
   const decideDocument = async (reqDoc, decision) => {
     if (reqDoc.status !== 'pending' || reqDoc.document?.state !== 'held') return { ok: false, error: 'NOT_WAITING' };
@@ -1214,7 +1235,7 @@ export default function setupGnapRoutes(app, {
 
   // For groups.js: copies of group requests pulled from the relay, and the
   // patient's later decisions on them.
-  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, notices: tell };
+  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, patientReply, notices: tell };
 }
 
 

@@ -15,7 +15,7 @@ export interface RequestEvent {
   id: string;
   at: string;
   type: 'received' | 'shared' | 'declined' | 'ignored' | 'withdrawn' | 'stopped' | 'forgotten'
-    | 'accepted' | 'document_received' | 'expired';
+    | 'accepted' | 'document_received' | 'expired' | 'replied';
   requestId: string;
   route: string | null;
   groupName: string | null;
@@ -27,6 +27,8 @@ export interface RequestEvent {
   message?: string;
   /** "Share only …": the part that was shared. */
   only?: string;
+  /** What the patient wrote back in their own words. */
+  reply?: string;
   by?: 'rule' | 'you';
   payment?: string;
   document?: { kind: string; title: string; mediaType: string; size: number; sha256: string };
@@ -77,6 +79,7 @@ const OUTCOME: Record<string, (e: RequestEvent) => string> = {
   shared: (e) => `${e.by === 'rule' ? 'Shared by your rule' : 'Shared by you'}${e.only ? ` (only ${e.only})` : ''}`,
   declined: (e) => (e.by === 'rule' ? 'Declined by your rule' : 'Declined by you'),
   ignored: () => 'Ignored',
+  replied: (e) => `You replied in your own words${e.reply ? `: “${e.reply}”` : ''}`,
   withdrawn: () => 'Withdrawn by the requester',
   stopped: () => 'Sharing stopped',
   forgotten: () => 'Requester forgotten',
