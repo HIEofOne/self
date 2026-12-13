@@ -46,6 +46,12 @@
                 </div>
               </div>
 
+              <div v-if="signedOut" class="mp__n mp__n--warn mp__bar" role="alert">
+                <q-icon name="lock_clock" size="16px" />
+                <span>{{ live ? 'Your sign-in has ended. Sign in again to keep going.' : 'Your sign-in has ended. Reload the page and sign in again.' }}</span>
+                <button type="button" class="mp__link" @click="reloadPage">{{ live ? 'Sign in' : 'Reload' }}</button>
+              </div>
+              <div v-else-if="flash[side]" class="mp__n mp__n--plain mp__bar" role="status"><q-icon name="check_circle" size="16px" /><span>{{ flash[side] }}</span></div>
               <div class="mp__viewport">
                 <div v-if="!pagesOf(side).length" class="mp__empty">
                   <q-icon :name="side === 'patient' ? 'forum' : 'chat_bubble_outline'" size="40px" color="grey-5" />
@@ -306,6 +312,19 @@ import QRCode from 'qrcode';
  */
 const props = defineProps<{ userId?: string; clinicianAsId?: string }>();
 const live = computed(() => !!props.clinicianAsId);
+/** The server no longer knows this browser's sign-in (it lasts a day): every read and send fails until a new one. */
+const signedOut = ref(false);
+const reloadPage = () => { window.location.reload(); };
+/** A short status line under a phone's app bar ("… accepted your invitation"). */
+const flash = reactive<Record<Side, string>>({ patient: '', physician: '' });
+const flashTimers: Partial<Record<Side, ReturnType<typeof setTimeout>>> = {};
+const showFlash = (side: Side, text: string) => {
+  flash[side] = text;
+  clearTimeout(flashTimers[side]);
+  flashTimers[side] = setTimeout(() => { flash[side] = ''; }, 10000);
+};
+/** The pages of the patient's file this clinician may open: cited to them with real names (server/routes/invitations.js). */
+const livePages = ref<Set<number>>(new Set());
 const emit = defineEmits<{ changed: [] }>();
 const { saveSharingPoliciesPdf } = useFolderPdfs();
 const $q = useQuasar();
@@ -553,7 +572,12 @@ const basedOnWords = (list?: Array<{ label: string; count?: number }>) => (list?
 const namesNote = (form?: string) => (form === 'identified' ? 'real names' : 'names replaced with made-up ones');
 /** An answer or list as HTML, with each page of the source file it cites as a link: "(p. 12)". */
 // A page of the patient's file opens only on the patient's own screen; a clinician's phone shows the page number.
-const richText = (text: string) => (live.value ? answerToHtml(text) : answerToHtml(text).replace(/\bp\.\s?(\d{1,5})\b/g, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`));
+const PAGE_RE = /\bp\.\s?(\d{1,5})\b/g;
+const pageHref = (n: string) => `/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/page/${n}`;
+const richText = (text: string) => (live.value
+  // The clinician's own phone: a page cited to them opens by itself (one page, from the server).
+  ? answerToHtml(text).replace(PAGE_RE, (m, n) => (livePages.value.has(Number(n)) ? `<a href="${pageHref(n)}" target="_blank" rel="noopener" class="mp__pg">p.&nbsp;${n}</a>` : m))
+  : answerToHtml(text).replace(PAGE_RE, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`));
 
 // ── What the other phone shows ──────────────────────────────────────────
 /** The state on the requester's screen. Before the server says, a decided request is read from its status. */
@@ -789,6 +813,8 @@ const noteOf = (side: Side) => {
 let first = true;
 /** The conversation a phone should turn to once it is listed (what it just sent into). */
 const turnTo = reactive<Record<Side, string>>({ patient: '', physician: '' });
+/** Turn to the next conversation that arrives on this phone, wherever it is (after an invitation is accepted). */
+const follow = reactive<Record<Side, boolean>>({ patient: false, physician: false });
 const firstPage = (pages: Conv[]) => {
   for (let i = pages.length - 1; i >= 0; i--) if (pages[i].rows.some((r) => r.status === 'pending')) return i;
   return Math.max(0, pages.length - 1);
@@ -799,9 +825,12 @@ const load = async () => {
     const res = live.value
       ? await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/conversations`, { credentials: 'include', cache: 'no-store' })
       : await fetch(`/api/user-groups/requests?${q()}`, { credentials: 'include' });
+    if (res.status === 401) { signedOut.value = true; return; }
     const d = await res.json();
     if (!res.ok || !d.success) return;
+    signedOut.value = false;
     if (live.value) {
+      livePages.value = new Set(Array.isArray(d.pages) ? d.pages.map(Number) : []);
       // What their own device is told about each request, with the list.
       for (const id of Object.keys(views)) if (!d.views?.[id]) delete views[id];
       for (const [id, v] of Object.entries(d.views || {})) views[id] = v as RequesterView;
@@ -825,7 +854,10 @@ const load = async () => {
       if (first) place(side, side === 'patient' ? firstPage(pagesOf(side)) : ids.length - 1, false);
       else if (turnTo[side] && ids.includes(turnTo[side])) { place(side, ids.indexOf(turnTo[side])); turnTo[side] = ''; }
       // A conversation that just started slides in, unless this phone is in the middle of writing.
-      else if (arrived && onLast[side] && !shown(side)?.blank && !(side === 'patient' ? say.text.trim() : ask.text.trim())) place(side, ids.length - 1);
+      else if (arrived && (onLast[side] || follow[side]) && !shown(side)?.blank && !(side === 'patient' ? say.text.trim() : ask.text.trim())) {
+        place(side, ids.length - 1);
+        follow[side] = false;
+      }
       else {
         const i = ids.indexOf(stay[side] || '');
         if (i >= 0) place(side, i, false);
@@ -924,8 +956,18 @@ const loadInvites = async () => {
     if (l?.success) {
       const all: Invitation[] = l.invitations || [];
       inv.list = all.filter((i) => i.state !== 'withdrawn' && i.state !== 'expired').slice(0, 8);
-      // The link just made was accepted (or ended) while the sheet was open: show the list instead.
-      if (inv.made && all.some((i) => i.id === inv.made?.id && i.state !== 'open')) { inv.made = null; inv.qr = ''; }
+      // The link just made was accepted (or ended) while the sheet was open.
+      const ended = inv.made ? all.find((i) => i.id === inv.made?.id && i.state !== 'open') : undefined;
+      if (ended) {
+        inv.made = null;
+        inv.qr = '';
+        // Accepted: the sheet gets out of the way, and their first conversation comes into view when it arrives.
+        if (ended.state === 'redeemed') {
+          inv.open = false;
+          follow.patient = true;
+          showFlash('patient', `${ended.name} accepted your invitation.`);
+        }
+      }
     }
     if (p?.success) sharingOn.value = !!p.asState?.enabled;
   } catch { /* the list is a convenience */ }
@@ -941,6 +983,11 @@ const makeInvite = async () => {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId: props.userId, name: inv.name.trim(), anything: inv.anything, days: inv.days })
     });
+    if (res.status === 401) {
+      signedOut.value = true;
+      inv.error = 'Your sign-in has ended. Reload the page and sign in again.';
+      return;
+    }
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.success) {
       inv.error = d.error === 'NO_REQUEST_LINK' ? 'Make your request link first (Requests tab).'
@@ -1392,6 +1439,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (timer) clearInterval(timer);
   if (second) clearInterval(second);
+  for (const s of SIDES) clearTimeout(flashTimers[s]);
   window.removeEventListener('resize', fit);
   window.removeEventListener('pointermove', onMove);
   window.removeEventListener('pointerup', onUp);
@@ -1500,6 +1548,8 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__n--off { color: #6b6b72; }
 .mp__n--error { color: #b3261e; margin-top: 8px; padding: 0 6px; }
 .mp__n--plain { color: #5a5a62; }
+.mp__bar { flex: none; align-items: center; padding: 6px 14px; border-bottom: 1px solid #e3e3e8; background: #fafafc; }
+.mp__bar .mp__link { margin-left: auto; }
 .mp__n--prompt { color: #1c4f8f; padding: 0 6px 6px; justify-content: space-between; }
 .mp__n--after { margin-top: 10px; padding: 0 6px; }
 .mp__link { flex: none; border: 0; background: none; padding: 0; font: inherit; font-size: 13px; color: #1565c0; text-decoration: underline; cursor: pointer; }

@@ -8,7 +8,8 @@ import { generateKeyPairSync } from 'crypto';
 import { serve } from '../helpers/serve.js';
 import setupGnapRoutes from '../../server/routes/gnap.js';
 import setupGroupRoutes from '../../server/routes/groups.js';
-import setupInvitationRoutes from '../../server/routes/invitations.js';
+import setupInvitationRoutes, { citedPages, onePageOf } from '../../server/routes/invitations.js';
+import { PDFDocument } from 'pdf-lib';
 import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE_V2 } from '../../server/gnap/grants.js';
 import { createMemoryHoldStore } from '../../server/gnap/documents.js';
@@ -42,9 +43,19 @@ const patientDoc = (over = {}) => ({
 });
 const ANSWER = 'Her last TSH was 6.13 uIU/mL (p. 2); Dana Okafor saw her in April.';
 
+/** A made-up three-page source file; each page says which it is. */
+let SOURCE_PDF;
+const pdfOf = async (pages) => {
+  const doc = await PDFDocument.create();
+  for (let i = 1; i <= pages; i++) doc.addPage([200, 200]).drawText(`Page ${i}`, { x: 20, y: 100, size: 12 });
+  return Buffer.from(await doc.save());
+};
+const binary = (res, cb) => { const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); };
+
 // The Lists files, made by the app's own writer from a made-up Apple Health export.
 let LISTS;
 beforeAll(async () => {
+  SOURCE_PDF = await pdfOf(3);
   LISTS = new Map();
   const s3 = { send: async (cmd) => { if (cmd.input?.Body !== undefined) LISTS.set(cmd.input.Key, String(cmd.input.Body)); return {}; } };
   const quiet = console.log;
@@ -71,6 +82,27 @@ describe('an invitation', () => {
   it('is found by a hash of its token, never the token itself', () => {
     expect(invitationIdFor(inv.token)).toMatch(/^inv_[A-Za-z0-9_-]{32}$/);
     expect(invitationIdFor(inv.token)).not.toContain(inv.token);
+  });
+});
+
+describe('a page cited to an invited clinician', () => {
+  it('is found in what they were told with real names, never in a pseudonymized part', () => {
+    const views = {
+      a: { state: 'ready', response: { type: 'records', form: 'identified', records: [{ text: '- 2025-08-11: TSH 6.13 (p. 2)' }] } },
+      b: { state: 'ready', response: { type: 'answer', form: 'pseudonymized', answer: 'See p. 7.' } },
+      c: { state: 'ready', response: { type: 'reply', replies: [{ text: 'It is on p.4' }, { kind: 'twin', form: 'pseudonymized', answer: 'p. 9' }, { kind: 'twin', form: 'identified', answer: 'p. 5' }] } },
+      d: { state: 'ready', response: { type: 'document', text: 'p. 11' } },
+      e: { state: 'waiting', response: null },
+      f: { state: 'stopped', response: { type: 'answer', form: 'identified', answer: 'p. 12' } }
+    };
+    expect([...citedPages(views)].sort((x, y) => x - y)).toEqual([2, 4, 5]);
+  });
+
+  it('is cut out as a one-page PDF', async () => {
+    const one = await onePageOf(SOURCE_PDF, 2);
+    expect((await PDFDocument.load(one)).getPageCount()).toBe(1);
+    expect(await onePageOf(SOURCE_PDF, 4)).toBeNull();
+    expect(await onePageOf(SOURCE_PDF, 0)).toBeNull();
   });
 });
 
@@ -117,7 +149,7 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
       answerer: async (input) => { answered.push(input); return { text: 'From the lists.', model: 'm', truncated: false }; }, answerWaitMs: 2000, privateAsk
     });
     setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail: async () => true, gnapHooks });
-    setupInvitationRoutes(app, { cloudant, gnapHooks, webauthn, now: () => clock, publicBaseUrl: () => baseUrl });
+    setupInvitationRoutes(app, { cloudant, gnapHooks, webauthn, now: () => clock, publicBaseUrl: () => baseUrl, readSourcePdf: async (u) => (u?.userId === 'pat01' ? SOURCE_PDF : null) });
     server = await serve(app);
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
@@ -293,6 +325,34 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     // Signing out ends the session, not the devices.
     await request(server).post('/gnap/clinician/logout').set('x-test-session', 'lee2');
     expect((await request(server).get('/gnap/clinician/me').set('x-test-session', 'lee2')).body.signedIn).toBe(false);
+  });
+
+  it('a page cited to them opens as that one page; no other page does', async () => {
+    const { phone, instanceId, invitationId } = await redeemed();
+    const r = await ask(phone, instanceId, { question: 'What was her last TSH?' });
+    expect((await read(phone, r.body.access_token)).body.answer).toBe(ANSWER);
+    const c = await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'lee');
+    expect(c.body.pages).toEqual([2]);
+    const pageOf = (n, session = 'lee') => {
+      const q = request(server).get(`/gnap/clinician/patients/${AS_ID}/page/${n}`).buffer(true).parse(binary);
+      return session ? q.set('x-test-session', session) : q;
+    };
+    const p2 = await pageOf(2);
+    expect(p2.status).toBe(200);
+    expect(p2.headers['content-type']).toMatch(/^application\/pdf/);
+    expect(p2.headers['cache-control']).toBe('private, no-store');
+    expect((await PDFDocument.load(p2.body)).getPageCount()).toBe(1);
+    // A page nobody cited to them, someone signed out, another clinician, a page that isn't there.
+    const p3 = await pageOf(3);
+    expect(p3.status).toBe(404);
+    expect(String(p3.body)).toBe('This page was not cited to you.');
+    expect((await pageOf(2, null)).status).toBe(401);
+    await register('other', 'Dr. Someone Else');
+    expect((await pageOf(2, 'other')).status).toBe(404);
+    expect((await pageOf('x')).status).toBe(400);
+    // Withdrawn: no page.
+    await asPatient(request(server).post(`/api/invitations/${invitationId}/withdraw`)).send({ userId: 'pat01' });
+    expect((await pageOf(2)).status).toBe(404);
   });
 
   it('withdrawing stops their devices, their next read and the rule it added', async () => {
