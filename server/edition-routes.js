@@ -202,6 +202,7 @@ export const ROUTE_FEATURES = Object.freeze({
   'POST /gnap/clinician/logout': 'gnap',
   'POST /gnap/clinician/patients/:asId/bind': 'gnap',
   'GET /gnap/clinician/patients/:asId/conversations': 'gnap',
+  'GET /gnap/clinician/patients/:asId/page/:n': 'gnap',
   'POST /gnap/continue/:grant': 'gnap',
   'DELETE /gnap/continue/:grant': 'gnap',
   'GET /gnap/interact/:ix': 'gnap',

@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.11 (2026-12-12). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)" or "(v0.11)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.12 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)" or "(v0.12)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -29,6 +29,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.10:** The patient is not a requester. When the patient asks their twin, the question goes to their own private AI with their whole record, as in their private chat with MAIA, and only the patient sees the answer; they then share it with the requester or keep it (Sections 3.2.3 and 4.3, Listing 9). A rule may name one requester by the key their client signs with, and may let that requester ask anything, answered from the whole record (Sections 3.2.1 and 4.3, option 8). Resolves open issues 23 and 24; adds open issues 29 to 32 (Section 8.1).
 >
 > **New in v0.11:** The invitation of Steps 1–3 is built under Profile H. The patient makes a one-time link, says how long it stays open, and ticks whether the person may ask anything (ticked by default). The clinician opens it, continues with a passkey on the host, and redeems it once; their requests are then from an invited user, with identified answers and no deposit, on any device they add. A rule may name that person instead of a key (Section 3.2.1, vocabulary v6). The clinician follows their own conversations on their phone. Withdrawing stops their devices, their next read and the rule it added. Resolves open issue 29 for invited users; adds open issues 33–38 (Section 8.1).
+>
+> **New in v0.12:** A page cited to an invited user opens for them: the Patient's Agent returns that one page of the patient's file, and only when it was cited to them with real names (open issue 28).
 
 ## 1. Purpose & Design Principles
 
@@ -310,7 +312,7 @@ No Passkey or Notary interaction occurs in this step. The User's Agent wraps the
 - (v0.8) *The patient's own words.* The patient may write to the requester (Section 4.3). A reply to a waiting request approves the grant for the reply alone: the read returns only what the patient wrote (Listing 8), never the entries or an answer from them, whatever the request asked for. A reply to a request already shared is added to the read as a replies member beside the records or the answer. A reply is the patient's statement, not a record, and is marked as such. It leaves the same way as everything else: from the Resource Server, to the key the grant is bound to. Under Profile A a request takes at most ten replies of at most 1,000 characters, and none once the requester can no longer read.
 - (v0.10) *The twin's answer the patient shared.* An answer the patient shared (Section 3.2.3) is an entry in replies with kind "twin", the patient's question, the answer as shared, and its form (Listing 9). It counts as a reply, is kept with the request like the patient's own words, and the attribution says the patient asked and chose to share. An entry shared under v0.9, when answers were only held, has answer null.
 - (v0.10) *Asking anything.* Under a rule that lets this requester ask anything (Section 3.2.1), the answer to their question is written by the patient's own private AI from the whole record, told who is asking but not the patient's rules, requests or settings. It is pseudonymized unless the requester was invited, names the whole record as what it rests on, and says it was written under that rule. A category with nothing on file does not hold the request back.
-- (v0.9) *Pages.* Each entry ends with the page of the patient's export it came from, when the export gives one, as "(p. 3)". An answer cites its entries with their pages. The page is a pointer into the patient's own file, which a requester cannot open (open issue 28).
+- (v0.9) *Pages.* Each entry ends with the page of the patient's export it came from, when the export gives one, as "(p. 3)". An answer cites its entries with their pages. The page is a pointer into the patient's own file, which a requester cannot open (open issue 28). (v0.12) An invited user can: the Patient's Agent returns that one page, cut from the file, when something it told them with real names cites it.
 
 *Listing 6: What a co-located Resource Server returns for read, and for ask (v0.6).*
 
@@ -630,7 +632,7 @@ Each item says what the problem is and what is proposed. None of the proposals i
 
 27. **(v0.9) A requester learns of later entries only by reading again.** The patient's words and the twin's answers that come after the first read are returned by the next read, and nothing tells the requester's software to read. *Proposed:* tell it, by GNAP push or a long-held read, once clinicians sign in.
 
-28. **(v0.9) A page points into the patient's own file.** "(p. 3)" names a page of the patient's export, which a requester cannot open. *Still open:* whether the Agent returns the page itself, under the same rule as the entry.
+28. **(v0.9) A page points into the patient's own file.** "(p. 3)" names a page of the patient's export, which a requester cannot open. *Still open:* whether the Agent returns the page itself, under the same rule as the entry. (v0.12) *Resolved for invited users:* the Agent returns the one page, as a document of its own, when a response it gave them with real names cites it; never for a pseudonymized response, since the page carries the names the response replaced. A page holds more than the entry that cites it (other entries on the same page), which the patient accepts by inviting. Other requesters still cannot open a page.
 
 29. **(v0.10) A key is a device, not a person.** A rule about one requester names the key their client signs with. Whoever holds that key asks as them, and the same clinician on a new device is a stranger again. The name in the rule is what they typed. *Proposed:* once the invitation binds a passkey (Steps 1–3), a rule names the invited user, and the key only for requesters who were not invited. *(v0.11) Resolved for invited users:* a rule may name the person the patient invited (Section 3.2.1); for anyone else it still names a key.
 
@@ -711,6 +713,10 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 23 and 24 resolved; open issues 29 to 32.
 - **Section 10:** both are built in the Mobile Preview.
 
+### 9.7 Changes from v0.11 (v0.12)
+
+- **Section 3.2.3 (Pages) and open issue 28:** a page cited to an invited user with real names opens for them, as that one page.
+
 ### 9.6 Changes from v0.10 (v0.11)
 
 - **Steps 1–3:** the invitation as built under Profile H: the link, the patient's choices, \[Not yet\], the clinician's passkey at the host, redemption signed by the device's key, the subject identifier, another device, and the clinician's own conversations.
@@ -730,7 +736,7 @@ As of 2026-12-12. The plan follows the order in which the parts are needed for a
 | Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | Categories chosen by hand without typing, and categories through a group. |
 | A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. (v0.11) An invited clinician drafts and sends the same way from their own phone page. | Speech. |
 | Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). (v0.11) Answers to an invited user are identified as Section 1.1 says; every other answer is pseudonymized. | Records beyond the health-record export. |
-| Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. A rule may name the invited person (vocabulary v6). | A Notary in place of the host (last row). |
+| Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. (v0.12) A page cited to them with real names opens as that one page. A rule may name the invited person (vocabulary v6). | A Notary in place of the host (last row). |
 | Requests drafted from speech (Section 4.4) | Not built. | After the invitation. |
 | UCAN delegations and a separate Resource Server (Profile B) | Not built. | After the encounter. |
 | Notary: passkey identity provider, SD-JWT VC, blinded log, deposits | Not built. MAIA has its own returnable credit deposits on one host. | Last. |

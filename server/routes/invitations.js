@@ -15,6 +15,7 @@
  *   POST  /gnap/invite/:token/redeem          signed with this device's request key: redeem once
  *   POST  /gnap/clinician/patients/:asId/bind signed: another device of theirs, for a patient who invited them
  *   GET   /gnap/clinician/patients/:asId/conversations   what their own device would be told, request by request
+ *   GET   /gnap/clinician/patients/:asId/page/:n          one page of the patient's source file, if something they were told cites it
  *
  * Redeeming binds the device's request key to the invitation as a GNAP
  * client instance (gnap/instances.js), marked `invited`: the request
@@ -29,6 +30,9 @@ import {
 } from '@simplewebauthn/server';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 import { randomBytes } from 'crypto';
+import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { PDFDocument } from 'pdf-lib';
+import { getSpacesEndpoint, getSpacesBucketName } from '../utils/storage-config.js';
 import { isFeatureEnabled } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
@@ -52,9 +56,66 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const cleanName = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
 
+/** A cited page, as answers and records write it ("p. 12"); the phones link the same pattern. */
+const PAGE_RE = /\bp\.\s?(\d{1,5})\b/g;
+/**
+ * The pages cited in what a clinician was told, where they see real names:
+ * a pseudonymized part (`form`) or a pseudonymized document is skipped, so a
+ * page never shows them the names an answer replaced.
+ */
+export const citedPages = (views) => {
+  const pages = new Set();
+  const walk = (x) => {
+    if (typeof x === 'string') { for (const m of x.matchAll(PAGE_RE)) pages.add(Number(m[1])); return; }
+    if (Array.isArray(x)) { x.forEach(walk); return; }
+    if (!x || typeof x !== 'object') return;
+    if (x.form === 'pseudonymized' || x.type === 'document') return;
+    Object.values(x).forEach(walk);
+  };
+  for (const v of Object.values(views || {})) if (v?.state === 'ready') walk(v.response);
+  return pages;
+};
+
+/** One page of a PDF as a PDF of its own, or null when there is no such page. */
+export const onePageOf = async (bytes, n) => {
+  const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  if (!Number.isInteger(n) || n < 1 || n > src.getPageCount()) return null;
+  const out = await PDFDocument.create();
+  const [page] = await out.copyPages(src, [n - 1]);
+  out.addPage(page);
+  return Buffer.from(await out.save());
+};
+
+/** The patient's source file (the health-record export the Lists come from), from Spaces. */
+const readSourcePdfFromSpaces = async (userDoc) => {
+  const key = userDoc?.initialFile?.bucketKey;
+  if (!key) return null;
+  const s3 = new S3Client({
+    endpoint: getSpacesEndpoint(), region: 'us-east-1',
+    forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true',
+    credentials: {
+      accessKeyId: process.env.DIGITALOCEAN_AWS_ACCESS_KEY_ID || '',
+      secretAccessKey: process.env.DIGITALOCEAN_AWS_SECRET_ACCESS_KEY || ''
+    }
+  });
+  const bucket = getSpacesBucketName() || 'maia';
+  // A file filed into the knowledge base's folder keeps its name there (files.js, proxy-pdf).
+  const kb = userDoc.kbName || userDoc.connectedKB || null;
+  const name = key.split('/').pop();
+  const keys = [key, ...(kb && name && !key.startsWith(`${userDoc.userId || userDoc._id}/${kb}/`) ? [`${userDoc.userId || userDoc._id}/${kb}/${name}`] : [])];
+  for (const k of keys) {
+    try {
+      const r = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: k }));
+      return Buffer.from(await r.Body.transformToByteArray());
+    } catch { /* the next place, or none */ }
+  }
+  return null;
+};
+
 export default function setupInvitationRoutes(app, {
   cloudant, gnapHooks = {}, webauthn = null, now = () => Date.now(),
-  publicBaseUrl = () => process.env.PUBLIC_APP_URL, auditLog = { logEvent: () => {} }
+  publicBaseUrl = () => process.env.PUBLIC_APP_URL, auditLog = { logEvent: () => {} },
+  readSourcePdf = readSourcePdfFromSpaces
 } = {}) {
   const on = () => isFeatureEnabled('gnap');
   const saveNew = (doc) => cloudant.saveDocument(GNAP_DB, doc);
@@ -134,6 +195,8 @@ export default function setupInvitationRoutes(app, {
     return c && c.type === 'gnap_clinician' ? c : null;
   };
   const off = (res) => res.status(404).json({ success: false, error: 'NOT_FOUND' });
+  /** A page opens in a browser tab, so its refusals are a sentence, not JSON. */
+  const say = (res, status, text) => res.status(status).type('text/plain; charset=utf-8').send(text);
 
   // ── The patient's side ────────────────────────────────────────────────
 
@@ -468,6 +531,36 @@ export default function setupInvitationRoutes(app, {
   // What their own device would be told about each of their requests (the
   // same view as the Mobile Preview's physician phone, gnap.js requesterView):
   // never the patient's reasons, options, rules or private questions.
+  /** This clinician's requests to one patient, and what their own device is told about each. */
+  const conversationsOf = async (clin, inv, userDoc) => {
+    const all = (await cloudant.getAllDocuments(AS_REQUESTS_DB).catch(() => [])) || [];
+    const theirs = all
+      .filter((r) => r?.type === 'as_request' && r.userId === inv.userId && r.route === 'gnap-direct' && r.invitee === inv.subject)
+      .sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)))
+      .slice(-MAX_ROWS);
+    const rows = [];
+    const views = {};
+    for (const r of theirs) {
+      const view = typeof gnapHooks.requesterView === 'function' ? await gnapHooks.requesterView(r, userDoc) : null;
+      if (!view) continue;
+      const told = view.state === 'waiting' ? 'pending' : view.state === 'ready' ? 'accepted' : view.state;
+      rows.push({
+        id: r._id, requester: { name: r.requester?.name || clin.name, invited: true },
+        action: r.action, resource: r.resource, purpose: r.purpose || 'any',
+        ...(Array.isArray(r.datatypes) && r.datatypes.length ? {
+          datatypes: r.datatypes, period: r.period || null, question: r.question || null,
+          what: requestWords({ datatypes: r.datatypes, period: r.period })
+        } : {}),
+        payload: r.payload || '', thread: r.thread || null, receivedAt: r.receivedAt,
+        decidedAt: told === 'pending' ? null : (r.decidedAt || null),
+        status: told, route: 'gnap-direct',
+        replies: view.state === 'ready' ? (view.response?.replies || []) : []
+      });
+      views[r._id] = view;
+    }
+    return { rows, views };
+  };
+
   app.get('/gnap/clinician/patients/:asId/conversations', async (req, res) => {
     if (!on()) return off(res);
     res.set('Cache-Control', 'no-store');
@@ -477,35 +570,42 @@ export default function setupInvitationRoutes(app, {
       const inv = await standingWith(clin, req.params.asId);
       if (!inv) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
       const userDoc = await getUser(inv.userId);
-      const all = (await cloudant.getAllDocuments(AS_REQUESTS_DB).catch(() => [])) || [];
-      const theirs = all
-        .filter((r) => r?.type === 'as_request' && r.userId === inv.userId && r.route === 'gnap-direct' && r.invitee === inv.subject)
-        .sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)))
-        .slice(-MAX_ROWS);
-      const rows = [];
-      const views = {};
-      for (const r of theirs) {
-        const view = typeof gnapHooks.requesterView === 'function' ? await gnapHooks.requesterView(r, userDoc) : null;
-        if (!view) continue;
-        const told = view.state === 'waiting' ? 'pending' : view.state === 'ready' ? 'accepted' : view.state;
-        rows.push({
-          id: r._id, requester: { name: r.requester?.name || clin.name, invited: true },
-          action: r.action, resource: r.resource, purpose: r.purpose || 'any',
-          ...(Array.isArray(r.datatypes) && r.datatypes.length ? {
-            datatypes: r.datatypes, period: r.period || null, question: r.question || null,
-            what: requestWords({ datatypes: r.datatypes, period: r.period })
-          } : {}),
-          payload: r.payload || '', thread: r.thread || null, receivedAt: r.receivedAt,
-          decidedAt: told === 'pending' ? null : (r.decidedAt || null),
-          status: told, route: 'gnap-direct',
-          replies: view.state === 'ready' ? (view.response?.replies || []) : []
-        });
-        views[r._id] = view;
-      }
-      res.json({ success: true, patientName: patientNameOf(userDoc), name: clin.name, rows, views });
+      const { rows, views } = await conversationsOf(clin, inv, userDoc);
+      // The pages of the patient's file they may open from what they were told (the page route checks again).
+      const pages = [...citedPages(views)].sort((a, b) => a - b);
+      res.json({ success: true, patientName: patientNameOf(userDoc), name: clin.name, rows, views, pages });
     } catch (e) {
       console.error('[clinician] conversations failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to load the conversations' });
+    }
+  });
+
+  // A page the patient's MAIA cited to this clinician ("p. 12"), cut from the
+  // patient's source file: only a page cited in what they were told with real
+  // names, and only that page.
+  app.get('/gnap/clinician/patients/:asId/page/:n', async (req, res) => {
+    if (!on()) return off(res);
+    res.set('Cache-Control', 'private, no-store');
+    try {
+      const n = Number(req.params.n);
+      if (!Number.isInteger(n) || n < 1 || n > 99999) return say(res, 400, 'There is no such page.');
+      const clin = await clinicianOf(req);
+      if (!clin) return say(res, 401, 'Your sign-in has ended. Open MAIA and sign in again.');
+      const inv = await standingWith(clin, req.params.asId);
+      if (!inv) return say(res, 404, 'This patient\'s invitation was withdrawn.');
+      const userDoc = await getUser(inv.userId);
+      const { views } = await conversationsOf(clin, inv, userDoc);
+      if (!citedPages(views).has(n)) return say(res, 404, 'This page was not cited to you.');
+      const bytes = await readSourcePdf(userDoc);
+      const page = bytes ? await onePageOf(bytes, n) : null;
+      if (!page) return say(res, 404, 'This page is not available.');
+      log('gnap_clinician_page', { userId: inv.userId, invitation: inv._id, page: n });
+      res.set('Content-Type', 'application/pdf');
+      res.set('Content-Disposition', `inline; filename="page-${n}.pdf"`);
+      res.send(page);
+    } catch (e) {
+      console.error('[clinician] page failed:', e?.message || e);
+      say(res, 500, 'The page could not be read. Try again.');
     }
   });
 }
