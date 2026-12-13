@@ -309,6 +309,23 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect((await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'other')).status).toBe(404);
   });
 
+  it('the patient can write to someone they invited after the hour a token lasts, until the invitation is withdrawn', async () => {
+    const { phone, instanceId, invitationId } = await redeemed();
+    const r = await ask(phone, instanceId, { question: 'Any allergies?' });
+    expect((await read(phone, r.body.access_token)).status).toBe(200);
+    const row = (await rows())[0];
+    clock += 2 * 60 * 60 * 1000;
+    const reply = (text, thread) => asPatient(request(server).post(`/api/user-groups/requests/${row.id}/reply`)).send({ userId: 'pat01', text, ...(thread ? { thread } : {}) });
+    expect((await reply('Two hours later: the rash is back.')).status).toBe(200);
+    expect((await reply('A new topic.', 'new-thread-0001')).status).toBe(200);
+    const c = await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'lee');
+    const said = JSON.stringify(c.body.views[row.id]);
+    expect(said).toContain('Two hours later: the rash is back.');
+    expect(said).toContain('new-thread-0001');
+    await asPatient(request(server).post(`/api/invitations/${invitationId}/withdraw`)).send({ userId: 'pat01' });
+    expect((await reply('After the withdrawal.')).status).not.toBe(200);
+  });
+
   it('a returning clinician signs in with their passkey and adds another device; a patient\'s passkey is not theirs', async () => {
     await redeemed();
     const o = await request(server).post('/gnap/clinician/passkey/login-options').set('x-test-session', 'lee2');
