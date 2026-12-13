@@ -1,6 +1,6 @@
 <template>
-  <div class="mp" :class="{ 'mp--live': live }">
-    <div v-if="!live" class="mp__bar">
+  <div class="mp" :class="{ 'mp--live': fullScreen }">
+    <div v-if="!fullScreen" class="mp__bar">
       <div class="col">
         <div class="text-subtitle2">Mobile Preview</div>
         <div class="text-caption text-grey-7">
@@ -13,19 +13,20 @@
       </q-input>
     </div>
 
-    <div ref="stage" class="mp__stage" :style="live ? {} : { height: `${stageHeight}px` }">
+    <div ref="stage" class="mp__stage" :style="fullScreen ? {} : { height: `${stageHeight}px` }">
       <div v-for="side in sides" :key="side" class="mp__col">
-        <div v-if="!live" class="mp__who">
+        <div v-if="!fullScreen" class="mp__who">
           <template v-if="side === 'patient'"><strong>Patient</strong> · you</template>
           <template v-else><strong>Physician</strong> · {{ askingAs }}</template>
         </div>
-        <div class="mp__fit" :style="live ? {} : fitStyle">
-          <div class="mp__phone" :style="live ? {} : phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
+        <div class="mp__fit" :style="fullScreen ? {} : fitStyle">
+          <div class="mp__phone" :style="fullScreen ? {} : phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
             <div class="mp__screen">
               <div class="mp__island"></div>
               <div class="mp__status"><span>{{ clock }}</span><span class="mp__status-icons"><q-icon name="signal_cellular_alt" /><q-icon name="wifi" /><q-icon name="battery_full" /></span></div>
               <div class="mp__appbar">
                 <a v-if="live" href="/c" class="mp__nav mp__back" aria-label="Your patients"><q-icon name="chevron_left" size="24px" /></a>
+                <button v-else-if="patientPhone" type="button" class="mp__nav mp__back" aria-label="Full MAIA" @click="emit('full-app')"><q-icon name="apps" size="22px" /><q-tooltip>Full MAIA: chat, Workbook, rules</q-tooltip></button>
                 <div class="mp__head">
                   <div class="mp__apptitle">{{ titleOf(side) }}</div>
                   <div class="mp__appsub">{{ subtitleOf(side) }}</div>
@@ -51,6 +52,7 @@
                 <span>{{ live ? 'Your sign-in has ended. Sign in again to keep going.' : 'Your sign-in has ended. Reload the page and sign in again.' }}</span>
                 <button type="button" class="mp__link" @click="reloadPage">{{ live ? 'Sign in' : 'Reload' }}</button>
               </div>
+              <div v-else-if="gone" class="mp__n mp__n--warn mp__bar" role="alert">{{ patientLabel }} withdrew your invitation, so MAIA no longer answers you for them.</div>
               <div v-else-if="flash[side]" class="mp__n mp__n--plain mp__bar" role="status"><q-icon name="check_circle" size="16px" /><span>{{ flash[side] }}</span></div>
               <div class="mp__viewport">
                 <div v-if="!pagesOf(side).length" class="mp__empty">
@@ -173,10 +175,10 @@
                   </div>
                   <div v-if="ask.error" class="mp__n mp__n--error">{{ ask.error }}</div>
                   <div class="mp__entry">
-                    <textarea v-model="ask.text" class="mp__input" :rows="rowsFor(ask.text)" maxlength="1000" :disabled="!asId" :readonly="ask.busy"
+                    <textarea v-model="ask.text" class="mp__input" :rows="rowsFor(ask.text)" maxlength="1000" :disabled="!asId || gone" :readonly="ask.busy"
                               :placeholder="physicianPlaceholder" aria-label="Write to the patient or ask their MAIA twin"
                               @input="ask.note = ''; ask.offerMessage = false" @keydown.enter.exact="onEnter($event, () => onSend('physician'))"></textarea>
-                    <button type="button" class="mp__send" :disabled="!ask.text.trim() || ask.busy || !asId" :aria-label="ask.stage === 'review' ? 'Send the request to MAIA' : 'Send'" @click="onSend('physician')">
+                    <button type="button" class="mp__send" :disabled="!ask.text.trim() || ask.busy || !asId || gone" :aria-label="ask.stage === 'review' ? 'Send the request to MAIA' : 'Send'" @click="onSend('physician')">
                       <q-spinner v-if="ask.busy" size="18px" color="white" />
                       <q-icon v-else name="arrow_upward" size="20px" />
                     </button>
@@ -310,8 +312,18 @@ import QRCode from 'qrcode';
  * (GET /gnap/clinician/patients/:asId/conversations), never from the
  * patient's request list.
  */
-const props = defineProps<{ userId?: string; clinicianAsId?: string }>();
+const props = defineProps<{
+  userId?: string;
+  /** The invited clinician's own phone (/c/<asId>). */
+  clinicianAsId?: string;
+  /** The patient's own phone (step 4): their side at full screen, as a phone opens MAIA (PatientPhone.vue). */
+  patientPhone?: boolean;
+}>();
 const live = computed(() => !!props.clinicianAsId);
+/** One person's own phone, at full screen: the clinician's or the patient's. */
+const fullScreen = computed(() => live.value || !!props.patientPhone);
+/** The clinician's invitation was withdrawn while their phone was open. */
+const gone = ref(false);
 /** The server no longer knows this browser's sign-in (it lasts a day): every read and send fails until a new one. */
 const signedOut = ref(false);
 const reloadPage = () => { window.location.reload(); };
@@ -325,7 +337,7 @@ const showFlash = (side: Side, text: string) => {
 };
 /** The pages of the patient's file this clinician may open: cited to them with real names (server/routes/invitations.js). */
 const livePages = ref<Set<number>>(new Set());
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ changed: []; 'full-app': [] }>();
 const { saveSharingPoliciesPdf } = useFolderPdfs();
 const $q = useQuasar();
 
@@ -412,7 +424,7 @@ const errorRow = ref('');
 const now = ref(Date.now());
 
 const q = () => `userId=${encodeURIComponent(props.userId || '')}`;
-const sides = computed<Side[]>(() => (live.value ? ['physician'] : SIDES));
+const sides = computed<Side[]>(() => (live.value ? ['physician'] : props.patientPhone ? ['patient'] : SIDES));
 const post = (url: string, body: Record<string, unknown> = {}) => fetch(url, {
   method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ userId: props.userId, ...body })
@@ -819,13 +831,16 @@ const firstPage = (pages: Conv[]) => {
   for (let i = pages.length - 1; i >= 0; i--) if (pages[i].rows.some((r) => r.status === 'pending')) return i;
   return Math.max(0, pages.length - 1);
 };
+let lastLoadAt = 0;
 const load = async () => {
   if (!props.userId && !live.value) return;
+  lastLoadAt = Date.now();
   try {
     const res = live.value
       ? await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/conversations`, { credentials: 'include', cache: 'no-store' })
       : await fetch(`/api/user-groups/requests?${q()}`, { credentials: 'include' });
     if (res.status === 401) { signedOut.value = true; return; }
+    if (live.value && res.status === 404) { gone.value = true; return; }
     const d = await res.json();
     if (!res.ok || !d.success) return;
     signedOut.value = false;
@@ -1318,6 +1333,40 @@ const nudge = (rowId: string) => {
   const m = mineByRow.value.get(rowId);
   if (m && m.status === 'waiting') keep({ ...m, nextPollAt: 0 });
 };
+// ── Changes pushed by the server (server/gnap/events.js) ─────────────────
+/** How often a phone still checks while its event stream is up. */
+const STREAM_CHECK_MS = 15000;
+let events: EventSource | null = null;
+let streamUp = false;
+let changeTimer: ReturnType<typeof setTimeout> | undefined;
+const changedIds = new Set<string>();
+const onChanged = (e: MessageEvent) => {
+  let id = '';
+  try { id = String(JSON.parse(String(e.data || '{}')).id || ''); } catch { /* a change without a request */ }
+  if (id) { changedIds.add(id); nudge(id); } else for (const m of mine.value) if (m.status === 'waiting') keep({ ...m, nextPollAt: 0 });
+  // Several changes at once make one reload.
+  clearTimeout(changeTimer);
+  changeTimer = setTimeout(() => {
+    void load().then(() => {
+      for (const rid of changedIds) { const r = rows.value.find((x) => x.id === rid); if (r && !live.value) void loadView(r, true); }
+      changedIds.clear();
+    });
+    void step();
+  }, 150);
+};
+const connectEvents = () => {
+  if (typeof EventSource === 'undefined' || events) return;
+  const url = live.value ? `/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/events`
+    : props.userId ? `/api/user-groups/requests/events?${q()}` : '';
+  if (!url) return;
+  events = new EventSource(url, { withCredentials: true });
+  events.addEventListener('ready', () => { streamUp = true; });
+  events.addEventListener('changed', onChanged as EventListener);
+  // The browser reconnects by itself; a refusal (signed out, withdrawn) closes it, and checking takes over.
+  events.onerror = () => { streamUp = false; };
+};
+const closeEvents = () => { events?.close(); events = null; streamUp = false; clearTimeout(changeTimer); };
+
 const collect = async (m: SavedRequest) => {
   const row = rows.value.find((r) => r.id === rowIdOf(m)) || null;
   try {
@@ -1418,8 +1467,11 @@ let sizes: ResizeObserver | null = null;
 onMounted(() => {
   void load();
   void setUpAsking();
+  connectEvents();
   timer = setInterval(() => {
-    if (document.visibilityState === 'visible' && !busyId.value && !ruleSaving.value && !say.busy) void load();
+    // While the event stream is up, a change is pushed; checking now and then still catches a missed one.
+    const due = !streamUp || Date.now() - lastLoadAt >= STREAM_CHECK_MS;
+    if (due && document.visibilityState === 'visible' && !busyId.value && !ruleSaving.value && !say.busy) void load();
     if (document.visibilityState === 'visible' && inv.open && !inv.busy) void loadInvites();
   }, LIVE_MS);
   second = setInterval(() => {
@@ -1427,17 +1479,18 @@ onMounted(() => {
     clock.value = timeNow();
     void step();
   }, 1000);
-  if (!live.value) { fit(); window.addEventListener('resize', fit); }
+  if (!fullScreen.value) { fit(); window.addEventListener('resize', fit); }
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   // The width changes without the window's when the Workbook opens or closes beside the chat.
-  if (!live.value && stage.value?.parentElement && typeof ResizeObserver !== 'undefined') {
+  if (!fullScreen.value && stage.value?.parentElement && typeof ResizeObserver !== 'undefined') {
     sizes = new ResizeObserver(fit);
     sizes.observe(stage.value.parentElement);
   }
 });
 onUnmounted(() => {
   if (timer) clearInterval(timer);
+  closeEvents();
   if (second) clearInterval(second);
   for (const s of SIDES) clearTimeout(flashTimers[s]);
   window.removeEventListener('resize', fit);
@@ -1447,12 +1500,15 @@ onUnmounted(() => {
 });
 watch(() => [props.userId, props.clinicianAsId], () => {
   first = true; rows.value = []; asId.value = ''; mine.value = []; blank.patient = null; blank.physician = null; sourceFile = null;
+  gone.value = false;
+  closeEvents();
   void load(); void setUpAsking();
+  connectEvents();
 });
 </script>
 <style scoped>
 .mp { display: flex; flex-direction: column; padding: 16px 16px 0; }
-/* A clinician's own phone (ClinicianPage.vue): the screen is the page. */
+/* One person's own phone (ClinicianPage.vue, PatientPhone.vue): the screen is the page. */
 .mp--live { padding: 0; height: 100dvh; }
 .mp--live .mp__stage { display: block; padding: 0; height: 100%; }
 .mp--live .mp__col, .mp--live .mp__fit { display: block; height: 100%; width: 100%; }

@@ -6,6 +6,8 @@ import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync } from 'crypto';
 import { serve } from '../helpers/serve.js';
+import { openStream } from '../helpers/sse.js';
+import { watchWrites } from '../../server/gnap/events.js';
 import setupGnapRoutes from '../../server/routes/gnap.js';
 import setupGroupRoutes from '../../server/routes/groups.js';
 import setupInvitationRoutes, { citedPages, onePageOf } from '../../server/routes/invitations.js';
@@ -128,7 +130,7 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     sessions = new Map();
     privatelyAsked = [];
     answered = [];
-    cloudant = new FakeCloudant();
+    cloudant = watchWrites(new FakeCloudant());
     await cloudant.saveDocument('maia_users', patientDoc());
     await cloudant.saveDocument('maia_gnap', { _id: `as_${AS_ID}`, type: 'gnap_as', userId: 'pat01', asId: AS_ID, grants: [] });
     const app = express();
@@ -268,8 +270,14 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect(r.body.access_token).toBeUndefined();
     const row = (await rows())[0];
     expect(row).toMatchObject({ status: 'pending', formIfShared: 'identified' });
+    const cont = () => signed(phone, null, 'POST', new URL(r.body.continue.uri).pathname, { token: r.body.continue.access_token.value });
+    // While it waits, the device keeps to the wait it was given.
+    const early = await cont();
+    expect(early.status).toBe(400);
+    expect(JSON.stringify(early.body)).toMatch(/too_fast/);
     await asPatient(request(server).post(`/api/user-groups/requests/${row.id}/decision`)).send({ userId: 'pat01', decision: 'accept' });
-    const at = (await signed(phone, null, 'POST', new URL(r.body.continue.uri).pathname, { token: r.body.continue.access_token.value })).body.access_token;
+    // Once the patient has decided, it may continue at once (its phone was told).
+    const at = (await cont()).body.access_token;
     const got = (await read(phone, at)).body;
     expect(got).toMatchObject({ type: 'answer', form: 'identified', answer: 'From the lists.' });
     // The model saw the real names, since the answer goes to someone the patient invited.
@@ -325,6 +333,38 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     // Signing out ends the session, not the devices.
     await request(server).post('/gnap/clinician/logout').set('x-test-session', 'lee2');
     expect((await request(server).get('/gnap/clinician/me').set('x-test-session', 'lee2')).body.signedIn).toBe(false);
+  });
+
+  it('each phone is told at once of the changes it may see: the clinician only of their own requests', async () => {
+    const { phone, instanceId } = await redeemed({ anything: false });
+    expect((await openStream(`${baseUrl}/api/user-groups/requests/events?userId=pat01`)).status).toBe(401);
+    expect((await openStream(`${baseUrl}/gnap/clinician/patients/${AS_ID}/events`)).status).toBe(401);
+    const theirs = await openStream(`${baseUrl}/gnap/clinician/patients/${AS_ID}/events`, { 'x-test-session': 'lee' });
+    const patients = await openStream(`${baseUrl}/api/user-groups/requests/events?userId=pat01`, { 'x-test-user': 'pat01' });
+    await theirs.until((e) => e.event === 'ready');
+    await patients.until((e) => e.event === 'ready');
+    // Someone else, not invited, asks: the patient's phone hears of it, the clinician's doesn't.
+    const stranger = newDevice('stranger');
+    await signed(stranger, null, 'POST', `/gnap/as/${AS_ID}`, {
+      body: { access_token: { access: [access()] }, client: { key: { proof: 'httpsig', jwk: stranger.pub }, display: { name: 'Dr. Stranger' } } }
+    });
+    const strangerRow = (await rows())[0].id;
+    await patients.until((e) => e.event === 'changed' && JSON.parse(e.data).id === strangerRow);
+    // The clinician asks: both hear of it.
+    await ask(phone, instanceId);
+    const mine = (await rows()).find((x) => x.requester?.invited).id;
+    await theirs.until((e) => e.event === 'changed' && JSON.parse(e.data).id === mine);
+    await patients.until((e) => e.event === 'changed' && JSON.parse(e.data).id === mine);
+    // The patient decides: the clinician's phone hears of it.
+    const before = theirs.events.length;
+    await asPatient(request(server).post(`/api/user-groups/requests/${mine}/decision`)).send({ userId: 'pat01', decision: 'accept' });
+    await theirs.until((e, i = theirs.events.indexOf(e)) => i >= before && e.event === 'changed');
+    expect(theirs.events.some((e) => e.event === 'changed' && JSON.parse(e.data).id === strangerRow)).toBe(false);
+    // Another clinician can't follow this patient.
+    await register('other', 'Dr. Someone Else');
+    expect((await openStream(`${baseUrl}/gnap/clinician/patients/${AS_ID}/events`, { 'x-test-session': 'other' })).status).toBe(404);
+    theirs.close();
+    patients.close();
   });
 
   it('a page cited to them opens as that one page; no other page does', async () => {

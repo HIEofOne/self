@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.12 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)" or "(v0.12)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.13 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)" or "(v0.13)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -31,6 +31,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.11:** The invitation of Steps 1–3 is built under Profile H. The patient makes a one-time link, says how long it stays open, and ticks whether the person may ask anything (ticked by default). The clinician opens it, continues with a passkey on the host, and redeems it once; their requests are then from an invited user, with identified answers and no deposit, on any device they add. A rule may name that person instead of a key (Section 3.2.1, vocabulary v6). The clinician follows their own conversations on their phone. Withdrawing stops their devices, their next read and the rule it added. Resolves open issue 29 for invited users; adds open issues 33–38 (Section 8.1).
 >
 > **New in v0.12:** A page cited to an invited user opens for them: the Patient's Agent returns that one page of the patient's file, and only when it was cited to them with real names (open issue 28).
+>
+> **New in v0.13:** The encounter runs on two phones. Each phone is told at once when something it shows changes, so a message, a decision or an answer appears on the other phone within about a second, and a client whose request the patient has decided may continue at once (Sections 3.2.3 and 4.3). On a phone, the patient's host opens to the patient's side of the encounter once their twin has a Patient Summary.
 
 ## 1. Purpose & Design Principles
 
@@ -219,6 +221,8 @@ An encounter is a conversation among three parties: the requester, the patient, 
 - **A message to the patient.** A requester who wants to say something rather than ask for records sends a notify request (the earlier access type) with the words in maia\_message. It waits for the patient like a request that no rule allows, and the patient answers it by writing back (Section 4.3, option 6). The twin writes nothing. The requester's software asks on each Send where it goes: to the patient, or to the patient's twin, which drafts a request from the words (Section 3.2.2).
 - **The patient writes back, or asks their twin, in a conversation.** What the patient sends is added to one of the requester's requests that is still open in that conversation: a waiting message first, then a request the requester can still read, then a waiting request, which the patient's entry then answers (Section 4.3). The entry carries the conversation's label. A conversation the patient starts, or one whose requests are closed, uses that requester's newest request they can still read.
 - **The twin, asked by the patient.** (v0.10) The patient is not a requester, and no rule applies to them. Their question goes to their own private AI, with their whole record, as a turn of their private chat with MAIA: the same agent, the same instructions and the same context. The twin is also told that the question comes during a visit and what the requester wrote in this conversation, and it sees the patient's earlier questions to it here, with its answers. Only the patient sees the answer. The patient then shares it with the requester or keeps it private, once for each answer. Shared, the question and the answer are added to one of the requester's open requests as the patient's words are, and kept with it; the answer is pseudonymized unless the patient invited the requester (Listing 9). On a waiting request that is the whole answer, as a reply is. Kept private, nothing reaches the requester. Either way the question and the answer stay on the patient's own copy of the request (open issue 31). (v0.9 drafted the patient's question into categories and showed the answer to the requester at once; that resolved open issues 23 and 24 the wrong way round.)
+- **Each phone is told at once.** (v0.13) A phone in an encounter holds open an event stream (Server-Sent Events) from the Patient's Agent: the patient's phone through their session, an invited user's phone through theirs. Each time a request, its grant, an answer or an invitation changes, the stream says only that something changed, and which request; the phone then reads what it may see through its usual routes, so the stream discloses nothing itself. An invited user's stream carries only the changes to their own requests and to their invitation. A phone still checks now and then (every 15 seconds while its stream is open, every few seconds without one), which covers a missed event (open issue 39).
+- **The patient's phone.** (v0.13) On a phone, a patient whose twin has a Patient Summary opens to their side of the encounter: the conversations, their replies, their questions to the twin, the invitations they made, and the suggested rules of Section 4.3. One button opens the rest of the patient's app (their chat, records and rules) for that browser tab. Setup and the patient's folder stay on the computer where the records were provisioned.
 
 ## 4. Baseline 7-Step Protocol Flow
 
@@ -451,6 +455,8 @@ A request that no rule allows is not refused. It waits for the patient. Whether 
 
   (v0.7) The requester and the patient are often in one room, so the wait interval starts short: MAIA asks a waiting client to continue every 5 seconds for the first two minutes, every 15 seconds for the next three, and at growing intervals after that. A request that was declined silently is given the same intervals.
 
+  (v0.13) The wait interval binds only while the request is waiting. Once the patient has decided, the client may continue at once, and its device is told that the decision was made (Section 3.2.3), so the grant or the refusal reaches the requester within about a second of the patient's tap.
+
 - **What the patient sees, at once.** On the device in their hand: who is asking (the invited user's name, or what the request proved about the requester), what they ask for in the words of Section 3.2.1, and one sentence saying why it was not automatic. That sentence comes from the rules themselves: no rule covers a category; a rule covers it for a different purpose; a rule requires a stronger identity or a payment; a rule says to ask first; a rule that would allow it has not been confirmed; or sharing is paused.
 
 - **The patient's options.** (1) Share once. (2) Always share these categories with this requester. (3) Always share these categories with anyone I invite. (4) Share less: only the part the rules already allow. (5) Not now.
@@ -654,6 +660,12 @@ Each item says what the problem is and what is proposed. None of the proposals i
 
 38. **(v0.11) An invited user's answers are not yet sealed.** Identified answers travel to the clinician's device under TLS and the key-bound token, as other answers do, but are not encrypted to the device's key. *Proposed:* seal identified answers to the key the invitation bound, as documents are sealed to the patient's folder key.
 
+39. **(v0.13) Change events live in one server process.** The Patient's Agent tells the phones from the process that saved the change. With more than one instance of the host, a phone connected to another instance misses the event and catches up at its next regular check, up to 15 seconds later. *Proposed:* when a host runs more than one instance, pass the events between them (for example through the database's change feed).
+
+40. **(v0.13) A long-lived stream through the host's proxies.** The event stream is a long-lived HTTP response. It asks proxies not to buffer or compress it and sends a comment every 20 seconds so an idle connection is not closed; a closed stream is reopened by the browser within seconds. Whether every proxy in front of a deployed host honours this is to be checked on each deployment; where it does not, the phones fall back to their regular checks.
+
+41. **(v0.13) The phone screen depends on the device.** A phone opens to the patient's side of the encounter when the browser cannot pick a folder, which is a property of the browser, not a declared preference. A patient on a tablet with such a browser gets the phone screen too; the one button opens the full app for that tab.
+
 ## 9. Changes from v0.4
 
 - **Header and Section 5:** SD-JWT VC is cited as an Internet-Draft built on SD-JWT (RFC 9901). v0.4 cited RFC 9901 as SD-JWT VC.
@@ -713,10 +725,6 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 23 and 24 resolved; open issues 29 to 32.
 - **Section 10:** both are built in the Mobile Preview.
 
-### 9.7 Changes from v0.11 (v0.12)
-
-- **Section 3.2.3 (Pages) and open issue 28:** a page cited to an invited user with real names opens for them, as that one page.
-
 ### 9.6 Changes from v0.10 (v0.11)
 
 - **Steps 1–3:** the invitation as built under Profile H: the link, the patient's choices, \[Not yet\], the clinician's passkey at the host, redemption signed by the device's key, the subject identifier, another device, and the clinician's own conversations.
@@ -725,9 +733,20 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issue 29 resolved for invited users; open issues 33 to 38.
 - **Section 10:** the invitation and invited users are built.
 
+### 9.7 Changes from v0.11 (v0.12)
+
+- **Section 3.2.3 (Pages) and open issue 28:** a page cited to an invited user with real names opens for them, as that one page.
+
+### 9.8 Changes from v0.12 (v0.13)
+
+- **Section 3.2.3:** each phone is told at once of the changes it may see (an event stream, filtered to an invited user's own requests); the patient's phone opens to their side of the encounter.
+- **Section 4.3:** a client may continue at once once the patient has decided; the wait interval binds only while the request waits.
+- **Section 8.1:** open issues 39 to 41.
+- **Section 10:** the encounter on two phones is built.
+
 ## 10. MAIA Implementation Status
 
-As of 2026-12-12. The plan follows the order in which the parts are needed for a first demonstration.
+As of 2026-12-13. The plan follows the order in which the parts are needed for a first demonstration.
 
 | **Part** | **In MAIA today** | **Planned** |
 |---|---|---|
@@ -737,6 +756,7 @@ As of 2026-12-12. The plan follows the order in which the parts are needed for a
 | A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. (v0.11) An invited clinician drafts and sends the same way from their own phone page. | Speech. |
 | Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). (v0.11) Answers to an invited user are identified as Section 1.1 says; every other answer is pseudonymized. | Records beyond the health-record export. |
 | Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. (v0.12) A page cited to them with real names opens as that one page. A rule may name the invited person (vocabulary v6). | A Notary in place of the host (last row). |
-| Requests drafted from speech (Section 4.4) | Not built. | After the invitation. |
+| The encounter on two phones (Section 3.2.3) | (v0.13) Built. The patient's phone (opened by default on a phone once there is a Patient Summary, or at /m) and the invited clinician's phone at /c are told of each change at once by an event stream, and fall back to regular checks. | Checked on a deployed host and real phones (open issue 40). |
+| Requests drafted from speech (Section 4.4) | Not built. | Next, on the two-phone encounter. |
 | UCAN delegations and a separate Resource Server (Profile B) | Not built. | After the encounter. |
 | Notary: passkey identity provider, SD-JWT VC, blinded log, deposits | Not built. MAIA has its own returnable credit deposits on one host. | Last. |

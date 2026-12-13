@@ -203,6 +203,7 @@ export const ROUTE_FEATURES = Object.freeze({
   'POST /gnap/clinician/patients/:asId/bind': 'gnap',
   'GET /gnap/clinician/patients/:asId/conversations': 'gnap',
   'GET /gnap/clinician/patients/:asId/page/:n': 'gnap',
+  'GET /gnap/clinician/patients/:asId/events': 'gnap',
   'POST /gnap/continue/:grant': 'gnap',
   'DELETE /gnap/continue/:grant': 'gnap',
   'GET /gnap/interact/:ix': 'gnap',
@@ -244,6 +245,7 @@ export const ROUTE_FEATURES = Object.freeze({
 
   // ── requests (the member's own inbox and decisions) ───────────────────
   'GET /api/user-groups/requests': 'requests',
+  'GET /api/user-groups/requests/events': 'requests',
   'GET /api/user-groups/requests/:id/requester-view': 'mobile-preview',
   'POST /api/user-groups/requests/:id/decision': 'requests',
   'POST /api/user-groups/requests/:id/reply': 'requests',

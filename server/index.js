@@ -46,6 +46,7 @@ import { getUserBucketSize } from './routes/files.js';
 import setupGroupRoutes from './routes/groups.js';
 import setupGnapRoutes from './routes/gnap.js';
 import setupInvitationRoutes from './routes/invitations.js';
+import { watchWrites } from './gnap/events.js';
 import setupGnapGroupRoutes from './routes/gnap-group.js';
 import setupGnapMemberRoutes from './routes/gnap-member.js';
 import setupRequestLogRoutes from './routes/requests-log.js';
@@ -852,6 +853,8 @@ const cloudant = new CloudantClient({
   username: process.env.CLOUDANT_USERNAME || 'admin',
   password: process.env.CLOUDANT_PASSWORD || 'adminpass'
 });
+// Each write of a request, a grant or an invitation tells the phones following that patient (gnap/events.js).
+watchWrites(cloudant);
 
 logStorageConfig(storageConfig);
 ensureBucketExists();
