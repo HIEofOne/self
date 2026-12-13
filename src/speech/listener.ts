@@ -96,21 +96,45 @@ export class Listener {
     else void this.keepAwake();
   };
 
+  private opening: Promise<void> | null = null;
+
   constructor(private events: ListenerEvents = {}, private sampleRate = 16000) {}
 
-  /** Start from a tap (a phone's browser opens the microphone only then). */
-  async start(url: string) {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser can’t use the microphone.');
-    if (typeof AudioWorkletNode === 'undefined') throw new Error('This browser is too old to listen.');
-    this.stream = await navigator.mediaDevices.getUserMedia({
+  /** What to tell, once MAIA knows which session this is. */
+  on(events: ListenerEvents) { this.events = events; }
+
+  /**
+   * Open the microphone and the audio, from the tap itself. Call this
+   * before anything is awaited in the tap's handler: a phone's browser
+   * (WebKit, which every iPhone browser uses) asks for the microphone and
+   * lets audio start only within the tap, and an await loses it.
+   */
+  open(): Promise<void> {
+    if (this.opening) return this.opening;
+    if (!navigator.mediaDevices?.getUserMedia) return (this.opening = Promise.reject(new Error('This browser can’t use the microphone.')));
+    if (typeof AudioWorkletNode === 'undefined') return (this.opening = Promise.reject(new Error('This browser is too old to listen.')));
+    // Both start now, synchronously; their promises are awaited later.
+    const mic = navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
-    try {
-      this.ctx = new AudioContext({ sampleRate: this.sampleRate });
-    } catch {
-      this.ctx = new AudioContext();
-    }
-    await this.ctx.resume();
+    // The device's own rate: a microphone feeding a context at another rate fails in some browsers.
+    // The Resampler brings it to the service's rate.
+    this.ctx = new AudioContext();
+    const resumed = this.ctx.resume().catch(() => undefined);
+    this.opening = mic.then(async (stream) => {
+      if (this.done) { stream.getTracks().forEach((tr) => tr.stop()); throw new Error('Listening stopped.'); }
+      this.stream = stream;
+      await resumed;
+    });
+    this.opening.catch(() => this.release());
+    return this.opening;
+  }
+
+  /** Stream to the speech service at `url`, once the microphone is open (open() from the tap first). */
+  async start(url: string) {
+    await this.open();
+    if (!this.ctx || !this.stream) throw new Error('Listening stopped.');
+    if (this.ctx.state !== 'running') await this.ctx.resume();
     const blob = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
     try { await this.ctx.audioWorklet.addModule(blob); } finally { URL.revokeObjectURL(blob); }
     this.source = this.ctx.createMediaStreamSource(this.stream);
@@ -195,6 +219,13 @@ export class Listener {
     this.done = true;
     this.release();
     this.events.ended?.(reason, detail);
+  }
+
+  /** Close the microphone without ever listening (the session couldn't start). */
+  cancel() {
+    this.done = true;
+    this.ended = true;
+    this.release();
   }
 
   private release() {

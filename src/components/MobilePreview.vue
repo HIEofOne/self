@@ -67,7 +67,7 @@
               <div v-else-if="whoListens(side)" class="mp__listen mp__listen--other" role="status"><span class="mp__dot"></span><span>{{ whoListens(side) }}</span></div>
               <div v-if="hear.error && hear.errorSide === side" class="mp__n mp__n--warn mp__bar" role="alert">
                 <span>{{ hear.error }}</span>
-                <button v-if="hear.takeOver && canListen(side)" type="button" class="mp__link" @click="hear.error = ''; startListening(side, true)">Listen here instead</button>
+                <button v-if="hear.takeOver && canListen(side)" type="button" class="mp__link" @click="takeOverListening(side)">Listen here instead</button>
                 <button v-else type="button" class="mp__link" @click="hear.error = ''">OK</button>
               </div>
               <div v-if="hear.offer === side" class="mp__policy mp__offer">
@@ -1195,7 +1195,9 @@ const rowsFor = (text: string) => Math.min(4, Math.max(1, text.split('\n').reduc
  */
 interface Channel { row: Row; decides: boolean; thread: string | null; to: string }
 const open = (r: Row) => r.route === 'gnap-direct' && !r.document && (r.replies?.length || 0) < MAX_REPLIES;
-const readable = (r: Row) => r.status === 'accepted' && now.value - ms(r.decidedAt || r.receivedAt) < READ_MS;
+// Someone the patient invited reads with their own sign-in, so they can be written to as long as the invitation stands;
+// anyone else only within the hour their token lasts.
+const readable = (r: Row) => r.status === 'accepted' && (!!r.requester?.invited || now.value - ms(r.decidedAt || r.receivedAt) < READ_MS);
 const channelFor = (c: Conv | null): Channel | null => {
   if (!c) return null;
   const last = (list: Row[]) => list[list.length - 1];
@@ -1558,49 +1560,103 @@ const whoListens = (side: Side) => {
   const physician = e.physicianName || physicianOf(convs.value.find((c) => c.id === e.thread) || null) || 'The physician';
   return l.by === 'physician' ? `${physician}’s phone is listening.` : `${patientLabel.value}’s phone is listening.`;
 };
+/**
+ * The microphone, opened from the tap itself: every iPhone browser (WebKit)
+ * asks for it, and lets audio start, only within the tap, before anything
+ * is awaited. So each button that starts listening opens it first.
+ */
+const openMic = () => {
+  const mic = new Listener();
+  void mic.open().catch(() => undefined);
+  return mic;
+};
+/** What to say when the microphone couldn't be opened; the error's name helps when trying it on a new phone. */
+const micRefused = (e: unknown) => {
+  const name = e instanceof DOMException ? e.name : '';
+  const ua = navigator.userAgent;
+  const iphone = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const app = /CriOS/.test(ua) ? 'Chrome' : /FxiOS/.test(ua) ? 'Firefox' : /EdgiOS/.test(ua) ? 'Edge' : 'Safari';
+  const tag = name ? ` (${name})` : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return iphone
+      ? `This phone didn’t let MAIA use the microphone. In the iPhone’s Settings → Apps → ${app}, allow the Microphone; then close ${app} completely, open this page again and tap the microphone.${tag}`
+      : `MAIA needs the microphone. Allow it for this site in the browser’s settings, then try again.${tag}`;
+  }
+  if (name === 'NotFoundError') return `This device has no microphone MAIA can use.${tag}`;
+  if (name === 'NotReadableError' || name === 'AbortError') return `The microphone is busy: another app may be using it. Close that app, then try again.${tag}`;
+  return `${e instanceof Error && e.message ? e.message : 'Listening couldn’t start.'}${tag}`;
+};
+/** Where this phone would listen: its conversation (a new one if it has none), or why it can't. */
+const listenTarget = (side: Side): { thread: string; row: string } | { error: string } => {
+  const c = shown(side);
+  if (side === 'patient' && (!c || c.blank && !channelFor(c))) return { error: 'Listening starts in a conversation with your physician.' };
+  let thread = c?.id || '';
+  if (!thread) { blank[side] = { id: newThread() }; thread = blank[side]!.id; }
+  return { thread, row: side === 'patient' ? (c?.rows[c.rows.length - 1]?.id || channelFor(c)?.row.id || '') : '' };
+};
 /** The microphone on a phone's top bar. */
-const onMic = async (side: Side) => {
+const onMic = (side: Side) => {
   hear.error = '';
   if (hearing(side)) { stopListening(); return; }
+  if (hear.starting) return;
   if (!speech.configured) { sayListen(side, 'Listening isn’t set up on this MAIA host.'); return; }
   if (!speech.enabled) {
     if (side === 'patient') hear.offer = side;
     else sayListen(side, `${patientLabel.value} hasn’t turned on listening.`);
     return;
   }
-  await startListening(side);
+  const target = listenTarget(side);
+  if ('error' in target) { sayListen(side, target.error); return; }
+  void startListening(side, target, openMic());
+};
+/** "Listen here instead": this phone takes over from the one listening. */
+const takeOverListening = (side: Side) => {
+  hear.error = '';
+  if (hear.starting) return;
+  const target = listenTarget(side);
+  if ('error' in target) { sayListen(side, target.error); return; }
+  void startListening(side, target, openMic(), true);
 };
 /** The patient turns listening on, from their own phone (POST /api/user-features: only their click does). */
 const turnOnListening = async (side: Side) => {
+  if (hear.starting) return;
+  const target = listenTarget(side);
+  if ('error' in target) { hear.offer = null; sayListen(side, target.error); return; }
+  const mic = openMic();
   hear.starting = true;
   try {
     const r = await post(`/api/user-features?${q()}`, { feature: 'encounter-listening', on: true });
-    if (r.status === 401) { signedOut.value = true; return; }
-    if (!r.ok) { sayListen(side, 'Listening couldn’t be turned on. Try again.'); return; }
+    if (r.status === 401) { mic.cancel(); signedOut.value = true; return; }
+    if (!r.ok) { mic.cancel(); sayListen(side, 'Listening couldn’t be turned on. Try again.'); return; }
     speech.enabled = true;
     hear.offer = null;
+  } catch {
+    mic.cancel();
+    sayListen(side, 'Listening couldn’t be turned on. Try again.');
+    return;
   } finally { hear.starting = false; }
-  await startListening(side);
+  await startListening(side, target, mic);
 };
-const startListening = async (side: Side, takeOver = false) => {
-  if (hear.starting || hear.session) return;
-  const c = shown(side);
-  if (side === 'patient' && (!c || c.blank && !channelFor(c))) { sayListen(side, 'Listening starts in a conversation with your physician.'); return; }
-  let thread = c?.id || '';
-  if (!thread) { blank[side] = { id: newThread() }; thread = blank[side]!.id; }
-  const row = side === 'patient' ? (c?.rows[c.rows.length - 1]?.id || channelFor(c)?.row.id || '') : '';
+/** Listen on this phone: the microphone first (opened at the tap), then a session and a token from MAIA, then the stream. */
+const startListening = async (side: Side, target: { thread: string; row: string }, mic: Listener, takeOver = false) => {
+  if (hear.starting || hear.session) { mic.cancel(); return; }
+  const { thread, row } = target;
   hear.starting = true;
   hear.takeOver = false;
   try {
+    // Refused or unavailable: no session is started.
+    try { await mic.open(); } catch (e) { mic.cancel(); sayListen(side, micRefused(e)); return; }
     const r = await post(stepUrl(thread, 'listen'), { row, takeOver });
     const d = await r.json().catch(() => ({}));
-    if (r.status === 401) { signedOut.value = true; return; }
+    if (r.status === 401) { mic.cancel(); signedOut.value = true; return; }
     if (r.status === 409 && d.error === 'LISTENING_ELSEWHERE') {
+      mic.cancel();
       hear.takeOver = true;
       sayListen(side, d.by === side ? 'Your other device is listening.' : d.by === 'physician' ? 'The physician’s phone is listening.' : `${patientLabel.value}’s phone is listening.`);
       return;
     }
     if (!r.ok || !d.success) {
+      mic.cancel();
       sayListen(side, d.error === 'TOO_MANY_TODAY' ? 'This MAIA has listened as much as it may today.'
         : d.error === 'SPEECH_UNAVAILABLE' ? 'The speech service couldn’t be reached. Try again.' : 'Listening couldn’t start. Try again.');
       return;
@@ -1608,19 +1664,20 @@ const startListening = async (side: Side, takeOver = false) => {
     Object.assign(hear, { side, thread, session: d.session, since: new Date().toISOString(), partial: '', error: '' });
     turnTo[side] = thread;
     const session = d.session as string;
-    listener = new Listener({
+    mic.on({
       partial: (text) => { if (hear.session === session) hear.partial = text; },
       statements: (items) => { void sendSaid(thread, session, items); },
       ended: (reason, detail) => { void listeningEnded(thread, session, reason, detail); }
-    }, d.sampleRate || 16000);
+    });
+    listener = mic;
     try {
-      await listener.start(d.url);
+      await mic.start(d.url);
     } catch (e) {
+      mic.cancel();
       listener = null;
       void post(stepUrl(thread, 'stop'), { session });
       Object.assign(hear, { side: null, thread: '', session: '', partial: '' });
-      const denied = e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
-      sayListen(side, denied ? 'MAIA needs the microphone. Allow it for this site, then try again.' : e instanceof Error && e.message ? e.message : 'Listening couldn’t start.');
+      sayListen(side, micRefused(e));
       return;
     }
     clearInterval(beatTimer);
@@ -1631,6 +1688,9 @@ const startListening = async (side: Side, takeOver = false) => {
     await nextTick();
     const i = pagesOf(side).findIndex((x) => x.id === thread);
     if (i >= 0) place(side, i);
+  } catch {
+    mic.cancel();
+    sayListen(side, 'Listening couldn’t start. Try again.');
   } finally { hear.starting = false; }
 };
 const sendSaid = async (thread: string, session: string, items: HeardStatement[]) => {

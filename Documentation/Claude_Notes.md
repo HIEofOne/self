@@ -84,6 +84,7 @@ They leave out secrets and anything that would help an attacker: app and droplet
 - The MAIA folder is where records live. Never ask the patient to pick a record that is already there. `isMaiaGeneratedFile()` is the one list of files MAIA writes there.
 - The secondary private AI is chosen by the user and never created automatically. It never falls back to the primary.
 - Listening in an encounter (spec §4.4): audio goes from the phone straight to the speech service and never through MAIA's server; the service's key never leaves the server (the phone gets a one-session token); nothing is listened to until the patient turns `encounter-listening` on; a request drafted from speech is sent only by the clinician's tap; an invited clinician sees only the conversations of their own requests.
+- **The microphone opens from the tap, before any `await`.** Every iPhone browser is WebKit, which asks for the microphone (and lets an `AudioContext` start) only within the tap; one `await` (a fetch first) and it refuses without asking. `Listener.open()` (`src/speech/listener.ts`) calls `getUserMedia` and creates the `AudioContext` synchronously; the session and token come after, and `start(url)` uses what is open. Headless Chrome does not show this: test on an iPhone.
 
 **Storage and logs**
 

@@ -81,6 +81,8 @@ export const MAX_REPLY = 1000;
  * can, else why not:
  *   NOT_OPEN  not waiting and not shared (declined, ignored, withdrawn, stopped)
  *   TOO_LATE  shared and collected, but the requester's hour to read has passed
+ *             (not for someone the patient invited: they read with their own
+ *             sign-in, so it stays open while the invitation stands)
  *   TOO_MANY  the request already carries MAX_REPLIES
  */
 export async function entryClosed(cloudant, grant, now = Date.now()) {
@@ -88,6 +90,11 @@ export async function entryClosed(cloudant, grant, now = Date.now()) {
   const waiting = grant.state === 'pending' && !grant.silent;
   if (!waiting && grant.state !== 'approved' && grant.state !== 'finalized') return 'NOT_OPEN';
   if ((grant.replies || []).length >= MAX_REPLIES) return 'TOO_MANY';
+  if (grant.invited?.invitationId) {
+    // Someone the patient invited reads with their own sign-in, not a token: open while the invitation stands.
+    const inv = await getDoc(cloudant, grant.invited.invitationId);
+    return inv && inv.type === 'gnap_invitation' && inv.redeemedAt && !inv.withdrawnAt ? null : 'NOT_OPEN';
+  }
   if (grant.state === 'finalized') {
     // Collected already: readable only while a token the grant issued is still good.
     for (const id of grant.tokenIds || []) {

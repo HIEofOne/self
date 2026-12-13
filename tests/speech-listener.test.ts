@@ -1,8 +1,8 @@
 /**
  * The listening phone's own pieces (src/speech/listener.ts): a finished turn split into statements by voice, and the microphone's samples turned into 16 kHz PCM.
  */
-import { describe, it, expect } from 'vitest';
-import { splitTurn, voiceOf, Resampler } from '../src/speech/listener';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { splitTurn, voiceOf, Resampler, Listener } from '../src/speech/listener';
 
 describe('a finished turn', () => {
   it('is one statement when one voice said it all, in its formatted words', () => {
@@ -36,5 +36,56 @@ describe('the microphone\'s samples', () => {
     expect(Math.abs(out - 16000)).toBeLessThanOrEqual(1);
     const loud = new Resampler(16000, 16000).push(new Float32Array([2, -2, 0.5, 0]));
     expect([...loud]).toEqual([32767, -32768, 16383]);
+  });
+});
+
+describe('opening the microphone', () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const saved = { navigator: g.navigator, AudioContext: g.AudioContext, AudioWorkletNode: g.AudioWorkletNode, document: g.document };
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'navigator', { value: saved.navigator, configurable: true, writable: true });
+    g.AudioContext = saved.AudioContext;
+    g.AudioWorkletNode = saved.AudioWorkletNode;
+    g.document = saved.document;
+  });
+  const fake = () => {
+    let give: (s: unknown) => void = () => {};
+    const stopped: string[] = [];
+    const stream = { getTracks: () => [{ stop: () => stopped.push('track') }] };
+    const getUserMedia = vi.fn(() => new Promise((res) => { give = res; }));
+    const made: Array<{ resumed: number }> = [];
+    Object.defineProperty(globalThis, 'navigator', { value: { mediaDevices: { getUserMedia }, userAgent: 'test' }, configurable: true, writable: true });
+    g.AudioWorkletNode = class {};
+    g.document = { addEventListener() {}, removeEventListener() {} };
+    g.AudioContext = class {
+      resumed = 0; state = 'suspended';
+      constructor() { made.push(this); }
+      resume() { this.resumed++; this.state = 'running'; return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+    };
+    return { getUserMedia, made, stopped, give: () => give(stream) };
+  };
+
+  it('asks for it and starts the audio within the tap, before anything is awaited (as every iPhone browser requires)', () => {
+    const f = fake();
+    const mic = new Listener();
+    void mic.open();
+    // Synchronously, in the same turn as the tap.
+    expect(f.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(f.made).toHaveLength(1);
+    expect(f.made[0].resumed).toBe(1);
+    // Opening again asks nothing more.
+    void mic.open();
+    expect(f.getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets go of a microphone granted after listening was called off', async () => {
+    const f = fake();
+    const mic = new Listener();
+    const opened = mic.open();
+    mic.cancel();
+    f.give();
+    await expect(opened).rejects.toThrow();
+    expect(f.stopped).toEqual(['track']);
   });
 });
