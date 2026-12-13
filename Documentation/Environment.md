@@ -165,6 +165,10 @@ Google Gemini is **not available** on DO Inference. To use Gemini, set `GEMINI_A
 
 If an individual provider key is set (e.g., `ANTHROPIC_API_KEY`), it takes precedence over DO Inference for that provider. This is useful for local development or if you prefer direct billing with a specific provider.
 
+### Speech-to-text (optional)
+
+DO Inference has no speech-to-text model, so listening in an encounter (feature `encounter-listening`, spec §4.4) uses AssemblyAI. Set `ASSEMBLYAI_API_KEY` to an AssemblyAI API key to offer it; unset, the phones say listening isn't set up and nothing else changes. The key stays on the server: for each listening session MAIA asks AssemblyAI for a token that expires within a minute if unused, and the phone streams its audio straight to AssemblyAI with it. AssemblyAI bills for each minute a session is open (the medical model with speaker labels), so MAIA ends a session after ten quiet minutes or an hour, and starts at most 30 a day per patient.
+
 ---
 
 ## Environment Variables

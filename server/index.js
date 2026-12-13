@@ -46,6 +46,8 @@ import { getUserBucketSize } from './routes/files.js';
 import setupGroupRoutes from './routes/groups.js';
 import setupGnapRoutes from './routes/gnap.js';
 import setupInvitationRoutes from './routes/invitations.js';
+import setupEncounterRoutes from './routes/encounters.js';
+import { createSpeech } from './speech.js';
 import { watchWrites } from './gnap/events.js';
 import setupGnapGroupRoutes from './routes/gnap-group.js';
 import setupGnapMemberRoutes from './routes/gnap-member.js';
@@ -1730,6 +1732,11 @@ Object.assign(gnapHooks, setupGnapRoutes(app, {
 }));
 // One-time invitations to a clinician, their passkey on this host, and their own phone (spec Steps 1–3).
 setupInvitationRoutes(app, { cloudant, gnapHooks, auditLog });
+// Listening in an encounter (spec §4.4): AssemblyAI tokens for the listening phone, the transcript, and requests drafted from the physician's words.
+setupEncounterRoutes(app, {
+  cloudant, speech: createSpeech({ log: (m) => console.warn(m) }),
+  drafter: createDrafter({ getKey: () => recordAnswersKey, log: (m) => console.warn(m) })
+});
 // A member's MAIA asking its groups, after the member clicks Send (P6b).
 const { pollSentRequests } = setupGnapMemberRoutes(app, { cloudant, auditLog, sendEmail: sendPlainEmail });
 // The request log for the patient's folder, and what the notices know of it (P8).

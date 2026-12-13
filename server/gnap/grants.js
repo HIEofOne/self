@@ -144,8 +144,14 @@ function parseClient(body) {
   if (body.maia_thread !== undefined && !isThreadId(body.maia_thread)) {
     throw new GnapError('invalid_request', 'maia_thread must be 8 to 64 letters, digits, "-" or "_"');
   }
+  // Drafted from what the clinician said in the encounter (spec §4.4): the
+  // statement it came from, in that conversation.
+  if (body.maia_spoken !== undefined && (typeof body.maia_spoken !== 'string' || !/^s\d{1,4}$/.test(body.maia_spoken) || body.maia_thread === undefined)) {
+    throw new GnapError('invalid_request', 'maia_spoken must name a statement ("s12") of the conversation in maia_thread');
+  }
   return {
     thread: body.maia_thread === undefined ? null : body.maia_thread,
+    spoken: body.maia_spoken === undefined ? null : body.maia_spoken,
     origin: parseMaiaOrigin(body.maia_origin),
     clientKey: clientInstance ? null : publicJwk(client.key.jwk),
     clientInstance,

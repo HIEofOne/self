@@ -37,6 +37,11 @@
                     <span>{{ at[side] + 1 }} of {{ pagesOf(side).length }}</span>
                     <button type="button" class="mp__nav" :disabled="at[side] >= pagesOf(side).length - 1" aria-label="Later conversation" @click="goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
                   </template>
+                  <button v-if="canListen(side)" type="button" class="mp__nav mp__plus" :class="{ 'mp__mic--on': hearing(side) }" :disabled="hear.starting"
+                    :aria-label="hearing(side) ? 'Stop listening' : 'Listen to the visit'" :aria-pressed="hearing(side)" @click="onMic(side)">
+                    <q-icon :name="hearing(side) ? 'mic' : 'mic_none'" size="21px" />
+                    <q-tooltip>{{ hearing(side) ? 'Stop listening' : 'Listen to the visit' }}</q-tooltip>
+                  </button>
                   <button v-if="side === 'patient'" type="button" class="mp__nav mp__plus" aria-label="Invite a physician" @click="openInvite">
                     <q-icon name="person_add" size="21px" />
                   </button>
@@ -54,6 +59,26 @@
               </div>
               <div v-else-if="gone" class="mp__n mp__n--warn mp__bar" role="alert">{{ patientLabel }} withdrew your invitation, so MAIA no longer answers you for them.</div>
               <div v-else-if="flash[side]" class="mp__n mp__n--plain mp__bar" role="status"><q-icon name="check_circle" size="16px" /><span>{{ flash[side] }}</span></div>
+              <!-- Listening in a visit: this phone, or the other one -->
+              <template v-if="hearing(side)">
+                <div class="mp__listen" role="status"><span class="mp__dot"></span><span>Listening · {{ elapsed(hear.since) }}</span><button type="button" class="mp__link" @click="stopListening">Stop</button></div>
+                <div v-if="hear.partial" class="mp__partial" aria-live="off">{{ hear.partial }}</div>
+              </template>
+              <div v-else-if="whoListens(side)" class="mp__listen mp__listen--other" role="status"><span class="mp__dot"></span><span>{{ whoListens(side) }}</span></div>
+              <div v-if="hear.error && hear.errorSide === side" class="mp__n mp__n--warn mp__bar" role="alert">
+                <span>{{ hear.error }}</span>
+                <button v-if="hear.takeOver && canListen(side)" type="button" class="mp__link" @click="hear.error = ''; startListening(side, true)">Listen here instead</button>
+                <button v-else type="button" class="mp__link" @click="hear.error = ''">OK</button>
+              </div>
+              <div v-if="hear.offer === side" class="mp__policy mp__offer">
+                <div class="mp__policy-head"><q-icon name="mic" size="16px" /> Listening in a visit</div>
+                <div class="mp__policy-rule">Your phone listens and writes out what is said, with who said it. MAIA suggests requests to your physician from what they ask, and they send each one with a tap.</div>
+                <div class="mp__policy-warn">The audio goes to {{ speech.provider }} to be written out and isn’t kept. What was said is kept with the conversation until you delete it.</div>
+                <div class="mp__pair">
+                  <button type="button" class="mp__btn mp__btn--primary" :disabled="hear.starting" @click="turnOnListening(side)">Turn on and listen</button>
+                  <button type="button" class="mp__btn mp__btn--plain" :disabled="hear.starting" @click="hear.offer = null">Not now</button>
+                </div>
+              </div>
               <div class="mp__viewport">
                 <div v-if="!pagesOf(side).length" class="mp__empty">
                   <q-icon :name="side === 'patient' ? 'forum' : 'chat_bubble_outline'" size="40px" color="grey-5" />
@@ -107,6 +132,29 @@
                           </div>
                           <div v-if="shareError && shareErrorKey === askKey(it.ask)" class="mp__n mp__n--error">{{ shareError }}</div>
                         </template>
+                      </div>
+
+                      <!-- Under something said aloud: who said it, or what MAIA could ask from the physician's words -->
+                      <div v-else-if="it.said" class="mp__notes">
+                        <template v-if="!it.said.s.speaker && it.said.naming">
+                          <div class="mp__n mp__n--prompt"><span>{{ it.said.naming === 'voice' ? 'Who is this? One tap names this voice for the rest of the visit.' : 'Who said this?' }}</span></div>
+                          <div class="mp__pair mp__pair--wrap">
+                            <button type="button" class="mp__btn mp__btn--outline" :disabled="hear.naming === it.said.s.id" @click="nameSpeaker(it.said.c, it.said.s, 'physician', it.said.naming)">{{ side === 'physician' ? 'Me' : physicianOf(it.said.c) || 'Physician' }}</button>
+                            <button type="button" class="mp__btn mp__btn--outline" :disabled="hear.naming === it.said.s.id" @click="nameSpeaker(it.said.c, it.said.s, 'patient', it.said.naming)">{{ side === 'patient' ? 'Me' : patientLabel }}</button>
+                            <button type="button" class="mp__btn mp__btn--plain" :disabled="hear.naming === it.said.s.id" @click="nameSpeaker(it.said.c, it.said.s, 'other', it.said.naming)">Someone else</button>
+                          </div>
+                        </template>
+                        <div v-else-if="it.said.s.sent" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Asked MAIA</span></div>
+                        <template v-else-if="it.said.s.suggestion">
+                          <div class="mp__n mp__n--prompt"><span>MAIA could ask for <strong>{{ it.said.s.suggestion.words || 'the records' }}</strong><template v-if="it.said.s.suggestion.action === 'ask' && it.said.s.suggestion.question">: “{{ it.said.s.suggestion.question }}”</template></span></div>
+                          <div class="mp__pair">
+                            <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenBusy || !asId" @click="sendSpoken(it.said.c, it.said.s)">Ask MAIA</button>
+                          </div>
+                          <div v-if="spokenError.id === it.said.s.id" class="mp__n mp__n--error">{{ spokenError.text }}</div>
+                        </template>
+                      </div>
+                      <div v-else-if="it.saidEnd" class="mp__notes">
+                        <div class="mp__n mp__n--plain"><span>What was said is kept with this conversation on your MAIA. <button type="button" class="mp__link" @click="deleteSaid(it.saidEnd)">Delete it</button></span></div>
                       </div>
 
                       <!-- What happened to a request, and what the patient can do: right below it -->
@@ -297,6 +345,7 @@ import { useQuasar } from 'quasar';
 import PdfViewerModal from './PdfViewerModal.vue';
 import { SCOPE_OPTIONS, PURPOSE_OPTIONS, type PolicyCard } from '../utils/policyCards';
 import { answerToHtml, draftWords } from '../gnap/requestForm';
+import { Listener, type HeardStatement, type EndReason } from '../speech/listener';
 import {
   draftRequest, startRequest, loadRequests, loadInstance, saveRequest, poll, withdraw, readAnswer,
   type SavedRequest, type SavedInstance, type Draft, type Answer, type PatientEntry
@@ -376,6 +425,8 @@ interface Row {
   /** What the patient asked their twin here, privately; `twinForm` is how a shared answer leaves. */
   twinAsks?: TwinAsk[];
   twinForm?: 'identified' | 'pseudonymized';
+  /** Drafted from what the physician said in the visit (spec §4.4): that statement. */
+  spoken?: string | null;
 }
 interface RecordPart { datatype: string; label: string; count: number; text: string }
 interface RequesterView {
@@ -392,7 +443,7 @@ interface RequesterView {
   };
 }
 /** One conversation: its requests, what the patient sent into it (from any request of theirs), and what they asked their twin in it. */
-interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; asks: Array<{ row: Row; a: TwinAsk }>; start: number; blank?: boolean; physician?: string }
+interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; asks: Array<{ row: Row; a: TwinAsk }>; start: number; blank?: boolean; physician?: string; spoken?: boolean }
 /** One message on a phone: who wrote it, to whom, and whether a person or the twin did. */
 interface Bubble {
   mine: boolean; model: boolean; icon: string; label: string; tag?: string; at?: string | null;
@@ -401,7 +452,15 @@ interface Bubble {
 /** A status line, alert or prompt: small. `since` adds a running time. */
 interface Note { text: string; tone: 'plain' | 'wait' | 'ok' | 'warn' | 'off'; icon?: string; spin?: boolean; since?: string | null }
 /** A page is these, in time order. `ask` is the Share-or-keep prompt under a twin's private answer. */
-interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note; ask?: { row: Row; a: TwinAsk } }
+interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note; ask?: { row: Row; a: TwinAsk }; said?: { c: Conv; s: Statement; naming: Naming }; saidEnd?: Conv }
+/** How a statement nobody has named is named here: its whole voice (the listening phone, once per voice), just it, or not here. */
+type Naming = 'voice' | 'one' | null;
+
+// What was said in a visit (spec §4.4; server/routes/encounters.js): each statement with who said it.
+type Speaker = 'physician' | 'patient' | 'other';
+interface Suggestion { action: 'read' | 'ask'; datatypes: string[]; period?: { start?: string | null; end?: string | null } | null; question?: string | null; words?: string }
+interface Statement { id: string; at: string; by: Side; speaker: Speaker | null; voice: string | null; text: string; session?: string; suggestion?: Suggestion; sent?: string }
+interface Encounter { thread: string; physicianName: string; createdAt: string; listening: { by: Side; since: string } | null; statements: Statement[] }
 
 /** The most requests kept: the newest ones. */
 const MAX_ROWS = 80;
@@ -439,6 +498,12 @@ const newThread = () => {
 const isMessage = (r: Row) => r.resource === 'notification-only';
 /** A request is in the conversation its client named; one sent without a name is a conversation of its own, named by its grant. */
 const convOf = (r: Row) => r.thread || (r.id.startsWith(ROW_PREFIX) ? r.id.slice(ROW_PREFIX.length) : r.id);
+// What was said in each visit (spec §4.4), on each phone; and whether listening is on and offered here.
+const encs = reactive<Record<Side, Encounter[]>>({ patient: [], physician: [] });
+const speech = reactive({ enabled: false, configured: false, provider: 'AssemblyAI', loaded: false });
+/** This phone's own view of a visit (the physician's has the suggestions), else the other's. */
+const encFor = (side: Side, thread: string) => encs[side].find((e) => e.thread === thread) || null;
+const encOf = (thread: string) => encFor('patient', thread) || encFor('physician', thread);
 const convs = computed<Conv[]>(() => {
   const map = new Map<string, Conv>();
   const get = (id: string, t: number) => {
@@ -450,18 +515,20 @@ const convs = computed<Conv[]>(() => {
   // What the patient sent goes where they sent it: its request's conversation, or the one they named.
   for (const r of rows.value) (r.replies || []).forEach((e, i) => get(e.thread || convOf(r), ms(e.at)).entries.push({ row: r, e, i }));
   for (const r of rows.value) (r.twinAsks || []).forEach((a) => get(a.thread || convOf(r), ms(a.at)).asks.push({ row: r, a }));
+  // What was said in a visit is a conversation too, with the requests made in it.
+  for (const side of SIDES) for (const e of encs[side]) if (e.statements.length || e.listening) get(e.thread, ms(e.createdAt)).spoken = true;
   return [...map.values()].sort((a, b) => a.start - b.start);
 });
 const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
 const physicianOf = (c: Conv | null) => (!c ? '' : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row)
-  : c.asks[0] ? nameOf(c.asks[0].row) : c.physician || '');
+  : c.asks[0] ? nameOf(c.asks[0].row) : c.physician || encOf(c.id)?.physicianName || '');
 
 /** A conversation + just started on one phone: empty until something is sent in it. */
 const blank = reactive<Record<Side, { id: string; physician?: string } | null>>({ patient: null, physician: null });
 const pagesOf = (side: Side): Conv[] => {
   const b = blank[side];
   // What the patient asked their twin privately is not on the physician's phone, nor a conversation that holds only that.
-  const list = side === 'physician' ? convs.value.filter((c) => c.rows.length || c.entries.length) : convs.value;
+  const list = side === 'physician' ? convs.value.filter((c) => c.rows.length || c.entries.length || c.spoken) : convs.value;
   return b && !convs.value.some((c) => c.id === b.id)
     ? [...list, { id: b.id, rows: [], entries: [], asks: [], start: Infinity, blank: true, physician: b.physician }]
     : list;
@@ -576,7 +643,7 @@ const requestText = (r: Row) => {
 const requestCaption = (r: Row) => {
   if (isMessage(r)) return '';
   if (r.document) return `For ${purposeLabel(r.purpose)}`;
-  return `${r.action === 'ask' ? 'A question about' : 'Asks for'} ${whatOf(r)} · for ${purposeLabel(r.purpose)}`;
+  return `${r.action === 'ask' ? 'A question about' : 'Asks for'} ${whatOf(r)} · for ${purposeLabel(r.purpose)}${r.spoken ? ' · from what was said' : ''}`;
 };
 /** What an answer rests on: each category with its count, or the whole record. */
 const basedOnWords = (list?: Array<{ label: string; count?: number }>) => (list?.length
@@ -734,7 +801,47 @@ const itemsOf = (c: Conv, side: Side): Item[] => {
     if (shownE) out.push(...entryItems(row, shownE, i, side, 1000 + n));
   });
   if (side === 'patient') c.asks.forEach(({ row, a }, n) => out.push(...askItems(row, a, 2000 + n)));
+  const enc = encFor(side, c.id);
+  const said = enc?.statements || [];
+  // The listening phone asks once per voice: under the first statement of that voice nobody has named.
+  const asked = new Set<string>();
+  const namingOf = (s: Statement): Naming => {
+    if (s.speaker) return null;
+    if (s.session && s.voice && s.session === hear.session) {
+      const k = `${s.session}:${s.voice}`;
+      if (asked.has(k)) return null;
+      asked.add(k);
+      return 'voice';
+    }
+    // While another phone listens, it names the voices; afterwards, either phone names a statement on its own.
+    if (enc?.listening && !(s.session && s.session === hear.session)) return null;
+    return 'one';
+  };
+  said.forEach((s, n) => out.push(...saidItems(c, s, side, 3000 + n, namingOf(s))));
+  if (side === 'patient' && said.length) out.push({ key: `${c.id}:saidEnd`, t: ms(said[said.length - 1].at) + 1, rank: RANK.prompt, seq: 9999, saidEnd: c });
   return out.sort((a, b) => a.t - b.t || a.rank - b.rank || a.seq - b.seq);
+};
+/** Who said it, as this phone puts it. */
+const speakerName = (c: Conv, s: Statement, side: Side) => {
+  if (s.speaker === 'physician') return side === 'physician' ? 'You' : physicianOf(c) || 'Physician';
+  if (s.speaker === 'patient') return side === 'patient' ? 'You' : patientName.value || 'Patient';
+  return s.speaker === 'other' ? 'Someone else' : 'Not known yet';
+};
+const saidItems = (c: Conv, s: Statement, side: Side, seq: number, naming: Naming): Item[] => {
+  const t = ms(s.at);
+  const mine = (s.speaker === 'physician' && side === 'physician') || (s.speaker === 'patient' && side === 'patient');
+  return [
+    {
+      key: `${c.id}:${s.id}`, t, rank: RANK.entry, seq,
+      bubble: {
+        mine, model: false, icon: s.speaker ? 'record_voice_over' : 'hearing', label: speakerName(c, s, side),
+        tag: s.speaker === 'physician' ? 'physician, said aloud' : s.speaker === 'patient' ? 'patient, said aloud' : 'said aloud', at: s.at, text: s.text
+      }
+    },
+    // Right under it, and only when there is something to say: who said it, or the physician's Ask MAIA.
+    ...(naming || (s.speaker === 'physician' && side === 'physician' && (s.sent || s.suggestion))
+      ? [{ key: `${c.id}:${s.id}:p`, t, rank: RANK.entry, seq: seq + 0.5, said: { c, s, naming } }] : [])
+  ];
 };
 
 const notesOf = (r: Row, side: Side): Note[] => {
@@ -806,7 +913,7 @@ const subtitleOf = (side: Side) => {
   if (!c) return 'Your digital twin';
   if (c.blank) return 'New conversation';
   const r = c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
-  if (!r) return '';
+  if (!r) return c.spoken ? 'What was said in your visit' : '';
   if (r.route === 'gnap-group' && r.groupName) return `Through ${r.groupName}`;
   if (r.requester?.invited) return 'You invited them · signed in with a passkey';
   return r.requester?.emailVerified ? `Email verified · ${r.requester.email || ''}` : 'Email not verified';
@@ -835,6 +942,7 @@ let lastLoadAt = 0;
 const load = async () => {
   if (!props.userId && !live.value) return;
   lastLoadAt = Date.now();
+  void loadEncounters();
   try {
     const res = live.value
       ? await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/conversations`, { credentials: 'include', cache: 'no-store' })
@@ -1339,10 +1447,12 @@ const STREAM_CHECK_MS = 15000;
 let events: EventSource | null = null;
 let streamUp = false;
 let changeTimer: ReturnType<typeof setTimeout> | undefined;
+let encTimer: ReturnType<typeof setTimeout> | undefined;
 const changedIds = new Set<string>();
 const onChanged = (e: MessageEvent) => {
   let id = '';
   try { id = String(JSON.parse(String(e.data || '{}')).id || ''); } catch { /* a change without a request */ }
+  if (id.startsWith('encounter:')) { clearTimeout(encTimer); encTimer = setTimeout(() => { void loadEncounters(); }, 100); return; }
   if (id) { changedIds.add(id); nudge(id); } else for (const m of mine.value) if (m.status === 'waiting') keep({ ...m, nextPollAt: 0 });
   // Several changes at once make one reload.
   clearTimeout(changeTimer);
@@ -1365,7 +1475,7 @@ const connectEvents = () => {
   // The browser reconnects by itself; a refusal (signed out, withdrawn) closes it, and checking takes over.
   events.onerror = () => { streamUp = false; };
 };
-const closeEvents = () => { events?.close(); events = null; streamUp = false; clearTimeout(changeTimer); };
+const closeEvents = () => { events?.close(); events = null; streamUp = false; clearTimeout(changeTimer); clearTimeout(encTimer); };
 
 const collect = async (m: SavedRequest) => {
   const row = rows.value.find((r) => r.id === rowIdOf(m)) || null;
@@ -1404,6 +1514,191 @@ const withdrawMine = async (r: Row) => {
   viewFor.delete(r.id);
   await load();
   emit('changed');
+};
+
+// ── Listening in a visit (spec §4.4; server/routes/encounters.js) ──────
+const encBase = () => (live.value ? `/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/encounters` : '/api/user-groups/encounters');
+const encQuery = () => (live.value ? '' : `?${q()}`);
+/** The phones that can listen: each person's own, and in the two-phone preview the patient's. */
+const canListen = (side: Side) => (live.value ? side === 'physician' : side === 'patient');
+const loadEncounters = async () => {
+  if (!props.userId && !live.value) return;
+  try {
+    const preview = !live.value && !props.patientPhone;
+    const res = await fetch(`${encBase()}${encQuery()}${preview ? '&preview=1' : ''}`, { credentials: 'include', cache: 'no-store' });
+    if (!res.ok) return;
+    const d = await res.json();
+    if (!d.success) return;
+    speech.enabled = !!d.enabled;
+    speech.configured = !!d.configured;
+    speech.loaded = true;
+    if (typeof d.provider === 'string') speech.provider = d.provider;
+    const list = (d.encounters || []) as Encounter[];
+    if (live.value) encs.physician = list;
+    else { encs.patient = list; encs.physician = preview ? ((d.physician || []) as Encounter[]) : []; }
+    for (const side of SIDES) if (blank[side] && convs.value.some((c) => c.id === blank[side]!.id && c.spoken)) blank[side] = null;
+  } catch { /* the next refresh tries again */ }
+};
+
+const hear = reactive({
+  side: null as Side | null, thread: '', session: '', since: '', partial: '', starting: false,
+  error: '', errorSide: null as Side | null, offer: null as Side | null, takeOver: false, naming: ''
+});
+let listener: Listener | null = null;
+let beatTimer: ReturnType<typeof setInterval> | undefined;
+const hearing = (side: Side) => hear.side === side && !!hear.session;
+const sayListen = (side: Side, text: string) => { hear.error = text; hear.errorSide = side; };
+const stepUrl = (thread: string, op: string) => `${encBase()}/${encodeURIComponent(thread)}/${op}${encQuery()}`;
+/** Another phone listening now, in any conversation. */
+const whoListens = (side: Side) => {
+  const e = [...encs.patient, ...encs.physician].find((x) => x.listening);
+  const l = e?.listening;
+  if (!l) return '';
+  if (l.by === side) return canListen(side) ? 'Your other device is listening.' : '';
+  const physician = e.physicianName || physicianOf(convs.value.find((c) => c.id === e.thread) || null) || 'The physician';
+  return l.by === 'physician' ? `${physician}’s phone is listening.` : `${patientLabel.value}’s phone is listening.`;
+};
+/** The microphone on a phone's top bar. */
+const onMic = async (side: Side) => {
+  hear.error = '';
+  if (hearing(side)) { stopListening(); return; }
+  if (!speech.configured) { sayListen(side, 'Listening isn’t set up on this MAIA host.'); return; }
+  if (!speech.enabled) {
+    if (side === 'patient') hear.offer = side;
+    else sayListen(side, `${patientLabel.value} hasn’t turned on listening.`);
+    return;
+  }
+  await startListening(side);
+};
+/** The patient turns listening on, from their own phone (POST /api/user-features: only their click does). */
+const turnOnListening = async (side: Side) => {
+  hear.starting = true;
+  try {
+    const r = await post(`/api/user-features?${q()}`, { feature: 'encounter-listening', on: true });
+    if (r.status === 401) { signedOut.value = true; return; }
+    if (!r.ok) { sayListen(side, 'Listening couldn’t be turned on. Try again.'); return; }
+    speech.enabled = true;
+    hear.offer = null;
+  } finally { hear.starting = false; }
+  await startListening(side);
+};
+const startListening = async (side: Side, takeOver = false) => {
+  if (hear.starting || hear.session) return;
+  const c = shown(side);
+  if (side === 'patient' && (!c || c.blank && !channelFor(c))) { sayListen(side, 'Listening starts in a conversation with your physician.'); return; }
+  let thread = c?.id || '';
+  if (!thread) { blank[side] = { id: newThread() }; thread = blank[side]!.id; }
+  const row = side === 'patient' ? (c?.rows[c.rows.length - 1]?.id || channelFor(c)?.row.id || '') : '';
+  hear.starting = true;
+  hear.takeOver = false;
+  try {
+    const r = await post(stepUrl(thread, 'listen'), { row, takeOver });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) { signedOut.value = true; return; }
+    if (r.status === 409 && d.error === 'LISTENING_ELSEWHERE') {
+      hear.takeOver = true;
+      sayListen(side, d.by === side ? 'Your other device is listening.' : d.by === 'physician' ? 'The physician’s phone is listening.' : `${patientLabel.value}’s phone is listening.`);
+      return;
+    }
+    if (!r.ok || !d.success) {
+      sayListen(side, d.error === 'TOO_MANY_TODAY' ? 'This MAIA has listened as much as it may today.'
+        : d.error === 'SPEECH_UNAVAILABLE' ? 'The speech service couldn’t be reached. Try again.' : 'Listening couldn’t start. Try again.');
+      return;
+    }
+    Object.assign(hear, { side, thread, session: d.session, since: new Date().toISOString(), partial: '', error: '' });
+    turnTo[side] = thread;
+    const session = d.session as string;
+    listener = new Listener({
+      partial: (text) => { if (hear.session === session) hear.partial = text; },
+      statements: (items) => { void sendSaid(thread, session, items); },
+      ended: (reason, detail) => { void listeningEnded(thread, session, reason, detail); }
+    }, d.sampleRate || 16000);
+    try {
+      await listener.start(d.url);
+    } catch (e) {
+      listener = null;
+      void post(stepUrl(thread, 'stop'), { session });
+      Object.assign(hear, { side: null, thread: '', session: '', partial: '' });
+      const denied = e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      sayListen(side, denied ? 'MAIA needs the microphone. Allow it for this site, then try again.' : e instanceof Error && e.message ? e.message : 'Listening couldn’t start.');
+      return;
+    }
+    clearInterval(beatTimer);
+    beatTimer = setInterval(() => {
+      void post(stepUrl(thread, 'beat'), { session }).then((b) => { if (b.status === 409 && hear.session === session) { sayListen(side, 'Another phone is listening now.'); listener?.stop(); } });
+    }, d.beatMs || 20000);
+    await loadEncounters();
+    await nextTick();
+    const i = pagesOf(side).findIndex((x) => x.id === thread);
+    if (i >= 0) place(side, i);
+  } finally { hear.starting = false; }
+};
+const sendSaid = async (thread: string, session: string, items: HeardStatement[]) => {
+  const r = await post(stepUrl(thread, 'said'), { session, items }).catch(() => null);
+  if (r?.status === 409 && hear.session === session) { sayListen(hear.side || 'patient', 'Another phone is listening now.'); listener?.stop(); }
+  else void loadEncounters();
+};
+const stopListening = () => { listener?.stop(); };
+const listeningEnded = async (thread: string, session: string, reason: EndReason, detail?: string) => {
+  const side = hear.side;
+  clearInterval(beatTimer);
+  listener = null;
+  if (hear.session === session) Object.assign(hear, { side: null, thread: '', session: '', partial: '' });
+  await post(stepUrl(thread, 'stop'), { session }).catch(() => null);
+  const why: Record<EndReason, string> = {
+    stopped: '', closed: 'Listening ended: an hour is the most at once. Tap the microphone to go on.',
+    quiet: 'Listening stopped after ten quiet minutes.', hidden: 'Listening stopped when the screen turned off. Tap the microphone to listen again.',
+    error: `Listening stopped${detail ? `: ${detail}` : '.'}`
+  };
+  if (side && why[reason]) sayListen(side, why[reason]);
+  void loadEncounters();
+};
+/** Who said it: on the listening phone, the whole voice; otherwise just this statement. */
+const nameSpeaker = async (c: Conv, s: Statement, speaker: Speaker, naming: Naming) => {
+  hear.naming = s.id;
+  try {
+    const whole = naming === 'voice' && !!s.voice && !!s.session && s.session === hear.session;
+    const r = await post(stepUrl(c.id, 'voice'), whole ? { session: hear.session, voice: s.voice, speaker } : { statement: s.id, speaker });
+    if (r.status === 401) signedOut.value = true;
+    await loadEncounters();
+  } finally { hear.naming = ''; }
+};
+const deleteSaid = (c: Conv) => {
+  $q.dialog({
+    title: 'Delete what was said?',
+    message: 'Every statement in this conversation is deleted from your MAIA. The requests and answers in it stay.',
+    cancel: true, persistent: false, ok: { label: 'Delete', color: 'negative', flat: true }
+  }).onOk(async () => {
+    const r = await fetch(`${encBase()}/${encodeURIComponent(c.id)}${encQuery()}`, { method: 'DELETE', credentials: 'include' });
+    if (r.ok) showFlash('patient', 'What was said is deleted.');
+    await loadEncounters();
+  });
+};
+/** "Ask MAIA" under what the physician said: the drafted request, sent from their phone, in that conversation. */
+const spokenBusy = ref('');
+const spokenError = reactive({ id: '', text: '' });
+const sendSpoken = async (c: Conv, s: Statement) => {
+  const d = s.suggestion;
+  if (!d || !asId.value || spokenBusy.value) return;
+  spokenBusy.value = s.id;
+  spokenError.id = '';
+  try {
+    const draft: Draft = {
+      action: d.action, datatypes: [...d.datatypes],
+      ...(d.period && (d.period.start || d.period.end) ? { period: { ...d.period } } : {}),
+      ...(d.action === 'ask' ? { question: String(d.question || s.text).slice(0, 500) } : {})
+    } as Draft;
+    const before = new Set(rows.value.map((r) => r.id));
+    const saved = await startRequest(asId.value, {
+      name: askingAs.value, organization: '', datatype: '', purpose: 'clinical',
+      message: d.action === 'read' ? s.text.slice(0, 1000) : '', draft, what: draftWords(draft)
+    }, window.location.href, { verify: false, store: store(), thread: c.id, spoken: s.id });
+    await afterAsked(saved, c.id, before);
+    await loadEncounters();
+  } catch (e) {
+    spokenError.id = s.id;
+    spokenError.text = e instanceof Error && e.message ? e.message : "That couldn't be sent. Try again.";
+  } finally { spokenBusy.value = ''; }
 };
 
 // ── A page of the source file, from either phone ───────────────────────
@@ -1489,6 +1784,8 @@ onMounted(() => {
   }
 });
 onUnmounted(() => {
+  if (listener) listener.stop();
+  clearInterval(beatTimer);
   if (timer) clearInterval(timer);
   closeEvents();
   if (second) clearInterval(second);
@@ -1500,6 +1797,8 @@ onUnmounted(() => {
 });
 watch(() => [props.userId, props.clinicianAsId], () => {
   first = true; rows.value = []; asId.value = ''; mine.value = []; blank.patient = null; blank.physician = null; sourceFile = null;
+  if (listener) listener.stop();
+  encs.patient = []; encs.physician = [];
   gone.value = false;
   closeEvents();
   void load(); void setUpAsking();
@@ -1629,6 +1928,18 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__policy-head { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #1565c0; }
 .mp__policy-rule { font-size: 15px; line-height: 1.35; }
 .mp__policy-warn { font-size: 12.5px; line-height: 1.35; color: #8a5300; }
+/* Listening in a visit */
+.mp__listen { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: 12.5px; color: #a3261c; background: #fff6f5; border-bottom: 1px solid #f3dcd9; }
+.mp__listen .mp__link { margin-left: auto; }
+.mp__listen--other { color: #5a5a62; background: #f7f7f9; border-bottom-color: #e3e3e8; }
+.mp__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #d32f2f; animation: mp-pulse 1.4s ease-in-out infinite; }
+.mp__listen--other .mp__dot { background: #9e9ea6; animation: none; }
+@keyframes mp-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .mp__dot { animation: none; } }
+.mp__partial { flex: none; padding: 4px 14px 6px; font-size: 12.5px; line-height: 1.35; color: #6b6b72; font-style: italic; max-height: 3.4em; overflow: hidden; border-bottom: 1px solid #ececf0; }
+.mp__mic--on { color: #fff; background: #d32f2f; }
+.mp__offer { flex: none; margin: 8px 12px 4px; }
+.mp__pair--wrap { flex-wrap: wrap; }
 .mp__policy .mp__btn { border-radius: 2px; min-height: 40px; font-size: 15px; }
 .mp__policy .mp__n--error { margin-top: 0; padding: 0; }
 

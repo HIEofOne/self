@@ -1,0 +1,258 @@
+/**
+ * What was said in an encounter (Documentation/Blinded_Notary_Spec.md §4.4): the statements a listening phone transcribed, each with who said it, kept with the conversation on the patient's MAIA until the patient deletes them, and the request MAIA could make from what the physician said.
+ *
+ * One document per conversation (`maia_thread`), `enc_<hash>` in maia_gnap,
+ * listed in `encidx_<userId>`. At most one phone listens at a time. The
+ * speech service labels each voice in a session ("A", "B"); the listening
+ * phone asks once who each voice is, and the labels are forgotten when that
+ * session ends: no voiceprint is kept. Audio never reaches this server.
+ */
+import { createHash } from 'crypto';
+import { GNAP_DB, getDoc, updateDoc } from './store.js';
+
+export const SPEAKERS = Object.freeze(['physician', 'patient', 'other']);
+export const SIDES = Object.freeze(['patient', 'physician']);
+/** The most statements one conversation keeps. */
+export const MAX_STATEMENTS = 500;
+export const MAX_TEXT = 1000;
+/** The most statements one post adds. */
+export const MAX_ITEMS = 20;
+/** A listening phone says it is still there this often… */
+export const BEAT_MS = 20 * 1000;
+/** …and is taken to have stopped after this long without a word from it. */
+export const LISTEN_STALE_MS = 60 * 1000;
+/** The most listening sessions one patient's MAIA starts in a day. */
+export const SESSIONS_PER_DAY = 30;
+/** A statement this short is not drafted into a request. */
+export const MIN_DRAFT_WORDS = 3;
+
+const hashOf = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 32);
+export const encounterIdFor = (userId, thread) => `enc_${hashOf(`${userId}\n${thread}`)}`;
+export const encounterIndexIdFor = (userId) => `encidx_${userId}`;
+export const isSessionId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v);
+export const isStatementId = (v) => typeof v === 'string' && /^s\d{1,4}$/.test(v);
+/** A voice label from the speech service ("A", "B"…); "UNKNOWN" and anything else is no voice. */
+export const voiceOf = (v) => (typeof v === 'string' && /^[A-Z]{1,2}$/.test(v) ? v : null);
+
+const iso = (now) => new Date(now).toISOString();
+const wordsIn = (text) => String(text || '').trim().split(/\s+/).filter(Boolean).length;
+
+export function newEncounter({ userId, thread, subject = null, physicianName = '', now = Date.now() }) {
+  return {
+    _id: encounterIdFor(userId, thread), type: 'gnap_encounter', userId, thread,
+    subject: subject || null, physicianName: String(physicianName || '').slice(0, 120),
+    createdAt: iso(now), updatedAt: iso(now), seq: 0,
+    listening: null, voices: {}, sessions: [], statements: []
+  };
+}
+
+/** The phone listening now, or null when none is (or the one that was has gone quiet). */
+export const listeningOf = (enc, now = Date.now()) => {
+  const l = enc?.listening;
+  return l && now - Date.parse(l.beat) <= LISTEN_STALE_MS ? l : null;
+};
+
+/**
+ * This phone starts listening. Another phone listening now keeps it unless
+ * `takeOver`. Each start is a new session with its own voice labels.
+ */
+export function startListening(enc, { by, session, now = Date.now(), takeOver = false }) {
+  if (!SIDES.includes(by) || !isSessionId(session)) return { error: 'INVALID_REQUEST' };
+  const other = listeningOf(enc, now);
+  if (other && other.session !== session && !takeOver) return { error: 'LISTENING_ELSEWHERE', by: other.by };
+  const dayAgo = now - 24 * 60 * 60 * 1000;
+  enc.sessions = (enc.sessions || []).filter((s) => Date.parse(s.at) > dayAgo);
+  enc.sessions.push({ at: iso(now), by });
+  enc.listening = { by, session, since: iso(now), beat: iso(now) };
+  // Labels belong to one session: an earlier one's are forgotten.
+  enc.voices = { [session]: {} };
+  enc.updatedAt = iso(now);
+  return { ok: true };
+}
+
+/** The listening phone is still there. */
+export function beat(enc, { session, now = Date.now() }) {
+  if (!enc.listening || enc.listening.session !== session) return { error: 'NOT_LISTENING' };
+  enc.listening.beat = iso(now);
+  return { ok: true };
+}
+
+/** Listening stops: what each voice was named is forgotten (the statements keep their speakers). */
+export function stopListening(enc, { session, now = Date.now() }) {
+  if (enc.voices) delete enc.voices[session];
+  if (enc.listening?.session === session) enc.listening = null;
+  enc.updatedAt = iso(now);
+  return { ok: true };
+}
+
+/** Finished statements from the listening phone. → the statements added. */
+export function addStatements(enc, items, { session, now = Date.now() }) {
+  const l = enc.listening;
+  if (!l || l.session !== session) return { error: 'NOT_LISTENING' };
+  if (!Array.isArray(items) || !items.length || items.length > MAX_ITEMS) return { error: 'INVALID_REQUEST' };
+  const named = enc.voices?.[session] || {};
+  const added = [];
+  for (const it of items) {
+    const text = String(it?.text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
+    if (!text) continue;
+    if ((enc.statements || []).length >= MAX_STATEMENTS) return { error: 'FULL', added };
+    const voice = voiceOf(it.voice);
+    enc.seq = (enc.seq || 0) + 1;
+    const s = {
+      id: `s${enc.seq}`, at: iso(now), by: l.by, session, voice,
+      speaker: voice && SPEAKERS.includes(named[voice]) ? named[voice] : null,
+      text, suggestion: null, sent: null
+    };
+    enc.statements.push(s);
+    added.push(s);
+  }
+  l.beat = iso(now);
+  enc.updatedAt = iso(now);
+  return { ok: true, added };
+}
+
+/** The listening phone names a voice: its statements in this session, and later ones, are that person's. → the statements changed. */
+export function nameVoice(enc, { session, voice, speaker, now = Date.now() }) {
+  const v = voiceOf(voice);
+  if (!v || !SPEAKERS.includes(speaker)) return { error: 'INVALID_REQUEST' };
+  if (!enc.listening || enc.listening.session !== session) return { error: 'NOT_LISTENING' };
+  enc.voices = { ...(enc.voices || {}), [session]: { ...(enc.voices?.[session] || {}), [v]: speaker } };
+  const changed = (enc.statements || []).filter((s) => s.session === session && s.voice === v && s.speaker !== speaker);
+  for (const s of changed) {
+    s.speaker = speaker;
+    // A suggestion belongs to what the physician said.
+    if (speaker !== 'physician' && !s.sent) s.suggestion = null;
+  }
+  enc.updatedAt = iso(now);
+  return { ok: true, changed };
+}
+
+/** One statement's speaker (one the service couldn't give a voice, or named wrongly). */
+export function nameStatement(enc, { id, speaker, now = Date.now() }) {
+  if (!isStatementId(id) || !SPEAKERS.includes(speaker)) return { error: 'INVALID_REQUEST' };
+  const s = (enc.statements || []).find((x) => x.id === id);
+  if (!s) return { error: 'NOT_FOUND' };
+  s.speaker = speaker;
+  if (speaker !== 'physician' && !s.sent) s.suggestion = null;
+  enc.updatedAt = iso(now);
+  return { ok: true, changed: [s] };
+}
+
+/** Is this something MAIA should try to turn into a request? Only the physician's words, once. */
+export const needsDraft = (s) => !!s && s.speaker === 'physician' && !s.suggestion && !s.sent && wordsIn(s.text) >= MIN_DRAFT_WORDS;
+
+/** What the drafter made of a statement: a request the physician can send, or nothing to ask. */
+export function setSuggestion(enc, id, result) {
+  const s = (enc.statements || []).find((x) => x.id === id);
+  if (!s || s.speaker !== 'physician' || s.sent) return false;
+  s.suggestion = result?.ok && result.draft
+    ? { ...result.draft, words: result.words || '', by: result.by || null }
+    : { none: true };
+  return true;
+}
+
+/** The physician sent a request from what they said. */
+export function markSent(enc, id, rowId) {
+  const s = (enc.statements || []).find((x) => x.id === id);
+  if (!s || s.speaker !== 'physician') return false;
+  s.sent = rowId;
+  return true;
+}
+
+/**
+ * What a phone is shown. The suggestion is the physician's alone; the
+ * session a statement was heard in only on the phone listening now (it
+ * names the voices).
+ */
+export function encounterView(enc, { side, now = Date.now() }) {
+  const l = listeningOf(enc, now);
+  const listener = l && l.by === side ? l.session : null;
+  return {
+    thread: enc.thread, physicianName: enc.physicianName || '', createdAt: enc.createdAt, updatedAt: enc.updatedAt,
+    listening: l ? { by: l.by, since: l.since } : null,
+    statements: (enc.statements || []).map((s) => ({
+      id: s.id, at: s.at, by: s.by, speaker: s.speaker, voice: s.voice, text: s.text,
+      ...(listener && s.session === listener ? { session: s.session } : {}),
+      ...(side === 'physician' && s.suggestion && !s.suggestion.none ? { suggestion: s.suggestion } : {}),
+      ...(s.sent ? { sent: s.sent } : {})
+    }))
+  };
+}
+
+// ── Storage ─────────────────────────────────────────────────────────────
+
+export const loadEncounter = async (cloudant, userId, thread) => {
+  const d = await getDoc(cloudant, encounterIdFor(userId, thread));
+  return d && d.type === 'gnap_encounter' && d.userId === userId ? d : null;
+};
+
+/** Change one encounter, making it first when `create` gives one; `mutate` may return false to keep it as it was. */
+export async function changeEncounter(cloudant, userId, thread, mutate, { create = null } = {}) {
+  const id = encounterIdFor(userId, thread);
+  let out;
+  // Saved only when the change went through (an { error } leaves the document as it was).
+  const apply = (d) => { out = mutate(d); return !(out === false || out?.error); };
+  let doc = await updateDoc(cloudant, id, (d) => (d.type === 'gnap_encounter' && d.userId === userId ? apply(d) : false));
+  if (!doc && create) {
+    const fresh = create();
+    if (!apply(fresh)) return { doc: null, out };
+    try {
+      await cloudant.saveDocument(GNAP_DB, fresh);
+      doc = fresh;
+      await indexEncounter(cloudant, userId, id);
+    } catch (e) {
+      // Made by another request at the same moment: change that one.
+      if (e?.statusCode !== 409) throw e;
+      doc = await updateDoc(cloudant, id, apply);
+    }
+  }
+  return { doc, out };
+}
+
+async function indexEncounter(cloudant, userId, id) {
+  const idx = encounterIndexIdFor(userId);
+  const done = await updateDoc(cloudant, idx, (d) => {
+    if ((d.ids || []).includes(id)) return false;
+    d.ids = [...(d.ids || []), id].slice(-200);
+    return true;
+  });
+  if (!done) {
+    try { await cloudant.saveDocument(GNAP_DB, { _id: idx, type: 'gnap_encounter_index', userId, ids: [id] }); } catch (e) {
+      if (e?.statusCode === 409) await updateDoc(cloudant, idx, (d) => { if ((d.ids || []).includes(id)) return false; d.ids = [...(d.ids || []), id]; return true; });
+      else throw e;
+    }
+  }
+}
+
+/** A patient's encounters, newest last; `subject` keeps only those with one invited clinician. */
+export async function listEncounters(cloudant, userId, { subject } = {}) {
+  const idx = await getDoc(cloudant, encounterIndexIdFor(userId));
+  const out = [];
+  for (const id of (idx?.ids || []).slice(-60)) {
+    const d = await getDoc(cloudant, id);
+    if (!d || d.type !== 'gnap_encounter' || d.userId !== userId) continue;
+    if (subject !== undefined && d.subject !== subject) continue;
+    out.push(d);
+  }
+  return out;
+}
+
+/** The patient deletes what was said in one conversation (the requests in it stay). */
+export async function deleteEncounter(cloudant, userId, thread) {
+  const d = await loadEncounter(cloudant, userId, thread);
+  if (!d) return false;
+  await cloudant.deleteDocument(GNAP_DB, d._id);
+  await updateDoc(cloudant, encounterIndexIdFor(userId), (x) => { x.ids = (x.ids || []).filter((i) => i !== d._id); return true; });
+  return true;
+}
+
+/**
+ * A request came in from what the physician said (`maia_spoken`): the
+ * suggestion under it is spent. Only in a conversation with the clinician
+ * who sent it (`subject`, when the conversation has one).
+ */
+export async function markSpokenRequest(cloudant, { userId, thread, statement, rowId, subject = null }) {
+  if (!userId || !thread || !isStatementId(statement)) return false;
+  const { out } = await changeEncounter(cloudant, userId, thread, (d) => (d.subject && d.subject !== subject ? false : markSent(d, statement, rowId)));
+  return !!out;
+}

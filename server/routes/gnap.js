@@ -53,6 +53,7 @@ import { attachPayment, settleGrantPayment, creditsFor, GNAP_PAYMENTS } from '..
 import { verifyAttestation, bodySha256, COPY_SENDER_PREFIX } from '../gnap/group.js';
 import { sealTo, isX25519PublicJwk } from '../utils/sealed-box.js';
 import { createNotices } from '../gnap/notices.js';
+import { markSpokenRequest } from '../gnap/encounters.js';
 import { scopeCovers, evaluationOptionsFor, policySentence } from './policies.js';
 
 const USERS_DB = 'maia_users';
@@ -284,6 +285,8 @@ export default function setupGnapRoutes(app, {
       twinForm: sharedTwinForm(grant),
       // The conversation it belongs to (spec §3.2.3), when the requester's client named one.
       thread: grant.thread || null,
+      // Drafted from what the clinician said (spec §4.4): the statement it came from.
+      ...(grant.spoken ? { spoken: grant.spoken } : {}),
       recognized: !!grant.recognized,
       // Sent by another MAIA for its user (self-reported, §10.13).
       origin: grant.origin || null,
@@ -612,6 +615,7 @@ export default function setupGnapRoutes(app, {
         clientKey, keyThumbprint: sig.thumbprint, displayName: inst ? inst.displayName : parsed.displayName,
         message: parsed.message, access: parsed.access, origin: parsed.origin,
         ...(parsed.thread ? { thread: parsed.thread } : {}),
+        ...(parsed.spoken ? { spoken: parsed.spoken } : {}),
         policyRequest: toPolicyRequest(parsed.access, { verifiedEmail: !!inst && !invited, thumbprint: sig.thumbprint, invitee: invited?.subject || null }),
         requester: invited ? { email: null, emailVerified: false, invited: true }
           : inst ? { email: inst.email, emailVerified: true } : { email: null, emailVerified: false },
@@ -648,6 +652,11 @@ export default function setupGnapRoutes(app, {
       // A verified email may change the outcome: with an interaction pending,
       // an allow for an unverified requester still answers at once.
       const out = await decideAndRespond(grant, userDoc, { first: true, extra });
+      // Sent from what the clinician said: the suggestion under that statement is spent (both phones see it go).
+      if (grant.spoken) {
+        await markSpokenRequest(cloudant, { userId: as.userId, thread: grant.thread, statement: grant.spoken, rowId: `asreq_gnap_${handle}`, subject: grant.invited?.subject || null })
+          .catch((e) => console.warn('[gnap] spoken statement not marked:', e?.message || e));
+      }
       return res.status(out.status).json(out.body);
     } catch (e) {
       return fail(res, e);

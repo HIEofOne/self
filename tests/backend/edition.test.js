@@ -22,9 +22,9 @@ afterAll(() => setEditionForTests(originalEdition));
 const CORE = ['account', 'groups-core', 'policies', 'requests', 'summary', 'advisor', 'notifications',
   'gnap', 'documents-in', 'requests-out', 'saved-chats', 'deep-links'];
 const UNLOCKABLE = ['records-index', 'lists-full', 'second-ai', 'public-ai',
-  'peer-messaging', 'vouch', 'diary', 'references', 'privacy-filter-editor', 'mobile-preview'];
-// Off in the full edition: the new request path, and the preview of it.
-const NEW_REQUEST_PATH = ['gnap', 'documents-in', 'requests-out', 'mobile-preview'];
+  'peer-messaging', 'vouch', 'diary', 'references', 'privacy-filter-editor', 'mobile-preview', 'encounter-listening'];
+// Off in the full edition: the new request path, the preview of it, and listening in an encounter.
+const NEW_REQUEST_PATH = ['gnap', 'documents-in', 'requests-out', 'mobile-preview', 'encounter-listening'];
 
 describe('resolveEdition', () => {
   it('defaults to full', () => {
