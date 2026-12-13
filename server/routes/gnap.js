@@ -47,6 +47,7 @@ import {
 } from '../gnap/documents.js';
 import { GNAP_DB, getDoc, updateDoc, addPatientEntry, entryClosed } from '../gnap/store.js';
 import { issueInstance, resolveInstance } from '../gnap/instances.js';
+import { publishChange, streamChanges } from '../gnap/events.js';
 import { invitationStands } from '../gnap/invitations.js';
 import { attachPayment, settleGrantPayment, creditsFor, GNAP_PAYMENTS } from '../gnap/payments.js';
 import { verifyAttestation, bodySha256, COPY_SENDER_PREFIX } from '../gnap/group.js';
@@ -677,8 +678,9 @@ export default function setupGnapRoutes(app, {
         throw new GnapError('invalid_interaction', 'Unknown interaction reference');
       }
       // After an interaction the client may continue at once; otherwise it
-      // must respect the wait it was given.
-      if (!interactRef && now() < (grant.nextPollAt || 0)) {
+      // must respect the wait it was given while the grant is pending. Once
+      // the patient has decided, it may continue at once (its phone is told).
+      if (!interactRef && grant.state === 'pending' && now() < (grant.nextPollAt || 0)) {
         throw new GnapError('too_fast', 'Continue after the wait you were given');
       }
       const userDoc = await cloudant.getDocument(USERS_DB, grant.userId).catch(() => null);
@@ -928,9 +930,11 @@ export default function setupGnapRoutes(app, {
         .then(() => (anything ? wholeRecordAnswer(userDoc, grant, form) : answerer({ userDoc, question: access.question, purpose: access.purpose, parts, form })))
         .then((r) => {
           started.result = r; started.state = 'done';
+          publishChange(tok.userId, { id: `asreq_gnap_${tok.grant}`, subject: grant.invited?.subject || null });
           log('gnap_answer', { grant: tok.grant, userId: tok.userId, datatypes: anything ? ['everything'] : parts.map((p) => p.datatype), form, model: r.model, truncated: !!r.truncated });
         }, (e) => {
           started.state = 'failed';
+          publishChange(tok.userId, { id: `asreq_gnap_${tok.grant}`, subject: grant.invited?.subject || null });
           console.warn('[gnap] answer failed:', e?.message || e);
         });
       answerJobs.set(tok.grant, started);
@@ -1273,6 +1277,15 @@ export default function setupGnapRoutes(app, {
     }
     return userId;
   };
+  // The patient's phones (the Workbook's Mobile Preview, their phone screen):
+  // told at once when one of their requests changes (gnap/events.js).
+  app.get('/api/user-groups/requests/events', (req, res, next) => {
+    if (!on()) return next();
+    const userId = sessionUser(req, res);
+    if (!userId) return;
+    streamChanges(req, res, userId);
+  });
+
   const linkFor = (asId) => ({ asId, grantEndpoint: `${base()}/gnap/as/${asId}`, pageUrl: `${base()}/r/${asId}` });
   const indexAsId = (userId, asId) =>
     saveNew({ _id: `as_${asId}`, type: 'gnap_as', userId, asId, grants: [], createdAt: new Date(now()).toISOString() });

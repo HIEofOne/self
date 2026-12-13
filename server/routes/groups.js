@@ -3851,7 +3851,11 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           aiSummary: r.aiSummary || null
         }));
       // The patient's name as their summary gives it: for the Mobile Preview's physician phone.
-      res.json({ success: true, requests, patientName: summaryPatientName(userDoc?.patientSummary) || null });
+      res.json({
+        success: true, requests, patientName: summaryPatientName(userDoc?.patientSummary) || null,
+        // A phone opens to the patient's encounter screen once there is a summary to be a twin from (PatientPhone.vue).
+        hasPatientSummary: typeof userDoc?.patientSummary === 'string' && userDoc.patientSummary.trim().length > 0
+      });
     } catch (error) {
       console.error('[user-groups] requests list failed:', error);
       res.status(500).json({ success: false, error: 'Failed to load requests' });

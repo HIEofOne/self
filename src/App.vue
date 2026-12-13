@@ -536,6 +536,8 @@
             </template>
           </q-banner>
           <AdminUsers v-if="showAdminPage" />
+          <!-- A phone (or /m): the patient's side of the encounter at full screen (step 4). -->
+          <PatientPhone v-else-if="phoneScreen && user" :user-id="user.userId" @full-app="openFullApp" />
           <ChatInterface
             v-else
             ref="chatInterfaceRef"
@@ -1198,6 +1200,7 @@ import EmailVerifyBox from './components/EmailVerifyBox.vue';
 import { useVerifiedEmail } from './composables/verifiedEmail';
 import DeepLinkAccess from './components/DeepLinkAccess.vue';
 import AdminUsers from './components/AdminUsers.vue';
+import PatientPhone from './components/PatientPhone.vue';
 import { useQuasar } from 'quasar';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { saveUserSnapshot, getUserSnapshot, clearUserSnapshot } from './utils/localDb';
@@ -1532,6 +1535,19 @@ watch(() => user.value?.userId, () => { void loadEdition(true); });
 // MAIA with its passkey, in companion mode: everything the server keeps
 // works; what lives in the folder waits for the computer. A new MAIA still
 // starts in Chrome on a computer, where its records folder is.
+// The patient's phone screen (PatientPhone.vue, spec §3.2.3, step 4): on a
+// phone, or at /m, a MAIA with a Patient Summary opens to the patient's side
+// of the encounter; its Full MAIA button opens everything else, for this tab.
+const FULL_APP_KEY = 'maia_full_app';
+const atPhonePath = ref(window.location.pathname === '/m');
+const fullAppChosen = ref((() => { try { return sessionStorage.getItem(FULL_APP_KEY) === '1'; } catch { return false; } })());
+const phoneScreen = computed(() => !!user.value?.userId && isPersonalAs.value && !isGroupOnlyHost.value
+  && !isDeepLinkUser.value && !showAdminPage.value && (atPhonePath.value || (!isChromeCapable && !fullAppChosen.value)));
+const openFullApp = () => {
+  try { sessionStorage.setItem(FULL_APP_KEY, '1'); } catch { /* this tab only, then */ }
+  fullAppChosen.value = true;
+  if (atPhonePath.value) { atPhonePath.value = false; window.history.replaceState(null, '', '/'); }
+};
 const companionWelcome = computed(() =>
   isPersonalAs.value && !isGroupOnlyHost.value && !isChromeCapable && !deepLinkShareId.value && !isDeepLinkUser.value
   && !showAdminPage.value && window.location.pathname !== '/admin');
@@ -3013,7 +3029,9 @@ const handleLocalFolderConnected = async (payload: { handle: FileSystemDirectory
 const setupChecklist = useSetupChecklist();
 const showSetupChecklist = computed(() =>
   isPersonalAs.value && authenticated.value && !!user.value?.userId
-  && !user.value?.isDeepLink && !user.value?.isAdmin && !showAdminPage.value);
+  && !user.value?.isDeepLink && !user.value?.isAdmin && !showAdminPage.value
+  // Not over the patient's phone screen: setup belongs to the full app (its Full MAIA button).
+  && !phoneScreen.value);
 
 // Open the checklist after sign-in while a required step is missing, or
 // while the records are being indexed (it shows the indexing's time).

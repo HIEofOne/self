@@ -16,6 +16,7 @@
  *   POST  /gnap/clinician/patients/:asId/bind signed: another device of theirs, for a patient who invited them
  *   GET   /gnap/clinician/patients/:asId/conversations   what their own device would be told, request by request
  *   GET   /gnap/clinician/patients/:asId/page/:n          one page of the patient's source file, if something they were told cites it
+ *   GET   /gnap/clinician/patients/:asId/events           an event stream: told at once when one of their own requests changes
  *
  * Redeeming binds the device's request key to the invitation as a GNAP
  * client instance (gnap/instances.js), marked `invited`: the request
@@ -33,6 +34,7 @@ import { randomBytes } from 'crypto';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { PDFDocument } from 'pdf-lib';
 import { getSpacesEndpoint, getSpacesBucketName } from '../utils/storage-config.js';
+import { streamChanges } from '../gnap/events.js';
 import { isFeatureEnabled } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
@@ -577,6 +579,23 @@ export default function setupInvitationRoutes(app, {
     } catch (e) {
       console.error('[clinician] conversations failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to load the conversations' });
+    }
+  });
+
+  // The clinician's phone is told at once when one of their own requests to
+  // this patient changes, or the invitation does (gnap/events.js): never of
+  // the patient's other requests.
+  app.get('/gnap/clinician/patients/:asId/events', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const clin = await clinicianOf(req);
+      if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
+      const inv = await standingWith(clin, req.params.asId);
+      if (!inv) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      streamChanges(req, res, inv.userId, (change) => !!change.subject && change.subject === inv.subject);
+    } catch (e) {
+      console.error('[clinician] events failed:', e?.message || e);
+      if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to follow the conversations' });
     }
   });
 
