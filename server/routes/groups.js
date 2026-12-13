@@ -3833,6 +3833,8 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           payload: r.payload,
           // The conversation it belongs to (spec §3.2.3), when the requester's client named one.
           thread: r.thread || null,
+          // Drafted from what the physician said in the visit (spec §4.4).
+          spoken: r.spoken || null,
           receivedAt: r.receivedAt,
           status: r.status,
           route: r.route || null,

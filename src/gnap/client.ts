@@ -232,7 +232,7 @@ export interface RequestForm {
  *  (the Mobile Preview, where there is no page to leave). */
 export async function startRequest(
   asId: string, form: RequestForm, returnUrl: string,
-  { withCredits = false, verify = true, store = undefined as string | undefined, thread = undefined as string | undefined } = {}
+  { withCredits = false, verify = true, store = undefined as string | undefined, thread = undefined as string | undefined, spoken = undefined as string | undefined } = {}
 ): Promise<SavedRequest> {
   const key = await getClientKey();
   const grantEndpoint = `${location.origin}/gnap/as/${asId}`;
@@ -255,7 +255,9 @@ export async function startRequest(
       ...(interact ? { interact: { start: ['redirect'], finish: { method: 'redirect', uri: returnUrl, nonce: clientNonce } } } : {}),
       ...(form.message.trim() ? { maia_message: form.message.trim() } : {}),
       // The conversation this request belongs to (spec §3.2.3).
-      ...(thread ? { maia_thread: thread } : {})
+      ...(thread ? { maia_thread: thread } : {}),
+      // Drafted from what the clinician said there (spec §4.4): that statement.
+      ...(thread && spoken ? { maia_spoken: spoken } : {})
     }
   });
   // No longer recognized (the patient chose Forget, or changed the link):
@@ -265,7 +267,7 @@ export async function startRequest(
     // Someone invited doesn't quietly become a stranger: their invitation was withdrawn.
     if (known.invited) throw new Error('The patient withdrew your invitation, so this was not sent.');
     const named = form.name.trim() ? form : { ...form, name: known.displayName, organization: '' };
-    return startRequest(asId, named, returnUrl, { verify, store, thread });
+    return startRequest(asId, named, returnUrl, { verify, store, thread, spoken });
   }
   if (res.status >= 400 && res.body?.error?.code !== 'request_denied') {
     throw new Error(res.body?.error?.description || `The request failed (HTTP ${res.status})`);

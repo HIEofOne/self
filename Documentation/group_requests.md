@@ -261,6 +261,7 @@ Two design disciplines (not invariants):
 | `vouch` | "People I vouch for" (`verified-by-me`) | Unlockable |
 | `diary`, `references`, `privacy-filter-editor` | The corresponding Workbook tabs (the PS pseudonym mapping stays core, inside Summary) | Unlockable |
 | `mobile-preview` | The Mobile Preview tab: two phone screens, the patient's and a physician's, each page a live conversation among the physician, the patient and the MAIA twin; both entry areas work, and each Send goes to the other person or to the twin (the physician's sends a real request or a message, the patient's replies in their own words or asks the twin privately, from their whole record, then shares the answer or keeps it); the patient's phone also makes one-time invitations for a physician, who then uses their own phone at `/c` (spec Steps 1–3) | Unlockable. Off in `full`, which has no Requests tab |
+| `encounter-listening` | Listening in a visit (spec §4.4): the patient's phone or their invited physician's phone streams the room's audio to AssemblyAI with a short-lived token, each statement is shown on both phones with who said it (each voice named once per listening session), kept with the conversation until the patient deletes it, and MAIA drafts a request from what the physician asks, sent on their tap. Needs `ASSEMBLYAI_API_KEY` on the host | Unlockable: the audio goes to another company. Off in `full` |
 
 Admin surfaces (`/admin`, AdminUsers, AdminGroups, credits config) are unchanged in both editions.
 

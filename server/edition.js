@@ -106,6 +106,11 @@ export const FEATURES = Object.freeze({
   'mobile-preview': feature('Mobile Preview',
     'Two phone screens in your Workbook, yours and a physician\'s, that show each conversation live between the physician, your MAIA twin and you. Either of you can write to the other or ask your twin; what you ask it, only you see until you share the answer. From your phone you can also invite a physician to use MAIA from their own phone.',
     null, { full: 'off', 'personal-as': 'unlockable' }),
+  // The encounter on two phones, spoken (spec §4.4): the patient's choice, because the audio goes to another company.
+  'encounter-listening': feature('Listening in a visit',
+    'During a visit, your phone or your invited physician\'s phone can listen. What is said is written out on both phones, with who said it, and MAIA suggests requests to the physician from what they ask.',
+    'The audio goes to AssemblyAI to be written out and is not kept. What was said is kept with the conversation on your MAIA until you delete it.',
+    { full: 'off', 'personal-as': 'unlockable' }),
   'privacy-filter-editor': feature('Privacy filter editor',
     'Edit the full list of names and details that are replaced before anything is shared. Reviewing your Patient Summary\'s replacements stays part of Patient Summary.',
     null, UNLOCKABLE),

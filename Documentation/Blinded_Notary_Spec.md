@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.13 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)" or "(v0.13)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.14 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)", "(v0.13)" or "(v0.14)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -33,6 +33,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.12:** A page cited to an invited user opens for them: the Patient's Agent returns that one page of the patient's file, and only when it was cited to them with real names (open issue 28).
 >
 > **New in v0.13:** The encounter runs on two phones. Each phone is told at once when something it shows changes, so a message, a decision or an answer appears on the other phone within about a second, and a client whose request the patient has decided may continue at once (Sections 3.2.3 and 4.3). On a phone, the patient's host opens to the patient's side of the encounter once their twin has a Patient Summary.
+>
+> **New in v0.14:** A phone in the encounter can listen. What is said is written out by a speech service the patient turned on, each statement is kept with the conversation with who said it, and a request is drafted from what the clinician says. The clinician sends it with one tap; nothing is sent from speech alone (Section 4.4, Listing 10).
 
 ## 1. Purpose & Design Principles
 
@@ -473,17 +475,49 @@ A request that no rule allows is not refused. It waits for the patient. Whether 
 
 - **Partial coverage.** A request for several categories is evaluated category by category, and the strictest result decides the whole request (refuse, then ask, then allow). The patient is shown which categories the rules already allow.
 
-### 4.4 Requests Drafted from Speech in an Encounter (v0.5, planned)
+### 4.4 Requests Drafted from Speech in an Encounter (v0.5; built in v0.14)
 
 The principal use is an encounter: the patient and the clinician are in one room, each with a phone signed in to the patient's host, and the Patient's Agent answers as the patient's digital twin.
 
-1. **Attribution.** Each transcribed statement is attributed to a speaker. Attribution SHOULD come from the signed-in device that heard it, not from a stored voiceprint.
-2. **Drafting.** An agent drafts a request in the vocabulary of Section 3.2.1 from a clinician's statement. A statement that cannot be expressed in the vocabulary produces no request. (v0.7) Section 3.2.2 specifies the drafting, and it is built for typed words.
-3. **Accountability.** The request is signed with the clinician's User's Agent key and says that it was drafted from speech. The clinician sees the draft before it is sent.
+1. **Attribution.** Each transcribed statement is attributed to a speaker. Attribution SHOULD come from a person's act on a signed-in device, not from a stored voiceprint. (v0.14) One phone listens. The speech service tells voices apart within one listening session and labels them (A, B, …) without knowing who they are. The first time a voice is heard, the listening phone asks who it is (the clinician, the patient or someone else), and that person's tap names the voice for what it said and says next in that session. The names are forgotten when the session ends, so the next session asks again; no voiceprint is kept. A statement the service could not assign to a voice is named on its own, from either phone.
+2. **Drafting.** An agent drafts a request in the vocabulary of Section 3.2.1 from a clinician's statement. A statement that cannot be expressed in the vocabulary produces no request. (v0.7) Section 3.2.2 specifies the drafting. (v0.14) The same drafter is used: it sees one statement at a time, only once it is named as the clinician's, and never the patient's records or rules. What the patient or someone else says is never drafted.
+3. **Accountability.** The request is signed with the clinician's User's Agent key and says that it was drafted from speech. The clinician sees the draft before it is sent. (v0.14) The draft is shown under the statement on the clinician's phone only, and is sent only by the clinician's tap. The request then names the statement it came from (`maia_spoken`, with the conversation in `maia_thread`), and the statement records that it was sent. A draft the clinician ignores is never sent.
 4. **Consent.** The patient decides by an act on their own device (Section 4.3), never by a spoken word.
-5. **Audio.** Audio is not kept after transcription. If speech-to-text runs at another processor, the patient opts in to that processor first.
+5. **Audio.** Audio is not kept after transcription. If speech-to-text runs at another processor, the patient opts in to that processor first. (v0.14) The patient turns listening on from their own phone; the screen names the processor and says that what is said is kept. Until then, neither phone can listen. The phone sends the audio to the processor directly, with a token the Patient's Agent obtains for one session and that expires within a minute if unused; the processor's key stays on the host. Only the text reaches the Patient's Agent.
+6. **(v0.14) The transcript.** Every statement is kept with its conversation on the Patient's Agent: its text, when it was said, which phone heard it, its voice label and who said it. Both phones see it; an invited clinician sees only the conversations of their own requests. The patient can delete what was said in a conversation; the requests and answers in it stay.
+7. **(v0.14) One phone at a time.** Only one phone listens in a conversation. The other phone shows that it is listening, and may take over, which ends the first phone's session. A listening phone reports every 20 seconds; one that stops reporting for a minute no longer holds the conversation. A session lasts at most an hour and ends after ten quiet minutes, and a host may limit how many sessions start in a day.
 
-Whether a drafted request is sent automatically or on the clinician's tap, and where speech-to-text runs, are open (Section 8.1, items 9 and 10).
+*Listing 10 (v0.14): What the clinician's phone reads of one conversation while it listens. The patient's phone reads the same, without the drafted request. `session` appears only on the phone listening now, so that it can name the voices.*
+
+```json
+{
+  "thread": "visit-7f3c2a9e",
+  "physicianName": "Dr. Lee Park",
+  "createdAt": "2026-12-13T15:00:00.000Z",
+  "updatedAt": "2026-12-13T15:02:10.000Z",
+  "listening": { "by": "physician", "since": "2026-12-13T15:00:10.000Z" },
+  "statements": [
+    {
+      "id": "s1", "at": "2026-12-13T15:01:10.000Z", "by": "physician", "speaker": "physician", "voice": "A",
+      "text": "How have you been feeling since we changed the dose?", "session": "Qm9rT1xv4eWc8n2a"
+    },
+    {
+      "id": "s2", "at": "2026-12-13T15:01:10.000Z", "by": "physician", "speaker": "patient", "voice": "B",
+      "text": "Better, but more tired in the afternoons.", "session": "Qm9rT1xv4eWc8n2a"
+    },
+    {
+      "id": "s3", "at": "2026-12-13T15:02:10.000Z", "by": "physician", "speaker": "physician", "voice": "A",
+      "text": "What was her last TSH?", "session": "Qm9rT1xv4eWc8n2a",
+      "suggestion": {
+        "action": "ask", "datatypes": ["lab-results"], "question": "What was the most recent TSH result?",
+        "words": "Lab Results", "by": "model"
+      }
+    }
+  ]
+}
+```
+
+A request sent from s3 carries `"maia_thread": "visit-7f3c2a9e"` and `"maia_spoken": "s3"` beside its access object; afterwards s3 carries `"sent"`, naming the request.
 
 ## 5. Cryptographic Artifacts: SD-JWT VC & Blinded Log Receipt
 
@@ -600,9 +634,9 @@ Each item says what the problem is and what is proposed. None of the proposals i
 
 8. **Profile H and the principle it sets aside.** The host as Relying Party is for demonstration. *Still open:* the procedure by which an invited user's record moves from the host to a Notary as issuer.
 
-9. **Sending drafted requests.** Whether a request drafted from speech is sent automatically or only on the clinician's tap. Automatic sending is the simpler experience; a tap keeps the clinician accountable for every request. *Proposal:* a tap by default, with automatic sending as a mode both parties turn on for an encounter.
+9. **Sending drafted requests.** Whether a request drafted from speech is sent automatically or only on the clinician's tap. Automatic sending is the simpler experience; a tap keeps the clinician accountable for every request. *Adopted in v0.14:* only on the clinician's tap (Section 4.4). *Still open:* whether automatic sending should be a mode both parties turn on for an encounter.
 
-10. **Where speech-to-text runs.** Streaming transcription with speaker attribution may need a processor outside the patient's host. *Proposal:* the patient's opt-in per processor, with self-hosted models as the alternative.
+10. **Where speech-to-text runs.** Streaming transcription with speaker attribution may need a processor outside the patient's host. *Adopted in v0.14:* the patient's opt-in to a named processor (Section 4.4). MAIA's host offers no speech model, so MAIA uses AssemblyAI. *Still open:* a self-hosted model as the alternative, and whether the patient may choose among processors.
 
 11. **Maturity of the building blocks.** SD-JWT VC is an Internet-Draft, and the GNAP assertion format for it is unregistered. UCAN 1.0 has few maintained implementations outside Go and Rust. An implementation may need a narrow profile of each.
 
@@ -665,6 +699,18 @@ Each item says what the problem is and what is proposed. None of the proposals i
 40. **(v0.13) A long-lived stream through the host's proxies.** The event stream is a long-lived HTTP response. It asks proxies not to buffer or compress it and sends a comment every 20 seconds so an idle connection is not closed; a closed stream is reopened by the browser within seconds. Whether every proxy in front of a deployed host honours this is to be checked on each deployment; where it does not, the phones fall back to their regular checks.
 
 41. **(v0.13) The phone screen depends on the device.** A phone opens to the patient's side of the encounter when the browser cannot pick a folder, which is a property of the browser, not a declared preference. A patient on a tablet with such a browser gets the phone screen too; the one button opens the full app for that tab.
+
+42. **(v0.14) A voice is not a person.** The speech service may split one person into two voices, or merge two, and labels can drift within a session. A statement named as the clinician's that someone else said would be drafted as the clinician's request. The clinician's tap is the safeguard, and either phone can rename a single statement. *Still open:* whether to ask again when a voice's statements look inconsistent.
+
+43. **(v0.14) The drafter sees one statement.** "And her potassium?" means something only after "What was her last A1c?". Drafting each statement alone loses that, and a follow-up may draft nothing or the wrong category. *Still open:* giving the drafter the clinician's previous statements in the conversation, which are words, not records.
+
+44. **(v0.14) Audio leaves the host.** The audio of everyone in the room goes to the speech processor, under the patient's opt-in alone; the clinician agrees by listening on their phone, and nobody else in the room is asked. Its terms say it does not keep the audio, which the Patient's Agent cannot check. *Still open:* how the clinician and others in the room are told, and whether a processor's terms are shown in full before the patient turns listening on.
+
+45. **(v0.14) The transcript is kept in the clear on the host.** Statements are stored with the conversation, as the patient's own words are (issue 22). The patient can delete them; the clinician cannot. *Still open:* sealing the transcript to the patient's folder key, and whether the clinician keeps a copy of their own words.
+
+46. **(v0.14) A phone must stay on to listen.** A web page cannot use the microphone with the screen locked or the browser in the background, so listening ends then and starts again with a tap. The page keeps the screen on while it listens, where the browser allows. *Still open:* an installed app, which could listen with the screen off.
+
+47. **(v0.14) Who pays for listening.** The processor charges for each minute a session is open, quiet minutes included, and the host pays. Sessions end after ten quiet minutes and an hour at most, and a host may limit how many start in a day. *Still open:* as for answers (issue 14).
 
 ## 9. Changes from v0.4
 
@@ -744,6 +790,12 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 8.1:** open issues 39 to 41.
 - **Section 10:** the encounter on two phones is built.
 
+### 9.9 Changes from v0.13 (v0.14)
+
+- **Section 4.4:** built as decided. One phone listens; each voice is named by a tap once per session and forgotten after; every statement is kept with the conversation; what the clinician says is drafted into a request they send with a tap (`maia_spoken`); the patient opts in to the speech processor first; one phone at a time, with limits on a session. Listing 10 shows what the clinician's phone reads.
+- **Section 8.1:** issues 9 and 10 settled as adopted in Section 4.4; open issues 42 to 47.
+- **Section 10:** requests drafted from speech are built.
+
 ## 10. MAIA Implementation Status
 
 As of 2026-12-13. The plan follows the order in which the parts are needed for a first demonstration.
@@ -757,6 +809,6 @@ As of 2026-12-13. The plan follows the order in which the parts are needed for a
 | Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). (v0.11) Answers to an invited user are identified as Section 1.1 says; every other answer is pseudonymized. | Records beyond the health-record export. |
 | Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. (v0.12) A page cited to them with real names opens as that one page. A rule may name the invited person (vocabulary v6). | A Notary in place of the host (last row). |
 | The encounter on two phones (Section 3.2.3) | (v0.13) Built. The patient's phone (opened by default on a phone once there is a Patient Summary, or at /m) and the invited clinician's phone at /c are told of each change at once by an event stream, and fall back to regular checks. | Checked on a deployed host and real phones (open issue 40). |
-| Requests drafted from speech (Section 4.4) | Not built. | Next, on the two-phone encounter. |
+| Requests drafted from speech (Section 4.4) | (v0.14) Built. The patient turns listening on from their phone; either phone listens, streaming its audio to AssemblyAI with a one-session token, and asks who each new voice is; statements are kept with the conversation and shown on both phones; the clinician's phone shows a drafted request under what they said, sent with a tap. Tested with a stand-in speech service; not yet tried with live audio. | The drafter given the clinician's previous statements (issue 43); a self-hosted speech model (issue 10). |
 | UCAN delegations and a separate Resource Server (Profile B) | Not built. | After the encounter. |
 | Notary: passkey identity provider, SD-JWT VC, blinded log, deposits | Not built. MAIA has its own returnable credit deposits on one host. | Last. |

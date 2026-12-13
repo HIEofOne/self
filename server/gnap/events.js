@@ -45,11 +45,16 @@ export const changeOf = (dbName, doc) => {
   if (db === 'maia_gnap' && doc.type === 'gnap_invitation') {
     return { userId: doc.userId, id: null, subject: doc.subject || null };
   }
+  // What was said in an encounter (gnap/encounters.js): the phones re-read only that.
+  if (db === 'maia_gnap' && doc.type === 'gnap_encounter' && doc.thread) {
+    return { userId: doc.userId, id: `encounter:${doc.thread}`, subject: doc.subject || null };
+  }
   return null;
 };
 
 /**
- * Tell the phones after each write of a request, a grant or an invitation:
+ * Tell the phones after each write of a request, a grant, an invitation or
+ * what was said in an encounter:
  * wraps this client's saveDocument once (index.js and tests).
  */
 export const watchWrites = (cloudant) => {

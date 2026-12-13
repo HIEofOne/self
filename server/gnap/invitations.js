@@ -64,6 +64,25 @@ export async function invitationStands(cloudant, invitationId) {
   return !!inv && inv.type === 'gnap_invitation' && !!inv.redeemedAt && !inv.withdrawnAt;
 }
 
+/** The invited clinician signed in on this browser (their own session, `clinicianId`), or null. */
+export async function clinicianOfSession(cloudant, req) {
+  const id = req.session?.clinicianId;
+  const c = id ? await getDoc(cloudant, `clin_${id}`) : null;
+  return c && c.type === 'gnap_clinician' ? c : null;
+}
+
+/** The invitation by which this clinician stands with the patient at this address, if it still does. */
+export async function clinicianStanding(cloudant, clin, asId) {
+  const as = /^[0-9a-f]{32}$/.test(String(asId || '')) ? await getDoc(cloudant, `as_${asId}`) : null;
+  if (!as || as.retired || !clin) return null;
+  for (const p of [...(clin.patients || [])].reverse()) {
+    if (p.userId !== as.userId) continue;
+    const inv = await getDoc(cloudant, p.invitationId);
+    if (inv && inv.redeemedAt && !inv.withdrawnAt && inv.clinicianId === clin._id.slice(5)) return inv;
+  }
+  return null;
+}
+
 /** Add an id to a patient's list (newest last). */
 export async function indexInvitation(cloudant, saveNew, userId, id) {
   const idx = indexIdFor(userId);

@@ -204,6 +204,11 @@ export const ROUTE_FEATURES = Object.freeze({
   'GET /gnap/clinician/patients/:asId/conversations': 'gnap',
   'GET /gnap/clinician/patients/:asId/page/:n': 'gnap',
   'GET /gnap/clinician/patients/:asId/events': 'gnap',
+  // Listening in an encounter (routes/encounters.js): the patient's feature
+  // `encounter-listening` is checked there, so a transcript stays readable
+  // and deletable after listening is turned off.
+  'GET /gnap/clinician/patients/:asId/encounters': 'gnap',
+  'POST /gnap/clinician/patients/:asId/encounters/:thread/:op': 'gnap',
   'POST /gnap/continue/:grant': 'gnap',
   'DELETE /gnap/continue/:grant': 'gnap',
   'GET /gnap/interact/:ix': 'gnap',
@@ -246,6 +251,9 @@ export const ROUTE_FEATURES = Object.freeze({
   // ── requests (the member's own inbox and decisions) ───────────────────
   'GET /api/user-groups/requests': 'requests',
   'GET /api/user-groups/requests/events': 'requests',
+  'GET /api/user-groups/encounters': 'requests',
+  'POST /api/user-groups/encounters/:thread/:op': 'requests',
+  'DELETE /api/user-groups/encounters/:thread': 'requests',
   'GET /api/user-groups/requests/:id/requester-view': 'mobile-preview',
   'POST /api/user-groups/requests/:id/decision': 'requests',
   'POST /api/user-groups/requests/:id/reply': 'requests',

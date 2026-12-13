@@ -42,7 +42,7 @@ import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk }
 import {
   INVITE_DAYS, MAX_INVITE_DAYS, MAX_INVITATIONS, INVITED_INSTANCE_DAYS, TOKEN_RE,
   newToken, invitationIdFor, indexIdFor, newSubject, newClinicianId, clinicianCredIdFor,
-  invitationState, invitationSummary, indexInvitation
+  invitationState, invitationSummary, indexInvitation, clinicianOfSession, clinicianStanding
 } from '../gnap/invitations.js';
 import { normalizeCard, policySentence } from './policies.js';
 import { summaryPatientName } from '../privacyFilter.js';
@@ -191,11 +191,7 @@ export default function setupInvitationRoutes(app, {
     if (!userId || req.session?.userId !== userId) { res.status(401).json({ success: false, error: 'NOT_AUTHENTICATED' }); return null; }
     return userId;
   };
-  const clinicianOf = async (req) => {
-    const id = req.session?.clinicianId;
-    const c = id ? await getDoc(cloudant, `clin_${id}`) : null;
-    return c && c.type === 'gnap_clinician' ? c : null;
-  };
+  const clinicianOf = (req) => clinicianOfSession(cloudant, req);
   const off = (res) => res.status(404).json({ success: false, error: 'NOT_FOUND' });
   /** A page opens in a browser tab, so its refusals are a sentence, not JSON. */
   const say = (res, status, text) => res.status(status).type('text/plain; charset=utf-8').send(text);
@@ -499,16 +495,7 @@ export default function setupInvitationRoutes(app, {
   });
 
   /** The invitation by which this clinician stands with the patient at this address, if it still does. */
-  const standingWith = async (clin, asId) => {
-    const as = /^[0-9a-f]{32}$/.test(String(asId || '')) ? await getDoc(cloudant, `as_${asId}`) : null;
-    if (!as || as.retired) return null;
-    for (const p of [...(clin.patients || [])].reverse()) {
-      if (p.userId !== as.userId) continue;
-      const inv = await getDoc(cloudant, p.invitationId);
-      if (inv && inv.redeemedAt && !inv.withdrawnAt && inv.clinicianId === clin._id.slice(5)) return inv;
-    }
-    return null;
-  };
+  const standingWith = (clin, asId) => clinicianStanding(cloudant, clin, asId);
 
   app.post('/gnap/clinician/patients/:asId/bind', async (req, res) => {
     if (!on()) return off(res);
@@ -553,7 +540,7 @@ export default function setupInvitationRoutes(app, {
           datatypes: r.datatypes, period: r.period || null, question: r.question || null,
           what: requestWords({ datatypes: r.datatypes, period: r.period })
         } : {}),
-        payload: r.payload || '', thread: r.thread || null, receivedAt: r.receivedAt,
+        payload: r.payload || '', thread: r.thread || null, spoken: r.spoken || null, receivedAt: r.receivedAt,
         decidedAt: told === 'pending' ? null : (r.decidedAt || null),
         status: told, route: 'gnap-direct',
         replies: view.state === 'ready' ? (view.response?.replies || []) : []

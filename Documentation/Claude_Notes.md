@@ -83,6 +83,7 @@ They leave out secrets and anything that would help an attacker: app and droplet
 - In the Personal AS edition, setup's folder step uploads the folder's record PDFs at once (`uploadFolderRecords` with `markAppleHealth`, so the Apple Health route finds its export) and offers indexing in Saved Files. Indexing started there returns to the checklist when it ends or when the patient leaves Saved Files, and a reload during indexing opens the checklist, which shows its time. The estimate is `indexEstimateMinutes` in `server/records-pipeline.js`.
 - The MAIA folder is where records live. Never ask the patient to pick a record that is already there. `isMaiaGeneratedFile()` is the one list of files MAIA writes there.
 - The secondary private AI is chosen by the user and never created automatically. It never falls back to the primary.
+- Listening in an encounter (spec §4.4): audio goes from the phone straight to the speech service and never through MAIA's server; the service's key never leaves the server (the phone gets a one-session token); nothing is listened to until the patient turns `encounter-listening` on; a request drafted from speech is sent only by the clinician's tap; an invited clinician sees only the conversations of their own requests.
 
 **Storage and logs**
 
