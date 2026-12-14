@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.15 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)", "(v0.13)" or "(v0.14)", "(v0.15)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.16 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)", "(v0.13)", "(v0.14)", "(v0.15)" or "(v0.16)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -37,6 +37,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.14:** A phone in the encounter can listen. What is said is written out by a speech service the patient turned on, each statement is kept with the conversation with who said it, and a request is drafted from what the clinician says. The clinician sends it with one tap; nothing is sent from speech alone (Section 4.4, Listing 10).
 >
 > **New in v0.15:** The patient may write to someone they invited for as long as the invitation stands, not only within the hour a token lasts, since an invited requester reads with their own sign-in (Step 7). A listening phone opens its microphone from the tap itself, before it asks for a session (Section 4.4).
+
+> **New in v0.16:** A question the patient says aloud may be asked of their twin with one tap on their own phone. It is the patient's private question to the twin (Section 3.2.3), not a request, and it names the statement it came from (Section 4.4).
 
 ## 1. Purpose & Design Principles
 
@@ -482,7 +484,7 @@ A request that no rule allows is not refused. It waits for the patient. Whether 
 The principal use is an encounter: the patient and the clinician are in one room, each with a phone signed in to the patient's host, and the Patient's Agent answers as the patient's digital twin.
 
 1. **Attribution.** Each transcribed statement is attributed to a speaker. Attribution SHOULD come from a person's act on a signed-in device, not from a stored voiceprint. (v0.14) One phone listens. The speech service tells voices apart within one listening session and labels them (A, B, …) without knowing who they are. The first time a voice is heard, the listening phone asks who it is (the clinician, the patient or someone else), and that person's tap names the voice for what it said and says next in that session. The names are forgotten when the session ends, so the next session asks again; no voiceprint is kept. A statement the service could not assign to a voice is named on its own, from either phone.
-2. **Drafting.** An agent drafts a request in the vocabulary of Section 3.2.1 from a clinician's statement. A statement that cannot be expressed in the vocabulary produces no request. (v0.7) Section 3.2.2 specifies the drafting. (v0.14) The same drafter is used: it sees one statement at a time, only once it is named as the clinician's, and never the patient's records or rules. What the patient or someone else says is never drafted.
+2. **Drafting.** An agent drafts a request in the vocabulary of Section 3.2.1 from a clinician's statement. A statement that cannot be expressed in the vocabulary produces no request. (v0.7) Section 3.2.2 specifies the drafting. (v0.14) The same drafter is used: it sees one statement at a time, only once it is named as the clinician's, and never the patient's records or rules. What the patient or someone else says is never drafted. (v0.16) Under a question the patient said, their own phone offers to ask their twin. The patient's tap asks it privately, exactly as a typed question to the twin (Section 3.2.3): the whole record, an answer only the patient sees, then shared or kept. It is not a request, and no rule applies. The question names the statement it came from (`said`, the statement's id in that conversation), so the phone shows the statement once, with the answer under it.
 3. **Accountability.** The request is signed with the clinician's User's Agent key and says that it was drafted from speech. The clinician sees the draft before it is sent. (v0.14) The draft is shown under the statement on the clinician's phone only, and is sent only by the clinician's tap. The request then names the statement it came from (`maia_spoken`, with the conversation in `maia_thread`), and the statement records that it was sent. A draft the clinician ignores is never sent.
 4. **Consent.** The patient decides by an act on their own device (Section 4.3), never by a spoken word.
 5. **Audio.** Audio is not kept after transcription. If speech-to-text runs at another processor, the patient opts in to that processor first. (v0.14) The patient turns listening on from their own phone; the screen names the processor and says that what is said is kept. Until then, neither phone can listen. The phone sends the audio to the processor directly, with a token the Patient's Agent obtains for one session and that expires within a minute if unused; the processor's key stays on the host. Only the text reaches the Patient's Agent.
@@ -797,6 +799,15 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 4.4:** built as decided. One phone listens; each voice is named by a tap once per session and forgotten after; every statement is kept with the conversation; what the clinician says is drafted into a request they send with a tap (`maia_spoken`); the patient opts in to the speech processor first; one phone at a time, with limits on a session. Listing 10 shows what the clinician's phone reads.
 - **Section 8.1:** issues 9 and 10 settled as adopted in Section 4.4; open issues 42 to 47.
 - **Section 10:** requests drafted from speech are built.
+
+### 9.10 Changes from v0.14 (v0.15)
+
+- **Step 7:** the patient may write to someone they invited for as long as the invitation stands, not only within the hour a token lasts.
+- **Section 4.4, item 7:** a phone opens its microphone from the tap that starts listening, before it asks for a session.
+
+### 9.11 Changes from v0.15 (v0.16)
+
+- **Section 4.4, item 2:** a question the patient says aloud may be asked of their twin with the patient's tap, privately, as a typed question is; it names the statement it came from (`said`).
 
 ## 10. MAIA Implementation Status
 

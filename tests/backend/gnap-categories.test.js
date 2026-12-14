@@ -900,6 +900,26 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect((await viewOf(row)).body.view.response.replies[0].answer).toBe(got.body.replies[0].answer);
   });
 
+  it('a question the patient said aloud is asked privately as a typed one is, and names its statement', async () => {
+    const c = newClient();
+    await ask(c, { actions: ['ask'], datatypes: ['medication-records'], question: 'Is she still on levothyroxine?' });
+    const row = (await requests())[0];
+    const sent = await ownAsk(row, 'What is my TSH?', { thread: 'visit-said-01', said: 's2' });
+    expect(sent.status).toBe(200);
+    expect(sent.body.entry).toEqual({ at: expect.any(String), question: 'What is my TSH?', answer: PRIVATE_ANSWER, model: 'patients-own-model', thread: 'visit-said-01', said: 's2' });
+    expect(privatelyAsked).toHaveLength(1);
+    expect(privatelyAsked[0]).toMatchObject({ audience: 'patient', question: 'What is my TSH?' });
+    // Only the patient's own row has it; the requester's request still waits.
+    expect((await requests())[0]).toMatchObject({ status: 'pending', replies: [] });
+    // Anything else in `said` is refused before the twin is asked.
+    for (const said of ['2', 'x2', 's', 's1234567', 7, { id: 's1' }]) {
+      const bad = await ownAsk(row, 'What is my TSH?', { said });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toBe('said is not a statement id');
+    }
+    expect(privatelyAsked).toHaveLength(1);
+  });
+
   it('returns the patient\'s words and their twin\'s answer as the specification shows (Listing 9): change the two together', async () => {
     const listing = SPEC.slice(SPEC.indexOf('*Listing 9:'));
     const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(listing)[1]);

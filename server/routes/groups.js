@@ -4077,6 +4077,9 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
       if (input.error) return res.status(400).json({ success: false, error: input.error });
       const found = await openForEntry(req, userId);
       if (found.error) return res.status(found.status).json({ success: false, error: found.error });
+      // A question the patient said aloud names its statement (spec §4.4), so their phone shows it as asked.
+      const said = req.body?.said ?? null;
+      if (said !== null && !(typeof said === 'string' && /^s\d{1,6}$/.test(said))) return res.status(400).json({ success: false, error: 'said is not a statement id' });
       const { reqDoc } = found;
       if ((reqDoc.twinAsks || []).length >= MAX_TWIN_ASKS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
       const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
@@ -4084,7 +4087,7 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
       const out = typeof gnapHooks.patientAsk === 'function'
         ? await gnapHooks.patientAsk({ userDoc, text: input.text, ...twinContext(reqDoc, input.thread) }) : { ok: false, error: 'NO_ANSWERS' };
       if (!out.ok) return res.status(out.error === 'NO_AGENT' ? 409 : 503).json({ success: false, error: out.error });
-      const entry = { at: new Date().toISOString(), question: input.text, answer: out.text, model: out.model, ...(input.thread ? { thread: input.thread } : {}) };
+      const entry = { at: new Date().toISOString(), question: input.text, answer: out.text, model: out.model, ...(input.thread ? { thread: input.thread } : {}), ...(said ? { said } : {}) };
       // Saved on a fresh copy: the model call took a while.
       const latest = await cloudant.getDocument(AS_REQUESTS_DB, reqDoc._id).catch(() => reqDoc);
       latest.twinAsks = [...(Array.isArray(latest.twinAsks) ? latest.twinAsks : []), entry];
