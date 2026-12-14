@@ -144,6 +144,17 @@
                             <button type="button" class="mp__btn mp__btn--plain" :disabled="hear.naming === it.said.s.id" @click="nameSpeaker(it.said.c, it.said.s, 'other', it.said.naming)">Someone else</button>
                           </div>
                         </template>
+                        <template v-else-if="side === 'patient' && it.said.s.speaker === 'patient'">
+                          <div v-if="spokenAskOf(it.said.c, it.said.s)" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Asked your MAIA twin</span></div>
+                          <div v-else-if="spokenAsk.id === it.said.s.id" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Your twin is writing the answer · {{ elapsed(spokenAsk.since) }}</span></div>
+                          <template v-else>
+                            <div class="mp__n mp__n--prompt"><span>Ask your twin this? Only you see the answer; then you choose whether {{ channelFor(it.said.c)?.to || 'the physician' }} sees it.</span></div>
+                            <div class="mp__pair">
+                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenAsk.id || say.busy || !channelFor(it.said.c)" @click="askSpoken(it.said.c, it.said.s)">Ask your MAIA twin</button>
+                            </div>
+                          </template>
+                          <div v-if="spokenAsk.errorId === it.said.s.id" class="mp__n mp__n--error">{{ spokenAsk.error }}</div>
+                        </template>
                         <div v-else-if="it.said.s.sent" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Asked MAIA</span></div>
                         <template v-else-if="it.said.s.suggestion">
                           <div class="mp__n mp__n--prompt"><span>MAIA could ask for <strong>{{ it.said.s.suggestion.words || 'the records' }}</strong><template v-if="it.said.s.suggestion.action === 'ask' && it.said.s.suggestion.question">: “{{ it.said.s.suggestion.question }}”</template></span></div>
@@ -330,7 +341,8 @@
  *   physician → patient  a message: a `notify` request MAIA never answers
  *   patient → physician  their own words (POST …/requests/:id/reply)
  *   patient → MAIA       a private chat turn with their own private AI and whole record (POST …/requests/:id/ask);
- *                        only the patient sees the answer, then shares it or keeps it (POST …/requests/:id/ask/share)
+ *                        only the patient sees the answer, then shares it or keeps it (POST …/requests/:id/ask/share);
+ *                        a question the patient said aloud is asked the same way from a button under it (`said`)
  * The physician's phone shows what the server would tell the requester
  * (GET …/requests/:id/requester-view): a request the patient ignored still
  * looks like waiting there.
@@ -346,6 +358,7 @@ import PdfViewerModal from './PdfViewerModal.vue';
 import { SCOPE_OPTIONS, PURPOSE_OPTIONS, type PolicyCard } from '../utils/policyCards';
 import { answerToHtml, draftWords } from '../gnap/requestForm';
 import { Listener, type HeardStatement, type EndReason } from '../speech/listener';
+import { isQuestion } from '../speech/question';
 import {
   draftRequest, startRequest, loadRequests, loadInstance, saveRequest, poll, withdraw, readAnswer,
   type SavedRequest, type SavedInstance, type Draft, type Answer, type PatientEntry
@@ -395,7 +408,7 @@ const SIDES: Side[] = ['patient', 'physician'];
 
 interface ExplainOption { kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now'; label: string; sentence?: string; broad?: boolean; anything?: boolean; scopes?: string[]; card?: PolicyCard }
 /** A question the patient asked their twin here, privately, and whether they shared the answer. */
-interface TwinAsk { at: string; question: string; answer: string; thread?: string; sharedAt?: string; keptAt?: string; form?: 'identified' | 'pseudonymized' }
+interface TwinAsk { at: string; question: string; answer: string; thread?: string; sharedAt?: string; keptAt?: string; form?: 'identified' | 'pseudonymized'; said?: string }
 interface Row {
   id: string;
   fromAlias?: string | null;
@@ -769,12 +782,15 @@ const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number)
   }
   return out;
 };
-/** A question the patient asked their twin, on their own phone: the answer only they see, then Share or Keep private. */
-const askItems = (r: Row, a: TwinAsk, seq: number): Item[] => {
-  const t = ms(a.at);
+/**
+ * A question the patient asked their twin, on their own phone: the answer only they see, then Share or Keep private.
+ * Said aloud, the statement shows the question, and the answer goes right under it (`from`).
+ */
+const askItems = (r: Row, a: TwinAsk, seq: number, from: Statement | null = null): Item[] => {
+  const t = from ? ms(from.at) : ms(a.at);
   const who = nameOf(r);
   return [
-    { key: `${r.id}:q${a.at}`, t, rank: RANK.entry, seq, bubble: { mine: true, model: false, icon: 'person', label: 'You', tag: 'patient, to your MAIA twin', at: a.at, text: a.question } },
+    ...(from ? [] : [{ key: `${r.id}:q${a.at}`, t, rank: RANK.entry, seq, bubble: { mine: true, model: false, icon: 'person', label: 'You', tag: 'patient, to your MAIA twin', at: a.at, text: a.question } }]),
     {
       key: `${r.id}:qa${a.at}`, t, rank: RANK.twin, seq,
       bubble: {
@@ -800,9 +816,9 @@ const itemsOf = (c: Conv, side: Side): Item[] => {
     const shownE = entryFor(row, e, side);
     if (shownE) out.push(...entryItems(row, shownE, i, side, 1000 + n));
   });
-  if (side === 'patient') c.asks.forEach(({ row, a }, n) => out.push(...askItems(row, a, 2000 + n)));
   const enc = encFor(side, c.id);
   const said = enc?.statements || [];
+  if (side === 'patient') c.asks.forEach(({ row, a }, n) => out.push(...askItems(row, a, 2000 + n, said.find((s) => askedFrom(a, s)) || null)));
   // The listening phone asks once per voice: under the first statement of that voice nobody has named.
   const asked = new Set<string>();
   const namingOf = (s: Statement): Naming => {
@@ -838,8 +854,10 @@ const saidItems = (c: Conv, s: Statement, side: Side, seq: number, naming: Namin
         tag: s.speaker === 'physician' ? 'physician, said aloud' : s.speaker === 'patient' ? 'patient, said aloud' : 'said aloud', at: s.at, text: s.text
       }
     },
-    // Right under it, and only when there is something to say: who said it, or the physician's Ask MAIA.
+    // Right under it, and only when there is something to say: who said it, the physician's Ask MAIA,
+    // or, under a question the patient said, Ask your MAIA twin.
     ...(naming || (s.speaker === 'physician' && side === 'physician' && (s.sent || s.suggestion))
+      || (s.speaker === 'patient' && side === 'patient' && (!!spokenAskOf(c, s) || isQuestion(s.text)))
       ? [{ key: `${c.id}:${s.id}:p`, t, rank: RANK.entry, seq: seq + 0.5, said: { c, s, naming } }] : [])
   ];
 };
@@ -1737,6 +1755,34 @@ const deleteSaid = (c: Conv) => {
 /** "Ask MAIA" under what the physician said: the drafted request, sent from their phone, in that conversation. */
 const spokenBusy = ref('');
 const spokenError = reactive({ id: '', text: '' });
+
+/** A question to the twin that came from this statement: statement ids start again after a delete, so it was asked after it was said. */
+const askedFrom = (a: TwinAsk, s: Statement) => !!a.said && a.said === s.id && ms(a.at) >= ms(s.at);
+const spokenAskOf = (c: Conv, s: Statement) => c.asks.find((x) => askedFrom(x.a, s))?.a || null;
+/** "Ask your MAIA twin" under a question the patient said aloud: the private ask a typed one makes, naming the statement. */
+const spokenAsk = reactive({ id: '', since: '', error: '', errorId: '' });
+const askSpoken = async (c: Conv, s: Statement) => {
+  const ch = channelFor(c);
+  if (!ch || spokenAsk.id || say.busy) return;
+  spokenAsk.id = s.id;
+  spokenAsk.since = new Date().toISOString();
+  spokenAsk.error = '';
+  spokenAsk.errorId = '';
+  try {
+    const res = await post(`/api/user-groups/requests/${encodeURIComponent(ch.row.id)}/ask`, { text: s.text, said: s.id, ...(ch.thread ? { thread: ch.thread } : {}) });
+    const d = await res.json().catch(() => ({}));
+    if (res.status === 401) { signedOut.value = true; return; }
+    if (!res.ok || !d.success) { spokenAsk.error = sentError(String(d.error || '')); spokenAsk.errorId = s.id; return; }
+    nudge(ch.row.id);
+    viewFor.delete(ch.row.id);
+    await load();
+    emit('changed');
+    void syncRequestLog(props.userId || '').catch(() => null);
+  } catch {
+    spokenAsk.error = sentError('');
+    spokenAsk.errorId = s.id;
+  } finally { spokenAsk.id = ''; }
+};
 const sendSpoken = async (c: Conv, s: Statement) => {
   const d = s.suggestion;
   if (!d || !asId.value || spokenBusy.value) return;
