@@ -247,8 +247,8 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect(rules[0].elements).toMatchObject({ party: { type: 'requester', alias: 'Dr. Lee Park' }, action: 'ask', scope: 'everything', filtered: false, signature: 'verified-by-me' });
     expect(rules[0].elements.party.invitee).toMatch(/^[A-Za-z0-9_-]{22}$/);
     expect(rules[0].elements.party.thumbprint).toBeUndefined();
-    expect(rules[0].authoredSentence).toBe('Dr. Lee Park (whom I invited) may ask MAIA anything about my record for any purpose, with real names.');
-    expect(rules[0].vocabVersion).toBe(6);
+    expect(rules[0].authoredSentence).toBe('Dr. Lee Park (whom I invited) may read my records and ask MAIA anything about them for any purpose, with real names.');
+    expect(rules[0].vocabVersion).toBe(7);
     // Their question is answered at once from the whole record, with real names.
     const r = await ask(phone, instanceId, { question: 'Should we reduce her levothyroxine?' });
     expect(r.status).toBe(200);
@@ -258,6 +258,15 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     const row = (await rows())[0];
     expect(row).toMatchObject({ status: 'accepted', autonomous: true, requester: { name: 'Dr. Lee Park', invited: true } });
     expect(row.requester.email).toBeNull();
+    // v7: asking for the records themselves is shared at once too, copied from the lists with real names, and no model writes them.
+    const asked = privatelyAsked.length;
+    const reading = await ask(phone, instanceId, { actions: ['read'], question: undefined });
+    expect(reading.status).toBe(200);
+    const records = await read(phone, reading.body.access_token);
+    expect(records.body).toMatchObject({ type: 'records', form: 'identified' });
+    expect(records.body.records[0]).toMatchObject({ datatype: 'lab-results', label: 'Lab Results' });
+    expect(records.body.records[0].text).toMatch(/ \(p\. \d+\)/);
+    expect(privatelyAsked).toHaveLength(asked);
     // The same clinician opening the link again adds a device; it adds no second rule.
     expect((await redeem(newDevice('laptop'), 'lee', token)).status).toBe(200);
     expect(patient().sharingPolicies).toHaveLength(1);

@@ -233,20 +233,24 @@ describe('rules, vocabulary v5: one requester, who may ask anything', () => {
     party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, action: 'ask', purpose: 'any', scope: 'everything', signature: 'unverified', ...over
   });
 
-  it('is edition 6 in the server and the browser (v5 cards are still understood)', () => {
-    expect(POLICY_VOCAB_VERSION).toBe(6);
+  it('is edition 7 in the server and the browser (v5 and v6 cards are still understood)', () => {
+    expect(POLICY_VOCAB_VERSION).toBe(7);
     expect(CLIENT_VOCAB_VERSION).toBe(POLICY_VOCAB_VERSION);
   });
 
   it('a requester card names a key and a name, is stamped v5 or later, and reads as a sentence in both twins', () => {
     const c = anything();
     expect(c.elements.party).toEqual({ type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' });
-    expect(c.vocabVersion).toBe(6);
+    expect(c.vocabVersion).toBe(7);
     expect(normalizeCard({ ...c, vocabVersion: 4 }).vocabVersion).toBe(5);
     expect(isAskAnything(c)).toBe(true);
     expect(clientIsAskAnything(c)).toBe(true);
-    expect(c.authoredSentence).toBe('Dr. Lee (from the device they asked from) may ask MAIA anything about my record for any purpose, with names replaced.');
+    // v7: it reads the records too, and says so; a v5 card keeps its edition and its words.
+    expect(c.authoredSentence).toBe('Dr. Lee (from the device they asked from) may read my records and ask MAIA anything about them for any purpose, with names replaced.');
     expect(sentenceFor(c)).toBe(c.authoredSentence);
+    const v5 = normalizeCard({ ...c, vocabVersion: 5 });
+    expect(v5.authoredSentence).toBe('Dr. Lee (from the device they asked from) may ask MAIA anything about my record for any purpose, with names replaced.');
+    expect(sentenceFor(v5)).toBe(v5.authoredSentence);
     expect(policySentence({ ...c, elements: { ...c.elements, filtered: false } })).toContain('with real names');
     // About reading, it reads like any other card, named for the one requester.
     const read = card('allow', { party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, scope: 'patient-summary', signature: 'unverified' });
@@ -264,14 +268,22 @@ describe('rules, vocabulary v5: one requester, who may ask anything', () => {
     expect(isAskAnything(card('allow', { scope: 'everything' }))).toBe(false);
   });
 
-  it('matches only a request signed with that key, for a question about anything, and never a read', () => {
+  it('matches only a request signed with that key, for a question about anything, and (v7) a read; a card saved before v7 never a read', () => {
     const mine = { party: { type: 'anyone', thumbprint: KEY }, action: 'ask', signature: 'unverified' };
+    const reading = { party: { type: 'anyone', thumbprint: KEY }, signature: 'unverified' };
+    const v6 = normalizeCard({ ...anything(), vocabVersion: 6 });
     for (const scope of ['lab-results', 'conditions', 'clinical-notes', 'patient-summary', 'meds-allergies', 'everything']) {
       expect(both([anything()], req({ ...mine, scope })).outcome, scope).toBe('allow');
+      expect(both([anything()], req({ ...reading, scope })).outcome, `read ${scope}`).toBe('allow');
+      expect(both([v6], req({ ...mine, scope })).outcome, `v6 ${scope}`).toBe('allow');
+      expect(both([v6], req({ ...reading, scope })).outcome, `v6 read ${scope}`).toBe('ask');
     }
+    expect(cardBlockers(v6, req(reading))).toEqual(['action']);
     expect(both([anything()], req({ ...mine, party: { type: 'anyone', thumbprint: OTHER } })).outcome).toBe('ask');
     expect(both([anything()], req({ ...mine, party: { type: 'anyone' } })).outcome).toBe('ask');
-    expect(both([anything()], req({ party: { type: 'anyone', thumbprint: KEY }, signature: 'unverified' })).outcome).toBe('ask');
+    expect(both([anything()], req({ ...reading, party: { type: 'anyone', thumbprint: OTHER } })).outcome).toBe('ask');
+    // Adding is never covered.
+    expect(both([anything()], req({ ...reading, action: 'add', scope: 'document' })).outcome).not.toBe('allow');
     expect(cardBlockers(anything(), req({ ...mine, party: { type: 'anyone', thumbprint: OTHER } }))).toEqual(['party']);
     // A refusal still wins.
     expect(both([anything(), card('deny', { scope: 'categories', categories: ['lab-results'], signature: 'unverified' })], req(mine)).outcome).toBe('deny');
@@ -284,11 +296,11 @@ describe('rules, vocabulary v5: one requester, who may ask anything', () => {
     const r = { party: { type: 'anyone', thumbprint: KEY }, action: 'ask', purpose: 'clinical', scopes: ['lab-results'], signature: 'unverified', payment: 'none' };
     const x = explainDecision([], r, { requireConfirmed: true, asState: 'active' }, { requester: 'Dr. Lee' });
     const offer = x.options.find((o) => o.anything);
-    expect(offer).toMatchObject({ kind: 'rule', who: 'requester', label: 'Let Dr. Lee ask MAIA anything' });
+    expect(offer).toMatchObject({ kind: 'rule', who: 'requester', label: 'Let Dr. Lee see my records and ask MAIA anything' });
     expect(offer.card.elements).toMatchObject({ party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, action: 'ask', scope: 'everything', purpose: 'any', filtered: true });
     expect(offer.sentence).toBe(offer.card.authoredSentence);
-    // Not on a read, and not without a key.
-    expect(explainDecision([], { ...r, action: undefined }, {}, { requester: 'Dr. Lee' }).options.some((o) => o.anything)).toBe(false);
+    // On a read too (v7), and not without a key.
+    expect(explainDecision([], { ...r, action: undefined }, {}, { requester: 'Dr. Lee' }).options.some((o) => o.anything)).toBe(true);
     expect(explainDecision([], { ...r, party: { type: 'anyone' } }, {}, { requester: 'Dr. Lee' }).options.some((o) => o.anything)).toBe(false);
   });
 });
@@ -300,12 +312,13 @@ describe('rules, vocabulary v6: someone the patient invited', () => {
     party: { type: 'requester', invitee: SUBJECT, alias: 'Dr. Lee' }, action: 'ask', purpose: 'any', scope: 'everything', filtered: false, signature: 'verified-by-me', ...over
   });
 
-  it('names the person, not a device, is stamped v6, and reads "whom I invited" in both twins', () => {
+  it('names the person, not a device, is stamped v6 or later, and reads "whom I invited" in both twins', () => {
     const c = invited();
     expect(c.elements.party).toEqual({ type: 'requester', invitee: SUBJECT, alias: 'Dr. Lee' });
-    expect(c.vocabVersion).toBe(6);
+    expect(c.vocabVersion).toBe(7);
+    expect(normalizeCard({ ...c, vocabVersion: 5 }).vocabVersion).toBe(6);
     expect(isAskAnything(c)).toBe(true);
-    expect(c.authoredSentence).toBe('Dr. Lee (whom I invited) may ask MAIA anything about my record for any purpose, with real names.');
+    expect(c.authoredSentence).toBe('Dr. Lee (whom I invited) may read my records and ask MAIA anything about them for any purpose, with real names.');
     expect(sentenceFor(c)).toBe(c.authoredSentence);
     // A key-named card from v5 is still understood, and still stamped v5 or later.
     expect(card('allow', { party: { type: 'requester', thumbprint: KEY, alias: 'Dr. Lee' }, action: 'ask', purpose: 'any', scope: 'everything', signature: 'unverified' }).elements.party.thumbprint).toBe(KEY);
@@ -334,7 +347,7 @@ describe('rules, vocabulary v6: someone the patient invited', () => {
     expect(r.signature).toBe('verified-by-me');
     const offer = explainDecision([], r, { requireConfirmed: true, asState: 'active' }, { requester: 'Dr. Lee' }).options.find((o) => o.anything);
     expect(offer.card.elements).toMatchObject({ party: { type: 'requester', invitee: SUBJECT, alias: 'Dr. Lee' }, filtered: false, signature: 'verified-by-me' });
-    expect(offer.sentence).toBe('Dr. Lee (whom I invited) may ask MAIA anything about my record for any purpose, with real names.');
+    expect(offer.sentence).toBe('Dr. Lee (whom I invited) may read my records and ask MAIA anything about them for any purpose, with real names.');
   });
 });
 

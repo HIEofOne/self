@@ -133,11 +133,13 @@ export function draftByKeywords(text, { today }) {
 // ── With a model ───────────────────────────────────────────────────────
 
 /** The two messages a draft is made from, or null when the prompts are missing (clinical-prompts.md `request.draft.*`). */
-export function buildDraftMessages({ words, today }) {
+export function buildDraftMessages({ words, today, speaker = 'clinician' }) {
   const system = getClinicalPrompt('request.draft.system', {
     datatypes: REQUEST_DATATYPES.map((d) => `  - "${d}" (${datatypeLabel(d)}): ${DATATYPE_HINTS[d]}`).join('\n')
   });
-  const user = getClinicalPrompt('request.draft.user', { today, words });
+  // The patient's own words go through the same drafter (spec §3.2.4): "my" is the patient.
+  const whose = speaker === 'patient' ? "The patient's own words, about their own record:" : "The clinician's words:";
+  const user = getClinicalPrompt('request.draft.user', { today, words, whose });
   if (!system || !user) return null;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
@@ -168,12 +170,12 @@ export function replyObject(body) {
  * reply that fails, or no reply, falls back to the keyword table.
  */
 export function createDrafter({ getKey = () => null, fetchImpl = fetch, now = () => Date.now(), log = () => {} } = {}) {
-  const draft = async ({ text }) => {
+  const draft = async ({ text, speaker = 'clinician' }) => {
     const words = String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_WORDS);
     const today = new Date(now()).toISOString().slice(0, 10);
     if (!words) return { ok: false, reason: 'unclear' };
     const key = getKey();
-    const messages = key ? buildDraftMessages({ words, today }) : null;
+    const messages = key ? buildDraftMessages({ words, today, speaker }) : null;
     if (messages) {
       // The default model first: it drafts in under a second, where the low-cost one reasons for several (measured 2026-12-11).
       for (const model of [...new Set([DEFAULT_PRIMARY_MODEL_ID, BUDGET_PRIMARY_MODEL_ID].filter(Boolean))]) {

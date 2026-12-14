@@ -94,6 +94,11 @@ describe('with a model', () => {
     expect(user.content).toContain('last TSH?');
     // A placeholder in the words is text, not a substitution.
     expect(buildDraftMessages({ words: 'show {datatypes}', today: TODAY })[1].content).toContain('show {datatypes}');
+    // Whose words they are: the clinician's, or (spec §3.2.4) the patient's own, about their own record.
+    expect(user.content).toContain("The clinician's words:");
+    const own = buildDraftMessages({ words: 'show me my summary', today: TODAY, speaker: 'patient' })[1].content;
+    expect(own).toContain("The patient's own words, about their own record:");
+    expect(own).not.toContain('{whose}');
   });
 
   it('finds the JSON in a reply that thinks aloud or fences it', () => {

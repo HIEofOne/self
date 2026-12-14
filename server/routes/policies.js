@@ -69,8 +69,13 @@ export const evaluationOptionsFor = (userDoc) => ({
  *      redeem the invitation with a passkey) instead of a device key. It
  *      matches every device they sign in from (Blinded_Notary_Spec.md
  *      Steps 1–3). A card names one or the other, never both.
+ *   v7 (2.0.25): a rule that lets one requester ask MAIA anything, saved
+ *      from v7 on, also lets them read any of the records: the records
+ *      themselves, not a model's rewriting (Blinded_Notary_Spec.md
+ *      §3.2.4). A card saved before keeps its edition and covers only
+ *      questions, so no stored card changes meaning.
  */
-export const POLICY_VOCAB_VERSION = 6;
+export const POLICY_VOCAB_VERSION = 7;
 
 const PURPOSES = ['any', 'peer-support', 'clinical', 'research', 'public-health', 'marketing'];
 const SCOPES = ['notification-only', 'meds-allergies', 'patient-summary', 'not-sensitive', 'everything', 'ah-category', 'document'];
@@ -98,6 +103,8 @@ const INVITEE = /^[A-Za-z0-9_-]{22}$/;
 /** v5: "ask MAIA anything" — a question answered from the whole record, said only of one requester. */
 export const isAskAnything = (card) => !!card && card.elements?.action === 'ask' && card.elements?.scope === 'everything'
   && card.elements?.party?.type === 'requester';
+/** v7: such a rule saved from edition 7 on also covers reading the records themselves. */
+export const anythingReads = (card) => isAskAnything(card) && (card.vocabVersion || 0) >= 7;
 // 'ask' is an EXPLICIT approval requirement: it carves an ask-me-first
 // exception out of any broader allow (evaluation: deny → ask → allow →
 // default ask). The default when nothing matches is still ask.
@@ -178,6 +185,7 @@ export const normalizeCard = (raw) => {
     ? raw.vocabVersion : null;
   // An add card exists only from edition 3; a categories or ask card from 4;
   // a card about one requester from 5; one about a person the patient invited from 6.
+  // (v7 changes what an ask-anything card covers, not who it may name: a round-tripped card keeps its edition.)
   const since = party.type === 'requester' ? (card.elements.party.invitee ? 6 : 5)
     : (categories || action === 'ask') ? 4 : action === 'add' ? 3 : 1;
   card.vocabVersion = card.elements.signature === 'npi' ? 1
@@ -263,11 +271,18 @@ const askVerb = (card) => (card.outcome === 'allow'
     ? 'needs my approval to get answers from'
     : (card.denyMode === 'respond' ? 'is declined, with a reason, for answers from' : 'is silently denied answers from'));
 /** v5: what a card about asking anything does (mirrors utils/policyCards.ts). */
-const anythingVerb = (card) => (card.outcome === 'allow'
-  ? 'may ask MAIA anything about my record'
-  : card.outcome === 'ask'
-    ? 'needs my approval to ask MAIA about my record'
-    : (card.denyMode === 'respond' ? 'is declined, with a reason, for questions about my record' : 'is silently denied questions about my record'));
+const anythingVerb = (card) => (anythingReads(card)
+  // v7: reading the records too.
+  ? (card.outcome === 'allow'
+    ? 'may read my records and ask MAIA anything about them'
+    : card.outcome === 'ask'
+      ? 'needs my approval to read my records or ask MAIA about them'
+      : (card.denyMode === 'respond' ? 'is declined, with a reason, for my records and questions about them' : 'is silently denied my records and questions about them'))
+  : card.outcome === 'allow'
+    ? 'may ask MAIA anything about my record'
+    : card.outcome === 'ask'
+      ? 'needs my approval to ask MAIA about my record'
+      : (card.denyMode === 'respond' ? 'is declined, with a reason, for questions about my record' : 'is silently denied questions about my record'));
 /** v4: "my Lab Results and Conditions" (mirrors utils/policyCards.ts). */
 const categoriesWords = (list) => `my ${listWords((list || []).map(datatypeLabel))}`;
 
@@ -321,9 +336,14 @@ const sameRequester = (cardParty, reqParty) => (cardParty.invitee
 /** v3: reading and adding never match each other, and no action means read
  *  (I-32). v4: a card about reading also covers asking a question — an
  *  answer discloses no more than the records it is drawn from — but a card
- *  about asking never covers a read. */
-const actionCovers = (cardAction = 'read', reqAction = 'read') =>
-  cardAction === reqAction || (cardAction === 'read' && reqAction === 'ask');
+ *  about asking never covers a read. v7 (spec §3.2.4): except one that lets
+ *  a requester ask MAIA anything, saved from v7 on. A model answering from
+ *  the whole record could quote any of it, so a read discloses nothing more,
+ *  and it is the records themselves rather than a model's rewriting. */
+const actionCovers = (card, reqAction = 'read') => {
+  const cardAction = card.elements.action || 'read';
+  return cardAction === reqAction || (cardAction === 'read' && reqAction === 'ask') || (anythingReads(card) && reqAction === 'read');
+};
 
 /**
  * The elements of a card that a request fails, in the order they are
@@ -333,7 +353,7 @@ const actionCovers = (cardAction = 'read', reqAction = 'read') =>
 export const cardBlockers = (card, req) => {
   const e = card.elements;
   const out = [];
-  if (!actionCovers(e.action, req.action)) out.push('action');
+  if (!actionCovers(card, req.action)) out.push('action');
   // A card imported from a group (provenance 'group:<id>') belongs to THAT
   // group, whatever groupId its elements embed — heals cards imported with a
   // stale id from a recreated group's policy file (trustee-0zujj2 bug).

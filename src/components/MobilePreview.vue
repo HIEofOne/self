@@ -125,7 +125,7 @@
                         <div v-if="it.ask.a.sharedAt" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Shared with {{ nameOf(it.ask.row) }}.</span></div>
                         <div v-else-if="it.ask.a.keptAt" class="mp__n mp__n--off"><q-icon name="lock" size="15px" class="mp__n-icon" /><span>Kept private. {{ nameOf(it.ask.row) }} didn’t see it.</span></div>
                         <template v-else>
-                          <div class="mp__n mp__n--prompt"><span>{{ sharePrompt(it.ask.row) }}</span></div>
+                          <div class="mp__n mp__n--prompt"><span>{{ sharePrompt(it.ask.row, it.ask.a) }}</span></div>
                           <div class="mp__pair">
                             <button type="button" class="mp__btn mp__btn--primary" :disabled="sharing === askKey(it.ask)" @click="shareTwin(it.ask, true)">Share with {{ nameOf(it.ask.row) }}</button>
                             <button type="button" class="mp__btn mp__btn--plain" :disabled="sharing === askKey(it.ask)" @click="shareTwin(it.ask, false)">Keep private</button>
@@ -282,9 +282,9 @@
                     </label>
                     <label class="mp__tick">
                       <input v-model="inv.anything" type="checkbox" />
-                      <span>{{ inv.name.trim() || 'They' }} may ask MAIA anything about my record, with real names.</span>
+                      <span>{{ inv.name.trim() || 'They' }} may read my records and ask MAIA anything about them, with real names.</span>
                     </label>
-                    <div class="mp__n mp__n--plain">{{ inv.anything ? 'Their questions are answered from your whole record without asking you. You can withdraw this any time.' : 'Each of their questions waits for you. Answers you share use real names.' }}</div>
+                    <div class="mp__n mp__n--plain">{{ inv.anything ? 'They get your records, or an answer written by AI from your whole record, without asking you. You can withdraw this any time.' : 'Each of their questions waits for you. Answers you share use real names.' }}</div>
                     <label class="mp__field"><span>The link stays open for</span>
                       <select v-model.number="inv.days" class="mp__line"><option :value="1">1 day</option><option :value="7">7 days</option><option :value="30">30 days</option></select>
                     </label>
@@ -356,7 +356,7 @@ import { ref, computed, reactive, onMounted, onUnmounted, watch, nextTick, type 
 import { useQuasar } from 'quasar';
 import PdfViewerModal from './PdfViewerModal.vue';
 import { SCOPE_OPTIONS, PURPOSE_OPTIONS, type PolicyCard } from '../utils/policyCards';
-import { answerToHtml, draftWords } from '../gnap/requestForm';
+import { answerToHtml, compactCitations, draftWords } from '../gnap/requestForm';
 import { Listener, type HeardStatement, type EndReason } from '../speech/listener';
 import { isQuestion } from '../speech/question';
 import {
@@ -408,7 +408,11 @@ const SIDES: Side[] = ['patient', 'physician'];
 
 interface ExplainOption { kind: 'once' | 'rule' | 'less' | 'edit-rule' | 'not-now'; label: string; sentence?: string; broad?: boolean; anything?: boolean; scopes?: string[]; card?: PolicyCard }
 /** A question the patient asked their twin here, privately, and whether they shared the answer. */
-interface TwinAsk { at: string; question: string; answer: string; thread?: string; sharedAt?: string; keptAt?: string; form?: 'identified' | 'pseudonymized'; said?: string }
+interface TwinAsk {
+  at: string; question: string; thread?: string; sharedAt?: string; keptAt?: string; form?: 'identified' | 'pseudonymized'; said?: string;
+  /** Written by the patient's private AI (`generated`), or the records themselves, read under the patient's own policy (spec §3.2.4). */
+  answer?: string; records?: RecordPart[]; unavailable?: string[]; generated?: boolean;
+}
 interface Row {
   id: string;
   fromAlias?: string | null;
@@ -666,10 +670,11 @@ const namesNote = (form?: string) => (form === 'identified' ? 'real names' : 'na
 // A page of the patient's file opens only on the patient's own screen; a clinician's phone shows the page number.
 const PAGE_RE = /\bp\.\s?(\d{1,5})\b/g;
 const pageHref = (n: string) => `/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/page/${n}`;
+// The summary's "[File 1 p.96]" is shown as "(p. 96)" first (compactCitations).
 const richText = (text: string) => (live.value
   // The clinician's own phone: a page cited to them opens by itself (one page, from the server).
-  ? answerToHtml(text).replace(PAGE_RE, (m, n) => (livePages.value.has(Number(n)) ? `<a href="${pageHref(n)}" target="_blank" rel="noopener" class="mp__pg">p.&nbsp;${n}</a>` : m))
-  : answerToHtml(text).replace(PAGE_RE, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`));
+  ? answerToHtml(compactCitations(text)).replace(PAGE_RE, (m, n) => (livePages.value.has(Number(n)) ? `<a href="${pageHref(n)}" target="_blank" rel="noopener" class="mp__pg">p.&nbsp;${n}</a>` : m))
+  : answerToHtml(compactCitations(text)).replace(PAGE_RE, (_m, n) => `<a href="#" class="mp__pg" data-page="${n}">p.&nbsp;${n}</a>`));
 
 // ── What the other phone shows ──────────────────────────────────────────
 /** The state on the requester's screen. Before the server says, a decided request is read from its status. */
@@ -753,7 +758,7 @@ const entryFor = (r: Row, e: PatientEntry, side: Side): PatientEntry | null => {
   if (e.kind !== 'twin') return e;
   // A twin's answer the patient shared is on their phone already, where they asked it.
   if ((r.twinAsks || []).some((a) => a.sharedAt === e.at)) return null;
-  return { ...e, answer: fromView?.answer ?? null, form: fromView?.form };
+  return { ...e, answer: fromView?.answer ?? null, records: fromView?.records, form: fromView?.form };
 };
 const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number): Item[] => {
   const mine = side === 'patient';
@@ -768,7 +773,15 @@ const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number)
     }
   }];
   if (!twin) return out;
-  if (e.answer) {
+  if (e.records) {
+    out.push({
+      key: `${r.id}:e${i}:a`, t, rank: RANK.twin, seq,
+      bubble: {
+        mine: false, model: true, icon: 'folder_shared', label: 'MAIA twin', tag: mine ? 'from your records' : 'from the records', at: e.at, records: e.records,
+        caption: `Shared by ${mine ? 'you' : 'the patient'} · Copied from the records, not written by AI · ${namesNote(e.form)}`
+      }
+    });
+  } else if (e.answer) {
     out.push({
       key: `${r.id}:e${i}:a`, t, rank: RANK.twin, seq,
       bubble: {
@@ -793,10 +806,17 @@ const askItems = (r: Row, a: TwinAsk, seq: number, from: Statement | null = null
     ...(from ? [] : [{ key: `${r.id}:q${a.at}`, t, rank: RANK.entry, seq, bubble: { mine: true, model: false, icon: 'person', label: 'You', tag: 'patient, to your MAIA twin', at: a.at, text: a.question } }]),
     {
       key: `${r.id}:qa${a.at}`, t, rank: RANK.twin, seq,
-      bubble: {
-        mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: a.at, html: richText(a.answer),
-        caption: a.sharedAt ? `From your whole record · ${who} sees it with ${namesNote(a.form)}` : 'From your whole record · only you can see this'
-      }
+      bubble: a.records
+        // A read: the records themselves, copied under the patient's own policy; no model wrote them.
+        ? {
+          mine: false, model: true, icon: 'folder_shared', label: 'MAIA twin', tag: 'from your records', at: a.at, records: a.records,
+          caption: `Copied from your records, not written by AI${a.unavailable?.length ? ` · Nothing on file for ${a.unavailable.length === 1 ? 'one of them' : `${a.unavailable.length} of them`}` : ''} · ${
+            a.sharedAt ? `${who} sees it with ${namesNote(a.form)}` : 'only you can see this'}`
+        }
+        : {
+          mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at: a.at, html: richText(a.answer || ''),
+          caption: a.sharedAt ? `Written by AI from your whole record · ${who} sees it with ${namesNote(a.form)}` : 'Written by AI from your whole record · only you can see this'
+        }
     },
     { key: `${r.id}:qp${a.at}`, t, rank: RANK.prompt, seq, ask: { row: r, a } }
   ];
@@ -1178,7 +1198,7 @@ const sheetOptions = (side: Side): SheetOption[] => {
   const instead = ch?.decides && !isMessage(ch.row) ? ' This answers their waiting request instead of sharing what they asked for.' : '';
   return [
     { key: 'person', icon: 'person', label: `Send to ${to}`, sub: `Your words only. Nothing from your records is sent.${instead}`, disabled: !ch },
-    { key: 'maia', icon: 'smart_toy', label: 'Ask your MAIA twin', sub: `Your twin answers from your whole record, as in your private chat. Only you see the answer; then you choose whether ${to} sees it.`, disabled: !ch }
+    { key: 'maia', icon: 'smart_toy', label: 'Ask your MAIA twin', sub: `Asking for records gets the records themselves. A question is answered by your private AI from your whole record. Only you see it; then you choose whether ${to} sees it.`, disabled: !ch }
   ];
 };
 const onSend = (side: Side) => {
@@ -1292,7 +1312,7 @@ const askTwin = async () => {
   } finally { say.busy = false; say.asking = false; }
 };
 /** Under a twin's private answer: what sharing it sends. */
-const sharePrompt = (r: Row) => `Share this with ${nameOf(r)}? They see your question and this answer${r.twinForm === 'identified' ? '' : ', with names replaced'}.${
+const sharePrompt = (r: Row, a?: TwinAsk) => `Share this with ${nameOf(r)}? They see your question and ${a?.records ? 'these records' : 'this answer, marked as written by AI'}${r.twinForm === 'identified' ? '' : ', with names replaced'}.${
   r.status === 'pending' && !isMessage(r) ? ' It answers their waiting request in place of what they asked for.' : ''}`;
 const sharing = ref('');
 const shareError = ref('');

@@ -65,7 +65,7 @@ const requesterContext = (userDoc, requester) => {
   return {
     role: 'system',
     content: [
-      `You are answering ${requester || 'a clinician'}, not the patient. The patient lets ${requester || 'them'} ask you anything about their record, and you answer as the patient's digital twin: from their records, plainly, citing the page ("p. 12") where your sources give one.`,
+      `You are answering ${requester || 'a clinician'}, not the patient. The patient lets ${requester || 'them'} ask you anything about their record, and you answer as the patient's digital twin: from their records, plainly, citing the page ("p. 12") where your sources give one. When you repeat the summary or any part of it, keep each of its [File N p.<page>] citations next to the fact it supports.`,
       'Say when the records do not answer the question; never guess. Do not discuss the patient\'s sharing rules, requests or settings.',
       summary
         ? `THE PATIENT'S SUMMARY:\n${summary.length > MAX_SUMMARY_CHARS ? `${summary.slice(0, MAX_SUMMARY_CHARS)}\n[…]` : summary}`

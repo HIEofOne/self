@@ -20,6 +20,32 @@ Each entry classifies its changes:
 
 ---
 
+## v7 — 2026-12-13 (app v2.0.25)
+
+A rule that lets one requester ask anything also lets them read
+([Blinded_Notary_Spec.md](Blinded_Notary_Spec.md) §3.2.4).
+
+- **Changed** what an ask-anything card covers (action `ask`, scope
+  `everything`, party `requester`): stamped edition 7 or later, it also
+  matches a read of any category (`anythingReads` in
+  `server/routes/policies.js` and `src/utils/policyCards.ts`). A model
+  answering from the whole record can quote any of it, so a read discloses
+  nothing more, and it returns the records themselves rather than a model's
+  rewriting.
+  *Consent-affecting, migrated by edition:* a card stamped 5 or 6 keeps its
+  stamp when it round-trips (`normalizeCard` preserves a valid incoming
+  stamp) and keeps covering questions only, so no stored card changes
+  meaning. A card saved new, or from the offer of Section 4.3 option 8, is
+  stamped 7.
+- `policySentence` / `sentenceFor` say so for an edition-7 card: "Dr. Lee
+  (whom I invited) may read my records and ask MAIA anything about them for
+  any purpose, with real names." An older card keeps its v5 words.
+- The offer ("Let Dr. Lee see my records and ask MAIA anything") is made on
+  a read as well as on a question, from a requester who signed with a key,
+  and only beside a rule that would share something now.
+
+---
+
 ## v6 — 2026-12-12 (app v2.0.18)
 
 The person the patient invited

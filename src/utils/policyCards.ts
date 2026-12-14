@@ -20,8 +20,9 @@
  *  `action` element (read / add) and the scope 'document' (§10.12); v4: the
  *  scope 'categories' and the action 'ask'; v5: the party 'requester' and the
  *  rule that lets one requester ask anything; v6: a 'requester' named as the
- *  person the patient invited (`invitee`) instead of a device key. */
-export const POLICY_VOCAB_VERSION = 6;
+ *  person the patient invited (`invitee`) instead of a device key; v7: that
+ *  rule, saved from v7 on, also lets them read the records themselves. */
+export const POLICY_VOCAB_VERSION = 7;
 
 /** v5: 'requester' is one requester, known by the key their client signs with (`thumbprint`); v6: or as the person invited (`invitee`). */
 export type PartyType = 'anyone' | 'group' | 'peer' | 'requester';
@@ -335,12 +336,21 @@ const askVerb = (card: PolicyCard): string => (card.outcome === 'allow'
 export const isAskAnything = (card: PolicyCard): boolean =>
   card.elements.action === 'ask' && card.elements.scope === 'everything' && card.elements.party.type === 'requester';
 
+/** v7: an ask-anything card saved from edition 7 on also covers reading the records (mirrors anythingReads in server/routes/policies.js). */
+export const anythingReads = (card: PolicyCard): boolean => isAskAnything(card) && (card.vocabVersion || 0) >= 7;
+
 /** v5: what a card about asking anything does (mirrors anythingVerb in server/routes/policies.js). */
-const anythingVerb = (card: PolicyCard): string => (card.outcome === 'allow'
-  ? 'may ask MAIA anything about my record'
-  : card.outcome === 'ask'
-    ? 'needs my approval to ask MAIA about my record'
-    : (card.denyMode === 'respond' ? 'is declined, with a reason, for questions about my record' : 'is silently denied questions about my record'));
+const anythingVerb = (card: PolicyCard): string => (anythingReads(card)
+  ? (card.outcome === 'allow'
+    ? 'may read my records and ask MAIA anything about them'
+    : card.outcome === 'ask'
+      ? 'needs my approval to read my records or ask MAIA about them'
+      : (card.denyMode === 'respond' ? 'is declined, with a reason, for my records and questions about them' : 'is silently denied my records and questions about them'))
+  : card.outcome === 'allow'
+    ? 'may ask MAIA anything about my record'
+    : card.outcome === 'ask'
+      ? 'needs my approval to ask MAIA about my record'
+      : (card.denyMode === 'respond' ? 'is declined, with a reason, for questions about my record' : 'is silently denied questions about my record'));
 
 /** The deterministic plain-language projection of a card. */
 export const sentenceFor = (card: PolicyCard): string => {
@@ -414,10 +424,11 @@ const coveredScopes = (card: PolicyCard): string[] => {
 const matches = (card: PolicyCard, req: PolicyRequest): boolean => {
   const e = card.elements;
   // v3: reading and adding never match each other; no action means read
-  // (I-32). v4: a card about reading also covers asking a question.
+  // (I-32). v4: a card about reading also covers asking a question. v7: an
+  // ask-anything card saved from v7 on also covers reading.
   const cardAction = e.action || 'read';
   const reqAction = req.action || 'read';
-  if (cardAction !== reqAction && !(cardAction === 'read' && reqAction === 'ask')) return false;
+  if (cardAction !== reqAction && !(cardAction === 'read' && reqAction === 'ask') && !(anythingReads(card) && reqAction === 'read')) return false;
   // A card imported from a group (provenance 'group:<id>') belongs to THAT
   // group, whatever groupId its elements embed — heals cards imported with a
   // stale id from a recreated group's policy file (trustee-0zujj2 bug).

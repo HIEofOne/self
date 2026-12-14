@@ -174,11 +174,17 @@
           <!-- What the person sent themselves: their own words, or what their MAIA twin answered them, shared by choice -->
           <div v-for="(p, i) in answer.replies || []" :key="`reply${i}`" class="rq__answer" :class="p.kind === 'twin' ? '' : 'rq__reply'">
             <template v-if="p.kind === 'twin'">
-              <strong>The person shared what their MAIA twin answered them</strong> <span class="rq__muted">{{ new Date(p.at).toLocaleString() }}</span>
+              <strong>{{ p.records ? 'The person shared records from their file' : 'The person shared what their MAIA twin answered them' }}</strong> <span class="rq__muted">{{ new Date(p.at).toLocaleString() }}</span>
               <p class="rq__question">“{{ p.question }}”</p>
-              <div v-if="p.answer" v-html="answerToHtml(p.answer)"></div>
-              <div v-else class="rq__muted">Its answer was shown when it was written. Their MAIA keeps no copy.</div>
-              <p v-if="p.answer" class="rq__muted">An AI wrote this from their whole record.</p>
+              <template v-if="p.records">
+                <div v-for="r in p.records" :key="r.datatype"><strong>{{ r.label }}</strong> ({{ r.count }})<div v-html="answerToHtml(r.text)"></div></div>
+                <p class="rq__muted">Copied from their records, not written by AI.</p>
+              </template>
+              <template v-else>
+                <div v-if="p.answer" v-html="answerToHtml(p.answer)"></div>
+                <div v-else class="rq__muted">Its answer was shown when it was written. Their MAIA keeps no copy.</div>
+                <p v-if="p.answer" class="rq__muted">Written by AI from their whole record. Check it against the records before relying on it.</p>
+              </template>
             </template>
             <template v-else>
               <strong>The person wrote</strong> <span class="rq__muted">{{ new Date(p.at).toLocaleString() }}</span>
