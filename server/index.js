@@ -11,7 +11,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { readFileSync, existsSync, readdirSync } from 'fs';
+import { readFileSync, existsSync, readdirSync, statSync } from 'fs';
 import { createHmac, createPrivateKey, randomBytes, sign as edSign } from 'crypto';
 import * as emailVerification from './emailVerification.js';
 
@@ -24,7 +24,7 @@ import { moveObjectWithVerify } from './utils/spaces-move.js';
 import { deleteObjectWithLog , asciiSafeMetadata } from './utils/spaces-ops.js';
 import { applyPseudonymMapping, seedPseudonymMappingFromSummary, seedMissingNames, extractSummaryNames, looksLikePersonName, hashName } from './privacyFilter.js';
 import { setupCreditRoutes } from './credits.js';
-import { staticCacheControl } from './utils/static-cache.js';
+import { staticCacheControl, revalidationHeaders, isContentHashed } from './utils/static-cache.js';
 import { ChatClient } from '../lib/chat-client/index.js';
 import { findUserAgent, getOrCreateAgentApiKey } from './utils/agent-helper.js';
 import { getClinicalPrompt } from './utils/clinical-prompts.js';
@@ -15539,7 +15539,7 @@ if (isProduction) {
     if (existsSync(privacyPath)) {
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=3600'); // Cache for 1 hour
-      res.sendFile(privacyPath, (err) => {
+      res.sendFile(privacyPath, { headers: revalidationHeaders(statSync(privacyPath)) }, (err) => {
         if (err) {
           console.error(`❌ [PRIVACY] Error serving Privacy.md:`, err);
           res.status(500).send('Error loading privacy policy');
@@ -15560,13 +15560,18 @@ if (isProduction) {
     maxAge: '1y', // base value — setHeaders below overrides per file class
     etag: true,
     fallthrough: true, // Allow fallthrough to catch-all for SPA routes
-    setHeaders: (res, filePath) => {
+    setHeaders: (res, filePath, stat) => {
       // Per-file-class policy (server/utils/static-cache.js): 1y+immutable
       // ONLY for content-hashed /assets/, no-cache for every .html, and a
       // short TTL for unhashed public/ files (page.html-style documents,
       // pdf.worker.min.js, posted PDFs) that previously cached for a year
       // under never-changing names.
       res.setHeader('Cache-Control', staticCacheControl(filePath));
+      // Unhashed files: validators that change with each deploy (send keeps
+      // headers set here), or a browser keeps the old index.html.
+      if (!isContentHashed(filePath)) {
+        for (const [k, v] of Object.entries(revalidationHeaders(stat))) res.setHeader(k, v);
+      }
     }
   }));
   
@@ -15596,7 +15601,7 @@ if (isProduction) {
         // sent NO Cache-Control at all.
         console.log(`📦 [CATCH-ALL] Serving static asset: ${req.path}`);
         res.setHeader('Cache-Control', staticCacheControl(filePath));
-        return res.sendFile(filePath);
+        return res.sendFile(filePath, isContentHashed(filePath) ? {} : { headers: revalidationHeaders(statSync(filePath)) });
       } else {
         // File doesn't exist - return 404 with text/plain so browsers don't treat it as HTML
         // (Express's .send() defaults to text/html, which causes "disallowed MIME type" in Firefox for script loads)
@@ -15612,7 +15617,7 @@ if (isProduction) {
     // that references old chunk hashes (which 404 after redeploy → blank page).
     res.setHeader('Cache-Control', 'no-cache');
     console.log(`📄 [CATCH-ALL] Serving index.html for: ${req.path}`);
-    res.sendFile(indexPath, (err) => {
+    res.sendFile(indexPath, { headers: revalidationHeaders(statSync(indexPath)) }, (err) => {
       if (err) {
         console.error(`❌ [CATCH-ALL] Error serving index.html from ${indexPath}:`, err);
         console.error(`❌ [CATCH-ALL] Error details:`, err.message);
