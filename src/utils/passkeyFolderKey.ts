@@ -12,7 +12,7 @@
  * A passkey without PRF (some hardware keys) simply can't carry it.
  */
 import { getFolderPrivateJwk, keepFolderKeyInBrowser, type PrivateJwk } from './folderKey';
-import { startAuthentication, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
+import { startAuthentication, type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 
 /** The PRF input: fixed, so the passkey gives the same secret every time. */
 const PRF_INPUT = new TextEncoder().encode('maia-folder-key-wrap-v1');
@@ -25,6 +25,13 @@ const fromB64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replac
 export function withPrf(optionsJSON: PublicKeyCredentialRequestOptionsJSON): PublicKeyCredentialRequestOptionsJSON {
   const extensions = { ...(optionsJSON.extensions || {}), prf: { eval: { first: PRF_INPUT } } };
   return { ...optionsJSON, extensions: extensions as PublicKeyCredentialRequestOptionsJSON['extensions'] };
+}
+
+/** The same, when the passkey is made: some passkeys (Apple Passwords
+ *  from iOS 18.4) give the secret at once; others only at the next sign-in. */
+export function withPrfAtCreation(optionsJSON: PublicKeyCredentialCreationOptionsJSON): PublicKeyCredentialCreationOptionsJSON {
+  const extensions = { ...(optionsJSON.extensions || {}), prf: { eval: { first: PRF_INPUT } } };
+  return { ...optionsJSON, extensions: extensions as PublicKeyCredentialCreationOptionsJSON['extensions'] };
 }
 
 /**

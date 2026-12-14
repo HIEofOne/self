@@ -10,7 +10,8 @@ import { findUserAgent } from '../utils/agent-helper.js';
 import { getProjectIdForGenAI } from '../utils/project-config.js';
 import { getDoRegion } from '../utils/new-agent-config.js';
 import { resolveSecondaryModel } from '../utils/secondary-models.js';
-import { isVerified as isEmailVerified } from '../emailVerification.js';
+import { randomBytes } from 'crypto';
+import { isVerified as isEmailVerified, statusOf as emailTokenStatus } from '../emailVerification.js';
 import { mayCreatePrimaryAgent, getEdition, isGroupOnlyHost } from '../edition.js';
 
 // Wizard-done workflow stages (mirrors WIZARD_DONE_STAGES in
@@ -1264,10 +1265,23 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
   // seen this MAIA): the browser offers the passkeys it has for this site,
   // and the chosen passkey's user handle, `<userId>@<host>`, names the
   // account. The challenge waits in the session, used once.
+  // A signed-out browser has no session the store will keep (it keeps only
+  // sessions with an account), so the challenge also waits here, under a
+  // token the page sends back (header X-Maia-Discover-Token). Per process,
+  // like email codes; five minutes, used once.
+  const discoverChallenges = new Map();
+  const DISCOVER_TTL_MS = 5 * 60 * 1000;
   app.post('/api/passkey/discover', async (req, res) => {
     try {
       const options = await passkeyService.generateDiscoverableOptions();
-      req.session.passkeyDiscover = { challenge: options.challenge, at: Date.now() };
+      const at = Date.now();
+      // A session that is kept (an account's, or a clinician's) also holds it.
+      if (req.session && (req.session.userId || req.session.clinicianId)) req.session.passkeyDiscover = { challenge: options.challenge, at };
+      for (const [t, v] of discoverChallenges) if (at - v.at > DISCOVER_TTL_MS) discoverChallenges.delete(t);
+      if (discoverChallenges.size >= 10000) discoverChallenges.delete(discoverChallenges.keys().next().value);
+      const token = randomBytes(16).toString('hex');
+      discoverChallenges.set(token, { challenge: options.challenge, at });
+      res.set('X-Maia-Discover-Token', token);
       res.json(options);
     } catch (error) {
       console.error('Discoverable options error:', error);
@@ -1277,8 +1291,10 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
 
   app.post('/api/passkey/discover-verify', async (req, res) => {
     try {
-      const { response } = req.body || {};
-      const pending = req.session?.passkeyDiscover;
+      const { response, token } = req.body || {};
+      const byToken = typeof token === 'string' ? discoverChallenges.get(token) : null;
+      if (byToken) discoverChallenges.delete(token);
+      const pending = byToken || req.session?.passkeyDiscover;
       if (req.session) delete req.session.passkeyDiscover;
       if (!response?.id || !pending?.challenge || Date.now() - pending.at > 5 * 60 * 1000) {
         return res.status(400).json({ error: 'Start the passkey sign-in again' });
@@ -1792,6 +1808,59 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
         authenticated: false,
         error: error.message || 'Failed to create temporary user'
       });
+    }
+  });
+
+  // Phone-first setup (Documentation/Phone_First_Setup.md §6.1, phase A):
+  // once the email code is right, what this address opens. One MAIA per
+  // verified email here: an address whose MAIA has a passkey signs in to it
+  // (its MAIA ID is told only to whoever just proved the address); one whose
+  // MAIA still has no passkey goes on to make it, in a session for it; any
+  // other starts a new MAIA (POST /api/temporary/start). Personal AS only.
+  const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const accountsForEmail = async (email) => {
+    if (typeof cloudant.findDocuments !== 'function') return [];
+    const found = await cloudant.findDocuments('maia_users', {
+      selector: { email: { $regex: `(?i)^${escapeRegex(email)}$` } },
+      limit: 50
+    }).catch(() => null);
+    const admin = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
+    return (found?.docs || []).filter((u) => u?.userId
+      && String(u.userId).toLowerCase() !== admin
+      && u.emailVerified === true
+      && String(u.email || '').trim().toLowerCase() === email);
+  };
+  const newestFirst = (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+
+  app.post('/api/phone-setup/email', async (req, res, next) => {
+    if (getEdition() !== 'personal-as') return next();
+    if (refuseOnGroupOnlyHost(res)) return;
+    try {
+      const { email, verified } = emailTokenStatus(req.body?.token);
+      if (!verified || !email) {
+        return res.status(403).json({ success: false, error: 'VERIFY_EMAIL', message: 'Verify your email first.' });
+      }
+      const accounts = await accountsForEmail(email);
+      const withPasskey = accounts.filter((u) => u.credentialID).sort(newestFirst);
+      if (withPasskey.length) {
+        return res.json({ success: true, next: 'sign-in', userId: withPasskey[0].userId });
+      }
+      const waiting = accounts.filter((u) => u.temporaryAccount).sort(newestFirst);
+      if (waiting.length) {
+        const u = waiting[0];
+        req.session.userId = u.userId;
+        req.session.username = u.userId;
+        req.session.displayName = u.displayName || u.userId;
+        req.session.isTemporary = true;
+        req.session.authenticatedAt = new Date().toISOString();
+        req.session.expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        setTempCookie(res, u.userId);
+        return res.json({ success: true, next: 'passkey', user: { userId: u.userId, displayName: u.displayName || u.userId, isTemporary: true } });
+      }
+      return res.json({ success: true, next: 'new' });
+    } catch (error) {
+      console.error('[phone-setup] email lookup failed:', error?.message || error);
+      return res.status(500).json({ success: false, error: 'LOOKUP_FAILED' });
     }
   });
 

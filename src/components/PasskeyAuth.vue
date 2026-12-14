@@ -3,10 +3,11 @@
     <!-- Step 1: Choose action -->
     <div v-if="currentStep === 'choose'">
       <q-btn
-        label="Sign in with Passkey"
+        :label="namedUserId ? `Sign in as ${namedUserId}` : 'Sign in with Passkey'"
         color="primary"
         icon="login"
         class="full-width q-mb-xs"
+        :no-caps="!!namedUserId"
         :loading="loading"
         @click="discoverSignIn"
       />
@@ -173,6 +174,7 @@ import { ref, nextTick, watch, onMounted } from 'vue';
 import { startRegistration } from '@simplewebauthn/browser';
 import { startAuthentication, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { withPrf, takePrfSecret, rememberPrfSecret } from '../utils/passkeyFolderKey';
+import { forgetUserId, rememberedUserId } from '../utils/phoneSetup';
 
 const props = defineProps<{
   prefillUserId?: string | null;
@@ -203,11 +205,25 @@ const kbName = ref<string | null>(null);
 // from a click. Every sign-in also asks the passkey for its PRF secret, which
 // carries the folder key to a phone (utils/passkeyFolderKey.ts); it stays in
 // this page and is never sent.
-let discoverOptions: { options: PublicKeyCredentialRequestOptionsJSON; at: number } | null = null;
+// A signed-out browser has no session to keep the challenge in, so the
+// server hands back a token for it (X-Maia-Discover-Token).
+// On a phone (signInOnly) that signed in before, the button names that MAIA's
+// passkey instead, so every password manager answers (Google Password Manager
+// on an iPhone does only then; Phone_First_Setup.md §6.1).
+const namedUserId = ref<string | null>(props.signInOnly ? rememberedUserId() : null);
+let discoverOptions: { options: PublicKeyCredentialRequestOptionsJSON; token: string | null; userId: string | null; at: number } | null = null;
 const prefetchDiscover = async () => {
   try {
+    if (namedUserId.value) {
+      const n = await fetch('/api/passkey/authenticate', {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: namedUserId.value })
+      });
+      if (n.ok) { discoverOptions = { options: await n.json(), token: null, userId: namedUserId.value, at: Date.now() }; return; }
+      if (n.status === 404) { forgetUserId(); namedUserId.value = null; }
+    }
     const r = await fetch('/api/passkey/discover', { method: 'POST', credentials: 'include' });
-    if (r.ok) discoverOptions = { options: await r.json(), at: Date.now() };
+    if (r.ok) discoverOptions = { options: await r.json(), token: r.headers.get('X-Maia-Discover-Token'), userId: null, at: Date.now() };
   } catch { /* fetched again on click */ }
 };
 onMounted(() => { if (!props.prefillUserId) void prefetchDiscover(); });
@@ -218,19 +234,23 @@ const discoverSignIn = async () => {
   try {
     if (!discoverOptions || Date.now() - discoverOptions.at > 4 * 60 * 1000) await prefetchDiscover();
     if (!discoverOptions) throw new Error('Could not start passkey sign-in. Check your connection and try again.');
-    const { options } = discoverOptions;
+    const { options, token, userId: named } = discoverOptions;
     discoverOptions = null;
     let assertion;
     try {
       assertion = await startAuthentication({ optionsJSON: withPrf(options) });
     } catch (waErr: any) {
-      if (waErr?.name === 'NotAllowedError') throw new Error('The passkey prompt was closed, or this device has no passkey for MAIA. Try again, or use your MAIA ID.');
+      if (waErr?.name === 'NotAllowedError') {
+        // Perhaps not this device's MAIA after all: the next tap asks for any passkey.
+        if (named) namedUserId.value = null;
+        throw new Error('The passkey prompt was closed, or this device has no passkey for MAIA. Try again, or use your MAIA ID.');
+      }
       throw waErr;
     }
     const secret = takePrfSecret(assertion as unknown as { clientExtensionResults?: Record<string, unknown> });
-    const r = await fetch('/api/passkey/discover-verify', {
+    const r = await fetch(named ? '/api/passkey/authenticate-verify' : '/api/passkey/discover-verify', {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ response: assertion })
+      body: JSON.stringify(named ? { userId: named, response: assertion } : { response: assertion, token })
     });
     const result = await r.json().catch(() => ({}));
     if (!r.ok || !result.success) throw new Error(result.error || 'Sign-in failed');

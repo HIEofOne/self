@@ -67,23 +67,28 @@ describe('signing in with a passkey alone', () => {
   });
   const assertion = (id, handle, signature = 'good') => ({ id, rawId: id, type: 'public-key', response: { userHandle: handle ? b64u(handle) : undefined, signature } });
 
+  // The challenge waits under the token the page sends back: the real session
+  // store keeps no session before sign-in (tests/backend/phone-setup.test.js).
+  const discover = async (agent) => (await agent.post('/api/passkey/discover')).headers['x-maia-discover-token'];
+
   it('the chosen passkey names the account; the challenge is used once', async () => {
     const agent = request.agent(server);
     const opts = await agent.post('/api/passkey/discover');
     expect(opts.body).toMatchObject({ challenge: 'chal-1' });
     expect(opts.body.allowCredentials).toBeUndefined();
-    const ok = await agent.post('/api/passkey/discover-verify').send({ response: assertion('cred-ann', 'ann01@maia.agropper.xyz') });
+    const token = opts.headers['x-maia-discover-token'];
+    const ok = await agent.post('/api/passkey/discover-verify').send({ response: assertion('cred-ann', 'ann01@maia.agropper.xyz'), token });
     expect(ok.status).toBe(200);
     expect(ok.body.user).toMatchObject({ userId: 'ann01', displayName: 'Ann' });
     expect((await cloudant.getDocument('maia_users', 'ann01')).counter).toBe(2);
-    const again = await agent.post('/api/passkey/discover-verify').send({ response: assertion('cred-ann', 'ann01@maia.agropper.xyz') });
+    const again = await agent.post('/api/passkey/discover-verify').send({ response: assertion('cred-ann', 'ann01@maia.agropper.xyz'), token });
     expect(again.status).toBe(400);
   });
 
   it('an older passkey with a bare handle is found by its id', async () => {
     const agent = request.agent(server);
-    await agent.post('/api/passkey/discover');
-    const ok = await agent.post('/api/passkey/discover-verify').send({ response: assertion('cred-bo', null) });
+    const token = await discover(agent);
+    const ok = await agent.post('/api/passkey/discover-verify').send({ response: assertion('cred-bo', null), token });
     expect(ok.body.user?.userId).toBe('bo02');
   });
 
@@ -94,10 +99,10 @@ describe('signing in with a passkey alone', () => {
       [assertion('cred-ann', 'ann01@maia.agropper.xyz', 'bad'), 400]
     ]) {
       const agent = request.agent(server);
-      await agent.post('/api/passkey/discover');
-      expect((await agent.post('/api/passkey/discover-verify').send({ response: a })).status).toBe(status);
+      const token = await discover(agent);
+      expect((await agent.post('/api/passkey/discover-verify').send({ response: a, token })).status).toBe(status);
     }
-    // No challenge in this session: start again.
+    // No token: start again.
     expect((await request(server).post('/api/passkey/discover-verify').send({ response: assertion('cred-ann', 'ann01@maia.agropper.xyz') })).status).toBe(400);
   });
 });
