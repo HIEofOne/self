@@ -96,7 +96,8 @@ const ruleFor = (req, scopes, party, { invited }) => normalizeCard({
 
 /**
  * v5: the rule that lets this one requester ask MAIA anything, answered
- * from the whole record (policies.js isAskAnything). Offered on a question
+ * from the whole record (policies.js isAskAnything); from v7 it lets them
+ * read the records too (anythingReads). Offered on a question or a read
  * whose requester signed with a key, the only way MAIA knows them again.
  */
 const anythingFor = (req, alias, { invited }) => normalizeCard({
@@ -216,9 +217,9 @@ export function explainDecision(cards, req, opts = {}, names = {}) {
       // A rule with no identity check covers everyone who finds the request link.
       add('class', CLASS_WORDS[req.signature] || 'requesters like this one', { type: 'anyone' }, req.signature === 'unverified' ? { broad: true } : {});
     }
-    if (req.action === 'ask' && req.party?.thumbprint) {
+    if (req.action !== 'add' && req.party?.thumbprint) {
       const card = anythingFor(req, names.requester || '', { invited });
-      if (card) options.push({ kind: 'rule', who: 'requester', anything: true, label: `Let ${names.requester || 'this requester'} ask MAIA anything`, card, sentence: card.authoredSentence });
+      if (card) options.push({ kind: 'rule', who: 'requester', anything: true, label: `Let ${names.requester || 'this requester'} see my records and ask MAIA anything`, card, sentence: card.authoredSentence });
     }
   }
   if (allowed.length && allowed.length < byRules.parts.length) {

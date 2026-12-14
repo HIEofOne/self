@@ -409,7 +409,8 @@ export async function withdraw(r: SavedRequest): Promise<SavedRequest> {
 export interface AnswerRecords { datatype: string; label: string; count: number; text: string }
 export interface PatientEntry {
   at: string; thread?: string; text?: string;
-  kind?: 'twin'; question?: string; answer?: string | null;
+  /** A twin's answer: written by a model (`answer`, `generated: true`), or the records themselves (`records`, spec §3.2.4). */
+  kind?: 'twin'; question?: string; answer?: string | null; records?: AnswerRecords[]; generated?: boolean;
   form?: 'identified' | 'pseudonymized';
 }
 export interface Answer {

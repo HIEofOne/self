@@ -118,12 +118,23 @@ export async function entryClosed(cloudant, grant, now = Date.now()) {
  * released. On a request already shared, it is added to what the requester
  * reads. → { ok: true, grant, decided } or { ok: false, error } (entryClosed).
  */
+/** A part of a records read (records.js readDatatype), as it is kept on an entry. */
+const keptPart = (p) => ({
+  datatype: String(p?.datatype || ''), label: String(p?.label || ''), form: p?.form === 'identified' ? 'identified' : 'pseudonymized',
+  count: Number.isFinite(p?.count) ? p.count : 0, text: String(p?.text || ''), ...(Number.isFinite(p?.undated) ? { undated: p.undated } : {})
+});
+
 export async function addPatientEntry(cloudant, grantHandle, entry, { now = Date.now() } = {}) {
   const at = new Date(now).toISOString();
   const closed = await entryClosed(cloudant, await getDoc(cloudant, `gr_${grantHandle}`), now);
   if (closed) return { ok: false, error: closed };
+  // A twin's answer is written by a model (`answer`), or is the records themselves (`records`, spec §3.2.4).
   const saved = entry.kind === 'twin'
-    ? { at, kind: 'twin', question: String(entry.question || ''), answer: String(entry.answer || ''), form: entry.form === 'identified' ? 'identified' : 'pseudonymized' }
+    ? {
+      at, kind: 'twin', question: String(entry.question || ''),
+      ...(Array.isArray(entry.records) ? { records: entry.records.map(keptPart) } : { answer: String(entry.answer || '') }),
+      form: entry.form === 'identified' ? 'identified' : 'pseudonymized'
+    }
     : { at, text: String(entry.text || '') };
   if (entry.thread) saved.thread = entry.thread;
   let out = { ok: false, error: 'NOT_OPEN' };

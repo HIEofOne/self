@@ -33,6 +33,17 @@ export const draftWords = (d: { action: string; datatypes: string[]; period?: { 
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
+/**
+ * The summary's citations of the source file ("[File 1 p.96]", or several pages
+ * in one bracket) as the phones show them: "(p. 96)", a page they can open.
+ * Another file's citations stay as written: the phones open File 1 only.
+ */
+export const compactCitations = (text: string) => (text || '').replace(/\s*\[(File 1\b[^\]]*)\]/g, (m, inner: string) => {
+  const pages = [...inner.matchAll(/\bp\.\s?(\d{1,5})\b/g)].map((x) => x[1]);
+  if (!pages.length || /File\s+(?!1\b)\d+/.test(inner)) return m;
+  return ` (${pages.map((n) => `p. ${n}`).join(', ')})`;
+});
+
 /** The summary is Markdown-ish text. Escape everything first, then allow
  *  bold and headings only: nothing from an answer is ever markup. */
 export const answerToHtml = (text: string) => escapeHtml(text || '')

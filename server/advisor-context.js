@@ -56,6 +56,8 @@ const citationRules = (userDoc) => {
     'for example [File 1 p.42], with the page where the fact appears: the page of a record you',
     'found by search, or the page the summary already cites. If you don\'t know the page, write',
     '[File N] with no page. Never write a raw filename, a question mark or a guessed page.',
+    'When you repeat the summary or any part of it, keep each of its [File N p.<page>] citations',
+    'next to the fact it supports: never drop or change them.',
     `FILES: ${files.map((f, i) => `File ${i + 1} = ${f.fileName}`).join('; ')}`,
     ''
   ];

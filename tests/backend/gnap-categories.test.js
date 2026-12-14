@@ -641,8 +641,10 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(JSON.stringify(r.body)).not.toMatch(/rule|Conditions|cover|explain/i);
     const row = (await requests())[0];
     expect(row.explain.reasons).toEqual([{ code: 'partly-covered', sentence: 'Your rules already cover Conditions, but not Lab Results.' }]);
-    expect(row.explain.options.map((o) => o.kind)).toEqual(['once', 'rule', 'less', 'not-now']);
-    const [once, rule, less] = row.explain.options;
+    expect(row.explain.options.map((o) => o.kind)).toEqual(['once', 'rule', 'rule', 'less', 'not-now']);
+    const [once, rule, anything, less] = row.explain.options;
+    // v7: a read from a requester who signed offers letting them read the records and ask anything too.
+    expect(anything).toMatchObject({ anything: true, label: 'Let Dr. Test see my records and ask MAIA anything' });
     expect(once.label).toBe('Share once');
     expect(rule).toMatchObject({ label: 'Always share Lab Results with anyone, with no identity check', broad: true });
     expect(rule.card.elements).toMatchObject({ scope: 'categories', categories: ['lab-results'], filtered: true, signature: 'unverified' });
@@ -858,7 +860,7 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(sent.status).toBe(200);
     expect(sent.body).toEqual({
       success: true,
-      entry: { at: expect.any(String), question: 'Should we reduce my levothyroxine?', answer: PRIVATE_ANSWER, model: 'patients-own-model', thread: 'side-talk-01' }
+      entry: { at: expect.any(String), question: 'Should we reduce my levothyroxine?', answer: PRIVATE_ANSWER, model: 'patients-own-model', generated: true, thread: 'side-talk-01' }
     });
     // A private chat turn: the patient's own AI, told where the question was asked, and no rule or category model asked.
     expect(privatelyAsked).toHaveLength(1);
@@ -889,7 +891,7 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(got.body).toMatchObject({ type: 'reply' });
     expect(got.body.replies).toEqual([{
       at: new Date(clock).toISOString(), thread: 'side-talk-01', kind: 'twin', question: 'Should we reduce my levothyroxine?',
-      answer: PRIVATE_ANSWER.replace('Dana Okafor', 'Riley22 Merritt41'), form: 'pseudonymized'
+      answer: PRIVATE_ANSWER.replace('Dana Okafor', 'Riley22 Merritt41'), generated: true, form: 'pseudonymized'
     }]);
     expect(got.body.attribution).toMatch(/the patient asked it a question and chose to share the answer: an AI wrote those answers from the patient's whole record, with names replaced/);
     expect(JSON.stringify(got.body)).not.toMatch(/Dana Okafor|lower dose/);
@@ -900,13 +902,43 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect((await viewOf(row)).body.view.response.replies[0].answer).toBe(got.body.replies[0].answer);
   });
 
+  it('the patient asking for records gets the records themselves, under their own policy; no model writes them, and sharing them shares records (spec §3.2.4)', async () => {
+    const c = newClient();
+    const r = await ask(c, { actions: ['ask'], datatypes: ['medication-records'], question: 'Is she still on levothyroxine?' });
+    const row = (await requests())[0];
+    const sent = await ownAsk(row, 'Show me my patient summary', { thread: 'visit-read-01' });
+    expect(sent.status).toBe(200);
+    // The verified summary, copied with real names: no private AI asked, nothing generated.
+    expect(sent.body.entry).toMatchObject({
+      question: 'Show me my patient summary', generated: false, unavailable: [], thread: 'visit-read-01',
+      access: { action: 'read', datatypes: ['patient-summary'] },
+      records: [{ datatype: 'patient-summary', form: 'identified', count: 1, text: VERIFIED }]
+    });
+    expect(sent.body.entry.answer).toBeUndefined();
+    expect(privatelyAsked).toHaveLength(0);
+    expect(asked).toHaveLength(0);
+    // A question still goes to the private AI, marked as generated.
+    expect((await ownAsk(row, 'Should we lower my levothyroxine?')).body.entry).toMatchObject({ answer: PRIVATE_ANSWER, generated: true });
+    expect(privatelyAsked).toHaveLength(1);
+    // Shared, the requester receives the records read again in their own form (names replaced), marked as copied.
+    const shared = await shareAsk(row, sent.body.entry.at, true);
+    expect(shared.body).toMatchObject({ success: true, status: 'accepted', replyOnly: true });
+    const got = (await read(c, (await cont(c, r.body.continue)).body.access_token)).body;
+    expect(got.replies).toEqual([{
+      at: expect.any(String), thread: 'visit-read-01', kind: 'twin', question: 'Show me my patient summary', generated: false, form: 'pseudonymized',
+      records: [{ datatype: 'patient-summary', label: 'Patient Summary', form: 'pseudonymized', count: 1, text: FILTERED }]
+    }]);
+    expect(got.attribution).toMatch(/copied from their file and not written by AI, with names replaced/);
+    expect(JSON.stringify(got)).not.toMatch(/Pat Doe|Dana Okafor/);
+  });
+
   it('a question the patient said aloud is asked privately as a typed one is, and names its statement', async () => {
     const c = newClient();
     await ask(c, { actions: ['ask'], datatypes: ['medication-records'], question: 'Is she still on levothyroxine?' });
     const row = (await requests())[0];
     const sent = await ownAsk(row, 'What is my TSH?', { thread: 'visit-said-01', said: 's2' });
     expect(sent.status).toBe(200);
-    expect(sent.body.entry).toEqual({ at: expect.any(String), question: 'What is my TSH?', answer: PRIVATE_ANSWER, model: 'patients-own-model', thread: 'visit-said-01', said: 's2' });
+    expect(sent.body.entry).toEqual({ at: expect.any(String), question: 'What is my TSH?', answer: PRIVATE_ANSWER, model: 'patients-own-model', generated: true, thread: 'visit-said-01', said: 's2' });
     expect(privatelyAsked).toHaveLength(1);
     expect(privatelyAsked[0]).toMatchObject({ audience: 'patient', question: 'What is my TSH?' });
     // Only the patient's own row has it; the requester's request still waits.
@@ -936,7 +968,8 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     expect(Object.keys(got).sort()).toEqual(Object.keys(example).sort());
     expect(got.type).toBe(example.type);
     expect(got.replies.map((e) => Object.keys(e).sort())).toEqual(example.replies.map((e) => Object.keys(e).sort()));
-    expect(got.replies[1]).toMatchObject({ kind: 'twin', question: twin.question, answer: twin.answer, form: twin.form });
+    expect(got.replies[1]).toMatchObject({ kind: 'twin', question: twin.question, answer: twin.answer, generated: twin.generated, form: twin.form });
+    expect(twin.generated).toBe(true);
     expect(got.attribution).toBe(example.attribution);
   });
 
@@ -987,8 +1020,8 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     const first = await ask(c, question);
     expect(first.body.access_token).toBeUndefined();
     const offer = (await requests())[0].explain.options.find((o) => o.anything);
-    expect(offer).toMatchObject({ kind: 'rule', label: 'Let Dr. Test ask MAIA anything' });
-    expect(offer.sentence).toBe('Dr. Test (from the device they asked from) may ask MAIA anything about my record for any purpose, with names replaced.');
+    expect(offer).toMatchObject({ kind: 'rule', label: 'Let Dr. Test see my records and ask MAIA anything' });
+    expect(offer.sentence).toBe('Dr. Test (from the device they asked from) may read my records and ask MAIA anything about them for any purpose, with names replaced.');
     setCards([{ ...offer.card, id: 'any1', confirmedAt: '2026-12-12T00:00:00Z' }]);
     // When the private AI fails, the read says so, and so do both phones; the next read tries again.
     privately = async () => { throw new Error('model down'); };

@@ -4065,8 +4065,9 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
   };
 
   // The patient asks their MAIA twin ("Ask MAIA", Blinded_Notary_Spec.md
-  // §3.2.3): a private chat turn with their own private AI and their whole
-  // record; no rule is consulted, because the patient is not a requester.
+  // §3.2.3, §3.2.4), under their own policy: words that ask for records are
+  // answered with the records themselves; a question, by a private chat turn
+  // with their own private AI and their whole record.
   // Only the patient sees the answer. It is kept on their own request row
   // (`twinAsks`) until they share it (…/ask/share) or keep it private.
   app.post('/api/user-groups/requests/:id/ask', async (req, res) => {
@@ -4087,7 +4088,11 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
       const out = typeof gnapHooks.patientAsk === 'function'
         ? await gnapHooks.patientAsk({ userDoc, text: input.text, ...twinContext(reqDoc, input.thread) }) : { ok: false, error: 'NO_ANSWERS' };
       if (!out.ok) return res.status(out.error === 'NO_AGENT' ? 409 : 503).json({ success: false, error: out.error });
-      const entry = { at: new Date().toISOString(), question: input.text, answer: out.text, model: out.model, ...(input.thread ? { thread: input.thread } : {}), ...(said ? { said } : {}) };
+      // The records themselves (a read, under the patient's own policy), or a model's answer (spec §3.2.4).
+      const answered = Array.isArray(out.records)
+        ? { records: out.records, unavailable: out.unavailable || [], access: out.access, generated: false }
+        : { answer: out.text, model: out.model, generated: true };
+      const entry = { at: new Date().toISOString(), question: input.text, ...answered, ...(input.thread ? { thread: input.thread } : {}), ...(said ? { said } : {}) };
       // Saved on a fresh copy: the model call took a while.
       const latest = await cloudant.getDocument(AS_REQUESTS_DB, reqDoc._id).catch(() => reqDoc);
       latest.twinAsks = [...(Array.isArray(latest.twinAsks) ? latest.twinAsks : []), entry];
@@ -4125,7 +4130,9 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
       const found = await openForEntry(req, userId);
       if (found.error) return res.status(found.status).json({ success: false, error: found.error });
       const out = typeof gnapHooks.patientShare === 'function'
-        ? await gnapHooks.patientShare(reqDoc.gnapGrant, { question: entry.question, answer: entry.answer, thread: entry.thread || null }) : { ok: false, error: 'NOT_OPEN' };
+        ? await gnapHooks.patientShare(reqDoc.gnapGrant, {
+          question: entry.question, ...(Array.isArray(entry.records) ? { access: entry.access } : { answer: entry.answer }), thread: entry.thread || null
+        }) : { ok: false, error: 'NOT_OPEN' };
       if (!out.ok) return res.status(409).json({ success: false, error: out.error });
       entry.sharedAt = out.entry.at;
       entry.form = out.entry.form;
