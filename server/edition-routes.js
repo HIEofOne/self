@@ -75,6 +75,7 @@ export const ROUTE_FEATURES = Object.freeze({
   'POST /api/passkey/discover': 'account',
   'POST /api/passkey/discover-verify': 'account',
   'GET /api/temporary/suggested-id': 'account',
+  'POST /api/phone-setup/email': 'account',
   'POST /api/temporary/start': 'account',
   'POST /api/temporary/restore': 'account',
   'POST /api/account/recreate': 'account',

@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **proposal, v0.2 (2026-12-14). No code yet.**
+Status: **v0.4 (2026-12-14). Phase A built (§7); decisions D1–D7 made (§8); B–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -40,14 +40,15 @@ record of it, which nobody else can read.
 6. **No readable patient information by email or on the card.** The Wallet
    card and the new-account email carry the MAIA ID, never the patient's
    name or health details. The doctor's record reaches them sealed.
-7. **The current welcome page stays**, unchanged, as "About MAIA" behind ☰,
-   and so does the folder-first setup on a computer.
+7. **The current welcome page stays the landing page** (decision D5), on
+   computers and phones, with one prominent **Get Started** that opens S1
+   (at `/start`). The folder-first setup on a computer is one tap below it.
 
 ## 3. The journey
 
 | # | Who | Does | Screen | Runs on the server |
 |---|---|---|---|---|
-| 1 | Patient | Opens test.agropper.xyz on the iPhone | S1 Welcome | |
+| 1 | Patient | Opens test.agropper.xyz on the iPhone, taps **Get Started** | landing → S1 Welcome | |
 | 2 | Patient | Types their email, taps **New account** | S1 → S2 | a 6-digit code is emailed |
 | 3 | Patient | Types the code, taps **Set passkey** | S2 | account created; private AI starts deploying |
 | 4 | Patient | Face ID or Touch ID; iOS asks where to save the passkey | system sheet | passkey saved; folder key made and wrapped |
@@ -107,8 +108,8 @@ Notes:
   On a device that has signed in before, MAIA remembers the MAIA ID and
   names the passkey, so Google Password Manager passkeys appear too (issue 71).
   On a new device, *Use my email instead* sends a code, then names the passkey.
-  An email that already has a MAIA goes on to S2 like any other; the email
-  it receives says so and links to sign in (§6.1).
+  An email that already has a MAIA goes on to S2 like any other; once the
+  code is right, S2 says so and signs in with that MAIA's passkey (§6.1).
 - **S2**: typing the sixth digit checks the code and fetches the passkey
   options at once, so **Set passkey** calls the passkey API inside the tap.
 - **S4**: *Open Health* uses the Health app's URL scheme, which Apple doesn't
@@ -132,10 +133,10 @@ Notes:
 
 ### Menus (☰)
 
-Before sign-in: **Sign in** · **About MAIA** (today's welcome page, at
-`/about`) · **Set up with a folder on a computer** (today's flow) · **Ask
-Claude about MAIA** · **How requests travel** (the two maps) · **Community
-forum**.
+Before sign-in: **Sign in** · **About MAIA** (the landing page, `/`) ·
+**Set up with a folder on a computer** (today's flow: on a computer it opens
+there, `/?setup=folder`; on a phone it says how) · **Ask Claude about MAIA**
+· **How requests travel** · **Community forum**.
 
 The patient, signed in on the phone: **Conversations** (the encounter
 screen) · **Show my QR code** · **My doctors** (stop one) · **Patient
@@ -171,13 +172,32 @@ attachment) · **Sign out**.
 ## 6. Design by area
 
 ### 6.1 Account and email
-S1 posts the email; the server sends a code whether or not the address
-already has a MAIA on this host, and the email for an existing one says
-"you already have a MAIA — sign in", so the screen doesn't reveal which
-addresses have accounts. S2 checks the code, then creates the account with
-a generated MAIA ID, as `/api/temporary/start` does now with a verified
-email. Limits: codes per address and per IP address per hour, and new
-accounts per IP address per day, because each account deploys a private AI.
+S1 posts the email; the server sends the same code whether or not the
+address already has a MAIA on this host, so S1 doesn't reveal which
+addresses have accounts. Once the code is right, `POST /api/phone-setup/email`
+says what the address opens (one MAIA per verified email, decision D4):
+- a MAIA with a passkey: S2 becomes **Welcome back**, names its MAIA ID (told
+  only to whoever just proved the address) and signs in with that passkey;
+  this is *Use my email instead* on a new device;
+- a MAIA still waiting for its passkey: this browser is signed in to it and
+  goes on to make the passkey;
+- otherwise a new MAIA, with a generated MAIA ID, by `/api/temporary/start`
+  as today.
+
+Only accounts whose email is verified count, and never the admin's. Limits
+(not built yet, open issue 6): codes per address and per IP address per hour,
+and new accounts per IP address per day, because each account deploys a
+private AI. Today a code can be re-sent every 30 seconds per address.
+
+**Sign in without the email.** S1's *Sign in* opens the passkey sheet. A
+device that signed in before remembers the MAIA ID (`localStorage`
+`maia_last_user_id`, not a secret: it is in the passkey) and names that
+passkey; any other device asks for any passkey for the site
+(`/api/passkey/discover`). The server's session store keeps no session
+before sign-in, so the challenge for that second kind waits under a token
+the page sends back (`X-Maia-Discover-Token`, five minutes, used once).
+Before phase A it waited in a session that was never stored, so passkey-only
+sign-in from a signed-out browser could not finish.
 
 ### 6.2 The patient's passkey and folder key
 **Set passkey** calls `navigator.credentials.create` with the options already
@@ -186,7 +206,10 @@ passkey; Apple Passwords is the one we test first (PRF works there from iOS
 18.4; it fails over the cross-device QR on some versions). After creation
 the browser makes the folder key (X25519, as today), keeps it in IndexedDB,
 and stores the PRF-wrapped copy on the server. If the passkey gave no PRF
-result at creation, the next sign-in does it.
+result at creation, the next sign-in does it. Every sign-in on S1 or S2 uses
+its PRF secret the same way: it stores the copy, or opens it into a browser
+that has no key. A key the server already has from elsewhere is never
+replaced by a phone.
 
 The folder key is not used for requests or their answers. It seals what
 arrives for the patient while they are away, so the host keeps it but can't
@@ -334,13 +357,26 @@ it. The rest of the copy doesn't depend on it.
 
 | Phase | What | Depends on |
 |---|---|---|
-| A | S1, S2, the patient's passkey with PRF, folder key at sign-up, ☰ with About MAIA at `/about`, remembered MAIA ID, *Use my email instead* | — |
+| A ✓ | **Get Started** on the landing page, S1, S2, the patient's passkey with PRF, folder key at sign-up, ☰, remembered MAIA ID, *Use my email instead* | — |
 | B | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
 | C | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
 | D | The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
 | E | S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
 | F | C1: the computer, copy into an empty folder, folder key from PRF or by QR | A, B |
 | G | *Something's wrong* revises the draft | B |
+
+**Phase A as built** (`src/components/setup/PhoneWelcome.vue`,
+`src/utils/phoneSetup.ts`, `POST /api/phone-setup/email`): in the Personal AS
+edition the landing page, on computers and phones, has **Get Started** under
+its title, which opens S1 at `/start` (back returns to the landing page). On a
+computer the folder-first form is folded under "Or set up with a folder on
+this computer" (its button now reads SET UP WITH A FOLDER); a computer that
+already knows a MAIA folder shows that MAIA's sign-in instead of Get Started.
+On a phone, "Open your MAIA" (sign-in with a passkey) stays below; on a
+phone that signed in before, its button also reads "Sign in as <MAIA ID>"
+and names that passkey. After the
+passkey a new MAIA opens the full MAIA's setup list, as before, until phase B
+adds S4–S7.
 
 A, B, C and D make the whole demo on two phones, with the QR code on screen;
 E can be built alongside once the certificate exists. Each phase is its own
@@ -349,20 +385,30 @@ real iPhones in Safari and Chrome before merging.
 
 ## 8. Decisions
 
-- **D1 "Choose wallet" (step 4).** Read here as the iOS sheet asking where to
-  save the passkey (Apple Passwords, Chrome, another manager). If it meant
-  the Apple Wallet card, that is S3.
-- **D2 Let them in only after a verified email** (recommended: the patient
-  sees the address, and the doctor's record needs it) or also without.
-- **D3 Who holds the Apple Developer membership** and the Pass Type ID
-  (HIE of One?), and the card's name and colors.
-- **D4 One MAIA per email** on a host (recommended), or several.
-- **D5 The new landing for computers too** (recommended: the same S1
-  everywhere, folder-first setup behind ☰), or only on phones.
-- **D6 The patient's later deletions leave the doctor's record as it was**
-  (recommended), or the doctor's record follows them.
-- **D7 How long the host keeps the doctor's sealed copy**: 30 days
-  (recommended; the doctor's PDF is the lasting copy) or years.
+Decided 2026-12-14:
+
+- **D1 "Choose wallet" (step 4)** is the iOS sheet asking where to save the
+  passkey (Apple Passwords, Chrome, another manager). The Apple Wallet card
+  is S3.
+- **D2 Let them in only after a verified email.** The patient sees the
+  address, and the doctor's record needs it.
+- **D3 The Apple Developer membership is the maintainer's, as an
+  individual.** It can make the Pass Type ID and sign the card; what the card
+  shows is its own `organizationName` (for example "MAIA"), not the account's
+  name. The signing certificate and its key become secrets on the test app,
+  held by that account, which renews the certificate when it expires. If an
+  organization (HIE of One) should publish the card later: Apple converts an
+  individual membership to an organization one on request (it needs a D-U-N-S
+  number and can't be undone), or a Pass Type ID under the organization's own
+  membership issues new cards and patients add the card again. The card's name
+  and colors are still to choose.
+- **D4 One MAIA per email** on a host.
+- **D5 The current welcome page stays the landing page,** on computers and
+  phones, with a prominent **Get Started** that opens S1. Built in phase A.
+- **D6 The patient's later deletions leave the doctor's record as it was.**
+  The doctor's record documents what they saw.
+- **D7 The host keeps the doctor's sealed copy for 30 days.** The doctor's PDF
+  is the lasting copy.
 
 ## 9. Open issues
 
@@ -379,8 +425,17 @@ real iPhones in Safari and Chrome before merging.
    (FHIR or C-CDA) an EHR could import.
 8. Where each MAIA's signing key is published, and how a doctor checks a
    record's signature years later.
+9. A computer that chooses a folder for a MAIA made on a phone takes the
+   phone's folder key from the passkey copy when its sign-in gave the PRF
+   secret. When it didn't (a passkey used over the cross-device QR, say),
+   it still makes a new key and replaces the phone's, as for any lost key
+   today. Phase F should ask for the passkey, or a QR from the phone, first.
 
 ## Change log
+- v0.4 (2026-12-14): decisions D1–D7 (§8); the landing page stays, with
+  **Get Started** opening S1 (D5).
+- v0.3 (2026-12-14): phase A built; §6.1 says what a verified email opens and
+  how *Sign in* works without one; open issue 9.
 - v0.2 (2026-12-14): the QR code is the request address, for browsers and
   agents; a doctor is let in from their first request; the doctor's record
   of the visit, sealed to their passkey (§6.7); what the folder key does

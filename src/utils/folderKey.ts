@@ -127,6 +127,38 @@ async function ensure(userId: string): Promise<FolderKeyResult> {
   }
 }
 
+/**
+ * A MAIA made on a phone has no folder (Phone_First_Setup.md §6.2): its
+ * folder key is made at sign-up and kept in this browser, and its passkey
+ * copy (passkeyFolderKey.ts) carries it to other devices and, later, to a
+ * folder. A key the server already has from elsewhere is never replaced
+ * here: that device's passkey copy brings it.
+ */
+export async function ensureBrowserFolderKey(userId: string): Promise<FolderKeyResult> {
+  if (!userId) return 'failed';
+  try {
+    const local = await idbGet(userId).catch(() => null);
+    const serverX = await serverKeyX(userId);
+    if (local) {
+      if (!serverX) await publish(userId, local.x);
+      return 'ok';
+    }
+    if (serverX) return 'no-folder';
+    let pair: CryptoKeyPair;
+    try {
+      pair = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']) as CryptoKeyPair;
+    } catch { return 'unsupported'; }
+    const priv = await crypto.subtle.exportKey('jwk', pair.privateKey);
+    const jwk: PrivateJwk = { kty: 'OKP', crv: 'X25519', x: String(priv.x), d: String(priv.d) };
+    await idbSet(userId, jwk);
+    await publish(userId, jwk.x);
+    return 'created';
+  } catch (e) {
+    console.warn('[folderKey] could not make the folder key in this browser:', e);
+    return 'failed';
+  }
+}
+
 /** An account is deleted: this browser forgets its folder key. */
 export async function forgetFolderKey(userId: string): Promise<void> {
   try {

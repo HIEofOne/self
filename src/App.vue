@@ -57,6 +57,9 @@
               </q-card-section>
             </q-card>
           </template>
+          <!-- The new setup (Phone_First_Setup.md, phase A), at /start: one email
+               field, one button. The landing page's Get Started opens it. -->
+          <PhoneWelcome v-else-if="phoneWelcome" :folder-setup-here="isChromeCapable" @authenticated="onStartSignedIn" />
 
           <template v-else>
             <q-card style="width: 95vw; max-width: 95vw; height: 95vh; max-height: 95vh; display: flex; flex-direction: column; overflow: hidden;">
@@ -79,6 +82,11 @@
                 <template v-else>
                 <template v-if="isPersonalAs">
                   <div class="text-h6 text-center q-mb-xs">{{ hostGroup?.name || 'MAIA' }}</div>
+                  <!-- Decision D5 (Phone_First_Setup.md §8): this page stays the landing,
+                       on computers and phones; Get Started opens the new setup (/start). -->
+                  <div v-if="showGetStarted" class="text-center q-my-md">
+                    <q-btn unelevated no-caps color="dark" size="lg" class="welcome-get-started" label="Get Started" @click="openStart" />
+                  </div>
                   <p class="welcome-lede">
                     MAIA serves <strong>patient communities</strong> creating private peer support networks powered by personalized, confidential AI; <strong>specialty clinics</strong> offering trusted support circles alongside clinician-recommended AI tools; and <strong>primary care practices</strong> that collaborate with patients who manage their most sensitive records with a personal AI assistant.
                   </p>
@@ -243,12 +251,12 @@
                 <!-- No discovered users: passkey link (a phone or Safari has its own card below) -->
                 <div v-else-if="!companionWelcome" class="text-center q-mb-md">
                   <p class="q-ma-none text-body2" style="color: #1a1a1a">
-                    Start a new account or
+                    {{ isPersonalAs ? 'Already have a MAIA?' : 'Start a new account or' }}
                     <a
                       href="#"
                       style="color: #1976d2; text-decoration: underline; cursor: pointer"
                       @click.prevent="handlePasskeySignInLink"
-                    >sign-in with a passkey</a>.
+                    >{{ isPersonalAs ? 'Sign in with a passkey' : 'sign-in with a passkey' }}</a>.
                   </p>
                 </div>
 
@@ -309,26 +317,27 @@
                   <!-- Personal AS edition: only what this configuration needs,
                        each with an (i) explanation. The setup checklist (P2)
                        adds the passkey and the folder after GET STARTED. -->
-                  <!-- A phone, an iPad, or Safari: no MAIA folder here, so no new MAIA;
-                       an existing one opens with its passkey (companion mode). Every
-                       browser on an iPhone or iPad, Chrome included, is WebKit. -->
+                  <!-- A phone, an iPad, or Safari: no MAIA folder here. A new MAIA starts
+                       with Get Started above (Phone_First_Setup.md); an existing one opens
+                       with its passkey (companion mode). Every browser on an iPhone or
+                       iPad, Chrome included, is WebKit. -->
                   <div v-if="companionWelcome" class="edition-start">
                     <div class="text-subtitle1 text-weight-medium q-mb-xs">Open your MAIA</div>
                     <div class="text-body2 q-mb-md">
-                      On a phone, an iPad or in Safari you can read your messages, answer requests,
-                      chat with your private AI and review your Patient Summary. Your MAIA folder stays
-                      on your computer, and catches up there.
+                      Already have a MAIA? Open it with your passkey to read your messages, answer
+                      requests, chat with your private AI and review your Patient Summary.
                     </div>
                     <PasskeyAuth sign-in-only @authenticated="handleAuthenticated" />
                     <div class="text-caption text-grey-7 q-mt-md">
-                      To start a new MAIA, open this page in Chrome on a computer (browsers on an
-                      iPhone or iPad, Chrome included, can't keep a MAIA folder):
-                      <span style="word-break: break-all;">{{ pageLink }}</span>
-                      <q-btn flat dense size="sm" icon="content_copy" label="Copy" @click="copyPageLink" />
+                      To start a new MAIA on this phone, tap Get Started above.
                     </div>
                   </div>
                   <div v-else-if="isPersonalAs" class="edition-start">
                     <template v-if="!discoveredUsers.length || addingFamilyMember">
+                    <div v-if="!folderSetupOpen && !addingFamilyMember" class="text-center">
+                      <a href="#" class="welcome-footer-link" @click.prevent="folderSetupOpen = true">Or set up with a folder on this computer</a>
+                    </div>
+                    <template v-else>
                     <div v-if="addingFamilyMember" class="text-body2 text-weight-medium q-mb-sm">A new MAIA</div>
                     <div class="edition-start__row">
                       <q-checkbox v-model="wf.privateComputer" dense label="This is my own computer" />
@@ -350,13 +359,14 @@
                       </q-icon>
                     </div>
                     <q-btn
-                      unelevated color="primary" class="full-width q-mt-lg" size="lg" label="GET STARTED"
+                      unelevated color="primary" class="full-width q-mt-lg" size="lg" label="SET UP WITH A FOLDER"
                       :disable="!wf.privateComputer || !verifiedEmail.verified" :loading="tempStartLoading" @click="welcomeFormStart"
                     />
                     <div v-if="tempStartError" class="text-negative q-mt-sm">{{ tempStartError }}</div>
                     <div v-if="addingFamilyMember" class="text-center q-mt-sm">
                       <a href="#" class="welcome-footer-link text-caption" @click.prevent="addingFamilyMember = false">Back to my MAIA</a>
                     </div>
+                    </template>
                     </template>
                   </div>
                   <WelcomeContent v-else @sign-in="handlePasskeySignInLink">
@@ -1201,6 +1211,7 @@ import { useVerifiedEmail } from './composables/verifiedEmail';
 import DeepLinkAccess from './components/DeepLinkAccess.vue';
 import AdminUsers from './components/AdminUsers.vue';
 import PatientPhone from './components/PatientPhone.vue';
+import PhoneWelcome from './components/setup/PhoneWelcome.vue';
 import { useQuasar } from 'quasar';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { saveUserSnapshot, getUserSnapshot, clearUserSnapshot } from './utils/localDb';
@@ -1214,7 +1225,8 @@ import {
 } from './utils/localFolder';
 import { ensureFolderKey, forgetFolderKey, FOLDER_KEY_FILE } from './utils/folderKey';
 import { uploadFolderRecords, recordsIndexProgress } from './utils/recordsSearch';
-import { syncFolderKeyWithPasskey } from './utils/passkeyFolderKey';
+import { hasPrfSecret, syncFolderKeyWithPasskey } from './utils/passkeyFolderKey';
+import { rememberUserId } from './utils/phoneSetup';
 import { rememberActivityToken, forgetActivityToken, fetchActivity, activitySummary, readSeenMessages } from './utils/welcomeActivity';
 import { LOG_DIR } from './utils/requestLog';
 import packageJson from '../package.json';
@@ -1551,11 +1563,25 @@ const openFullApp = () => {
 const companionWelcome = computed(() =>
   isPersonalAs.value && !isGroupOnlyHost.value && !isChromeCapable && !deepLinkShareId.value && !isDeepLinkUser.value
   && !showAdminPage.value && window.location.pathname !== '/admin');
-const pageLink = window.location.href;
-const copyPageLink = () => {
-  navigator.clipboard.writeText(pageLink)
-    .then(() => $q.notify({ type: 'positive', message: 'Link copied', position: 'top', timeout: 2000 }))
-    .catch(() => $q.notify({ type: 'negative', message: 'Could not copy the link', position: 'top', timeout: 2000 }));
+// Phone-first setup (Documentation/Phone_First_Setup.md, phase A). Decision
+// D5: the landing page stays, on computers and phones, and its Get Started
+// opens the new setup at /start; folder-first setup on a computer is one tap
+// below it ("Or set up with a folder", or /?setup=folder from the new ☰).
+const startOpen = ref(window.location.pathname === '/start');
+const folderSetupOpen = ref(new URLSearchParams(window.location.search).get('setup') === 'folder');
+const phoneWelcome = computed(() => editionReady.value && startOpen.value && isPersonalAs.value && !isGroupOnlyHost.value
+  && !inviteLandingActive.value && !showAuth.value && !deepLinkShareId.value && !isDeepLinkUser.value && !showAdminPage.value);
+const showGetStarted = computed(() => editionReady.value && !isGroupOnlyHost.value && !showAuth.value && !inviteLandingActive.value
+  && !deepLinkShareId.value && !(discoveredUsers.value.length && !addingFamilyMember.value));
+const openStart = () => {
+  window.history.pushState(null, '', '/start');
+  startOpen.value = true;
+};
+window.addEventListener('popstate', () => { startOpen.value = window.location.pathname === '/start'; });
+const onStartSignedIn = (userData: any) => {
+  if (window.location.pathname === '/start') window.history.replaceState(null, '', '/');
+  startOpen.value = false;
+  void handleAuthenticated(userData);
 };
 
 // ── Organizer-first welcome (Refinement 8) ─────────────────────────
@@ -2669,6 +2695,15 @@ const handleAuthenticated = async (userData: any) => {
       ? { shareId: deepLinkShareId.value, chatId: null }
       : null;
   setAuthenticatedUser(userData, pendingDeepLink);
+  // This device remembers the MAIA that signed in, so its next sign-in names
+  // the passkey (Phone_First_Setup.md §4, S1); and on a phone, the passkey's
+  // secret from this sign-in opens or stores the folder key's copy (§6.2).
+  if (userData?.userId && !userData?.isAdmin && !pendingDeepLink) {
+    rememberUserId(String(userData.userId));
+    if (!isChromeCapable && hasPrfSecret(String(userData.userId))) {
+      void syncFolderKeyWithPasskey(String(userData.userId)).catch(() => null);
+    }
+  }
 
   // After authentication, if on /admin path (and not localhost), redirect to root
   // This fixes the issue where new users end up on /admin after registration
@@ -3093,7 +3128,10 @@ const checklistChooseFolder = async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId: uid })
     });
-    // The folder key (§7): documents others add are sealed to it.
+    // The folder key (§7): documents others add are sealed to it. A key made
+    // on a phone first comes here from its passkey copy, when this sign-in
+    // gave the passkey's secret, so the folder keeps that key.
+    await syncFolderKeyWithPasskey(uid).catch(() => null);
     await ensureFolderKey(uid).catch(() => null);
     void syncFolderKeyWithPasskey(uid);
     // The folder's records go to MAIA now (its Apple Health export marked
@@ -4823,6 +4861,12 @@ onMounted(async () => {
   td:nth-child(3) { color: #777; }
 }
 
+.welcome-get-started {
+  min-width: 240px;
+  border-radius: 14px;
+  font-weight: 600;
+  padding: 4px 28px;
+}
 .welcome-lede {
   max-width: 780px;
   margin: 4px auto 12px;
