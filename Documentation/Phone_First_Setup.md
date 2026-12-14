@@ -1,0 +1,388 @@
+# Phone-first setup — design and plan
+
+Status: **proposal, v0.2 (2026-12-14). No code yet.**
+Scope: the Personal AS edition (test.agropper.xyz). The full edition and
+group-only hosts (trustee.ai) keep their current welcome pages.
+Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
+the pieces here are built, its sections on invitations and the encounter
+point here), `Setup_Sequence.md` (today's records pipeline),
+`New_User_Flows.md`, `NewRestore.md` (the folder as the source of truth).
+
+## 1. Goal
+
+A new patient sets up MAIA on an iPhone alone, with no computer, in about
+ten minutes: an email, a passkey, their Apple Health records, a verified
+Patient Summary, and their doctor connected. A computer and a folder become
+optional, needed only to add files beyond the Apple Health export. The
+doctor needs nothing but a phone, and leaves the visit with their own
+record of it, which nobody else can read.
+
+## 2. Principles
+
+1. **One screen, one job, one button.** Each screen has a short title, at
+   most one sentence, at most one field, and one prominent button. A second
+   choice, if any, is a small text link. Everything else is behind ☰.
+2. **The phone never has to stay open.** Anything that takes more than a
+   few seconds runs on the server and continues while the phone is locked.
+   Reopening MAIA shows where it got to.
+3. **Taps that need the system happen inside the tap.** Passkeys, the file
+   picker, Add to Wallet and the microphone are started directly by the
+   button tapped; anything they need from the server is fetched before (the
+   lesson of open issue 79: iOS refuses quietly otherwise).
+4. **Until a folder is chosen, MAIA's copy on the server is the working
+   copy.** The patient's own copy is the PDF they saved to Files (and the
+   Health app itself). Choosing a folder later brings everything down to it,
+   and from then on the folder is the source of truth, as today.
+5. **One public address.** The QR code on the patient's card is their
+   MAIA's request address, the same for a doctor's browser and for another
+   agent. It holds no secret: the patient's rules decide what anyone who
+   uses it gets, and only the patient's tap gives someone real names.
+6. **No readable patient information by email or on the card.** The Wallet
+   card and the new-account email carry the MAIA ID, never the patient's
+   name or health details. The doctor's record reaches them sealed.
+7. **The current welcome page stays**, unchanged, as "About MAIA" behind ☰,
+   and so does the folder-first setup on a computer.
+
+## 3. The journey
+
+| # | Who | Does | Screen | Runs on the server |
+|---|---|---|---|---|
+| 1 | Patient | Opens test.agropper.xyz on the iPhone | S1 Welcome | |
+| 2 | Patient | Types their email, taps **New account** | S1 → S2 | a 6-digit code is emailed |
+| 3 | Patient | Types the code, taps **Set passkey** | S2 | account created; private AI starts deploying |
+| 4 | Patient | Face ID or Touch ID; iOS asks where to save the passkey | system sheet | passkey saved; folder key made and wrapped |
+| 5 | | (The new-account email arrives; no need to open it) | | email sent |
+| 6 | Patient | Taps **Add to Apple Wallet** | S3 | the MAIA card (.pkpass) is signed |
+| 7 | Patient | Exports the records in Health, taps **Continue** | S4 | |
+| 8 | Patient | Taps **Upload the file**, picks the PDF | S5 | upload to Spaces |
+| 9 | | (Waits, or locks the phone) | S6 Setting up | Lists → index → Summary draft, chained |
+| 10 | Patient | Sees the summary, opened at Current Medications | S7 | |
+| 11 | Patient | Taps **Verify** | S7 | meds and summary verified; filtered copy made |
+| 12 | Patient | Taps **Invite a doctor** | S8 | |
+| 13 | Patient | Shows the QR code (on screen, or the card in Wallet) | S9 | |
+| 14 | Doctor | Scans it with the camera, types a question, taps **Send** | D1 | an ordinary request: the patient's rules apply |
+| 15 | Doctor | Types their email and the code | D2 | email verified; the request waits for the patient |
+| 16 | Patient | Taps **Let them in** on the doctor's request | S10 | the doctor becomes the patient's invited doctor |
+| 17 | Both | Talk with each other and the twin | encounter screens (as today) | |
+| 18 | Doctor | Taps **End visit**, makes a passkey | D3 | the visit record is sealed to the doctor's key; email notice |
+| 19 | Doctor | Taps **Save as PDF** (or shares it to their EHR's app) | D4 | |
+| 20 | Patient | (Optional) on a computer: Chrome, **Sign in**, **Choose a folder** | C1 | everything copied into the folder; the full app opens |
+
+After step 16 both phones open the encounter screens as they do today for
+an invited doctor (`PatientPhone.vue`, `/c/<asId>`).
+
+## 4. Screens
+
+Every screen: the MAIA mark at the top, ☰ at the top left on screens
+before sign-in, nothing else in the header. The text is the wording to start
+from.
+
+### The patient
+
+| Screen | Title | Text | Field | Button | Small link |
+|---|---|---|---|---|---|
+| S1 Welcome | MAIA | Your health records, and an AI that answers your doctor for you. | Email | **New account** | Sign in |
+| S2 Code | Check your email | Type the 6-digit code we sent to *a…@example.com*. | Code (`autocomplete="one-time-code"`, so iOS offers it from Mail) | **Set passkey** | Send it again |
+| S3 Card | Your MAIA card | Keep it in Wallet. It opens your MAIA, and its QR code lets your doctor ask your MAIA. | — | **Add to Apple Wallet** (Apple's badge) | Not now |
+| S4 Records | Get your health records | In the Health app: Health Records › All Records › Export PDF › Save to Files. | — | **Continue** | Open Health |
+| S5 Upload | Upload your records | Choose the PDF you saved to Files. | — | **Upload the file** | — |
+| S6 Setting up | Setting up your MAIA | You can lock your phone. MAIA keeps working and opens here when it's ready. | four rows: Uploaded · Lists · Indexed · Summary, each ✓ or a spinner with minutes elapsed | (none while working) | — |
+| S7 Summary | Your Patient Summary | The summary, opened at **Current Medications**, which is highlighted. | — | **Verify** | Something's wrong |
+| S8 Ready | Your MAIA is ready | Show your doctor your QR code, so they can ask your MAIA. | — | **Invite a doctor** | Later |
+| S9 QR | Show this to your doctor | A large QR code. Below: "It's also on your MAIA card in Wallet." | — | (none: S10 appears when they ask) | Done |
+| S10 Let in | *Dr. Lee Park* is asking | *lpark@clinic.example*, verified: "What medications is she on?" Let them in to make them your doctor: real names, they may read your records and ask your MAIA anything, and they keep a record of what you share. | — | **Let them in** | Decide this request only |
+| C1 Folder (computer) | Keep a copy on this computer | Choose a folder. Your records, lists and summary are copied into it, and you can add more files. | — | **Choose a folder** | Not now |
+
+### The doctor
+
+| Screen | Title | Text | Field | Button | Small link |
+|---|---|---|---|---|---|
+| D1 Ask | Ask this patient's MAIA | The patient sees what you send on their phone. | Your question | **Send** | — |
+| D2 Email | Who's asking? | The patient sees your email, and your record of the visit is tied to it. | Email, then the code | **Verify** | — |
+| D3 End visit | Keep your record of this visit | It's locked to a passkey only you have. MAIA also emails you a locked copy. | — | **Make a passkey** (or **Use my passkey**) | — |
+| D4 Record | Your record is saved | Visit on Dec 14, 10:05–10:32, 14 entries. Save it into your own records. | — | **Save as PDF** | Share to another app |
+
+Notes:
+- **S1** also serves returning patients through *Sign in*: the passkey sheet.
+  On a device that has signed in before, MAIA remembers the MAIA ID and
+  names the passkey, so Google Password Manager passkeys appear too (issue 71).
+  On a new device, *Use my email instead* sends a code, then names the passkey.
+  An email that already has a MAIA goes on to S2 like any other; the email
+  it receives says so and links to sign in (§6.1).
+- **S2**: typing the sixth digit checks the code and fetches the passkey
+  options at once, so **Set passkey** calls the passkey API inside the tap.
+- **S4**: *Open Health* uses the Health app's URL scheme, which Apple doesn't
+  document; if it stops working the link is hidden. The menu labels in the
+  text differ between iOS versions and are kept in one place to update.
+- **S5**: the upload shows a progress bar on the button. A file that isn't an
+  Apple Health PDF is still accepted and indexed; only Lists need the Apple
+  Health format.
+- **S6**: if a stage fails, its row says so with **Try again** as the button.
+- **S7**: *Something's wrong* opens one field, "What's wrong?", and MAIA
+  revises the draft from it (phase G). Until then it says the summary can be
+  fixed later from the full MAIA, and leaves it unverified.
+- **S10** is the patient's in-person check of who the doctor is. It is the
+  waiting-request card the patient's phone already shows, with **Let them
+  in** added; it is offered only for a request whose sender verified an
+  email (decision D2). *Decide this request only* opens today's choices
+  (share once, a rule, not now).
+- **D1–D2** are today's request page at `/r/<asId>` and its email check,
+  which comes after the request is sent.
+- **D3** also appears by itself after an hour with nothing new (§6.7).
+
+### Menus (☰)
+
+Before sign-in: **Sign in** · **About MAIA** (today's welcome page, at
+`/about`) · **Set up with a folder on a computer** (today's flow) · **Ask
+Claude about MAIA** · **How requests travel** (the two maps) · **Community
+forum**.
+
+The patient, signed in on the phone: **Conversations** (the encounter
+screen) · **Show my QR code** · **My doctors** (stop one) · **Patient
+Summary** · **Add records from a computer** (tells them step 20) · **My MAIA
+card** (add it to Wallet again) · **Full MAIA** · **Sign out**.
+
+The doctor, signed in (`/c`): **My patients** · **My visit records** (each
+one opens with the passkey) · **Open a record file** (for the emailed
+attachment) · **Sign out**.
+
+## 5. What exists and what is new
+
+| Piece | Today | New |
+|---|---|---|
+| Email code | `server/emailVerification.js` (6 digits, 10 minutes, 5 tries); the Personal AS edition already requires a verified email for a new account | one account per verified email, checked at S1 |
+| MAIA ID | generated (`/api/temporary/suggested-id`) | not shown during setup; on the card and in the email |
+| Account + private AI | `/api/temporary/start`; the private AI starts in the background once the email is verified | — |
+| Patient's passkey | `/api/passkey/register…`; PRF asked on every sign-in | PRF asked at creation too |
+| Folder key | made in the browser only when a folder is connected (`src/utils/folderKey.ts`); wrapped copy at `/api/folder-key/wrapped` | made at sign-up on the phone, wrapped at once; written into the folder at step 20 |
+| Request address | browsers open `/r/<asId>`; software posts to `/gnap/as/<asId>`; nothing on the page points to the endpoint | the page announces the endpoint (§6.6), so one QR code serves both |
+| Wallet card | none | `.pkpass` signing; the card shows the request address |
+| New-account email | a welcome email when setup completes (Resend) | sent at account creation instead; contents in §6.4 |
+| Upload | `/api/files/upload` to Spaces, 50 MB | — |
+| Pipeline | `records-pipeline.js`; `/api/pipeline/advance` runs the next stage when called | the server chains the stages itself |
+| Meds + summary verification | two steps: Lists tab, then the summary dialog | one **Verify** on the drafted summary |
+| Connecting a doctor | a one-time invitation link the patient makes and sends; the doctor's passkey on this host | **Let them in** on the doctor's first request; one-time links stay for a doctor who isn't in the room |
+| Doctor's passkey | made when redeeming an invitation; no PRF, no email | made at the end of the visit; PRF asked; their verified email kept |
+| Doctor's record of the visit | none | sealed to a key only the doctor's passkey opens; email notice with the sealed file; Save as PDF (§6.7) |
+| Signing what MAIA said | none per patient | a signing key for each MAIA; visit records are signed |
+| Phone screens | `PatientPhone.vue` (encounter), `ClinicianPage.vue` | `src/components/setup/` (S1–S10, D3–D4) and the ☰ menus |
+| Folder from the server | the folder fills the server (restore), not the reverse | C1: copy the server's files down into an empty folder |
+
+## 6. Design by area
+
+### 6.1 Account and email
+S1 posts the email; the server sends a code whether or not the address
+already has a MAIA on this host, and the email for an existing one says
+"you already have a MAIA — sign in", so the screen doesn't reveal which
+addresses have accounts. S2 checks the code, then creates the account with
+a generated MAIA ID, as `/api/temporary/start` does now with a verified
+email. Limits: codes per address and per IP address per hour, and new
+accounts per IP address per day, because each account deploys a private AI.
+
+### 6.2 The patient's passkey and folder key
+**Set passkey** calls `navigator.credentials.create` with the options already
+fetched, asking for PRF. On iOS the system sheet asks where to save the
+passkey; Apple Passwords is the one we test first (PRF works there from iOS
+18.4; it fails over the cross-device QR on some versions). After creation
+the browser makes the folder key (X25519, as today), keeps it in IndexedDB,
+and stores the PRF-wrapped copy on the server. If the passkey gave no PRF
+result at creation, the next sign-in does it.
+
+The folder key is not used for requests or their answers. It seals what
+arrives for the patient while they are away, so the host keeps it but can't
+read it: documents others add (refused today when there is no folder key),
+answers from other MAIAs to the patient's own requests, and messages from
+fellow group members. Each is opened in the patient's browser and, once a
+folder exists, written to `Received/`. A phone-only patient opens them on
+the phone; without PRF they wait until a folder is connected.
+
+### 6.3 The MAIA card (Apple Wallet)
+A generic pass, signed on the server with a Pass Type ID certificate:
+front: "MAIA" and the MAIA ID; a QR code for the request address
+`https://<host>/r/<asId>`; back: "Open my MAIA" (`https://<host>/?u=<MAIA
+ID>`). No name, no health data, no secret. The card is static (no update
+web service, no push certificate) and never needs replacing; if the patient
+takes a new request address (MAIA can already issue one), they add the card
+again.
+Needs: an Apple Developer Program membership, a Pass Type ID, its
+certificate and key, Apple's WWDR certificate. These are new secrets on the
+test app (encrypted environment values), against our habit of deriving
+secrets from the DigitalOcean token; there's no way around it for Wallet.
+An Android version (Google Wallet) would need a Google Cloud issuer account;
+not in this plan.
+
+### 6.4 New-account email
+Subject "Your MAIA is set up". Body: the MAIA ID, the link to open MAIA,
+**Add to Apple Wallet** (for anyone who skipped S3), how to sign in on a
+computer, how to delete the account, and that until a folder is chosen
+MAIA's copy is the working copy. No name and no health details. The welcome
+email sent today at the end of setup is dropped in this edition.
+
+### 6.5 Records, Lists and the summary
+S5 uploads as today. The server then chains the stages without the phone:
+the Lists build already starts at upload; when it finishes, indexing starts;
+when indexing finishes, the draft starts (the same jobs `/api/pipeline/advance`
+runs now, kicked by the previous job's end instead of by a client call).
+S6 reads `/api/pipeline` and the live events. If the phone is closed, the
+next visit opens S6 or S7, whichever applies.
+S7 shows the draft, with Current Medications taken from the Lists as today's
+meds step does, scrolled to and highlighted. **Verify** is one new call that
+does both of today's steps: verifies those medications, saves the draft as
+the Patient Summary and verifies it, which also makes the privacy-filtered
+copy that requesters without real names read (and so avoids issue 84).
+
+### 6.6 The QR code is the request address
+The QR code, on S9 and on the card, is `https://<host>/r/<asId>`, the
+address MAIA already gives each patient. Anyone who scans it is an ordinary
+requester: the patient's rules decide, answers use made-up names by default,
+and requests are limited as today.
+
+**A doctor in the room** scans it with the phone's camera and lands on
+today's request page (D1). Their request is sent at once, signed by the key
+their browser made; the email check follows (D2). The request waits on the
+patient's phone as any request does, with one new choice, **Let them in**
+(S10). It turns that requester into the patient's invited doctor, as
+redeeming an invitation does today: their key is recorded with a per-patient
+subject (`party.invitee`), answers to them use real names, and the "may read
+my records and ask MAIA anything" rule (vocabulary v7) is added for them.
+The waiting request is answered under that rule, and the doctor's page
+becomes the conversation. *Decide this request only* keeps today's choices.
+Today's one-time links stay, for a doctor who isn't in the room.
+
+**Agents** use the same address. Today the page and the endpoint are two
+addresses, and nothing on the page tells software where to send. The page
+will answer GNAP discovery (an `OPTIONS` request, RFC 9635 §9) and carry a
+`Link` header naming the grant endpoint (`/gnap/as/<asId>`), so a client
+that is given the QR code's address finds the endpoint from it. This keeps
+working when a resource server lives on another domain, since the endpoint
+and the resource server are named separately.
+
+### 6.7 The doctor's record of the visit
+The doctor must keep their own record of the encounter, including what the
+patient's MAIA said and released. We can't assume their EHR knows MAIA, and
+all we have is their verified email; patient information must never travel
+by email in readable form.
+
+**What is in it.** Everything the doctor's phone showed in that
+conversation: the statements (who said what, as transcribed), the doctor's
+requests and messages, the patient's words shared with them, every answer
+(records copied, with the cited pages; answers written by AI, labelled, with
+the model) and every decision with the rule that made it, each with its
+time. Not: the patient's private questions to their twin unless shared, and
+never audio (it isn't kept).
+
+**When.** The visit ends when the doctor taps **End visit**, or after an hour
+with nothing new. Anything added to the same conversation later makes a
+new version of the record.
+
+**How it is locked.**
+1. *The doctor's record key.* When the doctor makes their passkey (D3), their
+   browser makes an X25519 key pair. The private half is encrypted with the
+   passkey's PRF secret, exactly as the patient's folder key is (§6.2), and
+   kept on the host, which can't open it. The public half is kept on the
+   doctor's account.
+2. *Sealing.* The host seals the record to that public key and keeps only
+   the sealed copy for the doctor.
+3. *Opening.* On any device where the passkey is, the doctor signs in; the
+   browser opens the key, then the record (D4). From there **Save as PDF**,
+   or share it to another app (their EHR's app, Files, a printer). That copy
+   is on their device and is theirs to keep, like any record they make.
+4. *The email.* To the verified address: "Your record of a MAIA visit on
+   Dec 14 at 10:05 is ready", a link, and the sealed record attached (a
+   `.maia-visit` file). No patient name, no health details. The attachment
+   is the doctor's own copy: ☰ → *Open a record file* opens it with the
+   passkey, even after the host has dropped its copy.
+5. *Signed.* Each record is signed by the patient's MAIA, with a signing key
+   each MAIA gets for this (its public half published at the request
+   address), and lists a hash of every answer in it. The patient's MAIA logs
+   that the record was given, with the same hashes. Either side can later
+   show what MAIA said and released, and that nothing was changed.
+
+**Limits and fallbacks.**
+- *A passkey without PRF* (some password managers; some cross-device
+  sign-ins on a computer) can't lock the record. Then D3 goes straight to
+  **Save as PDF**, the host keeps the record behind the doctor's sign-in (a
+  permission check, not encryption) for 30 days, and the email is the
+  notice alone.
+- *The passkey belongs to this host's domain*, so the sealed file opens only
+  here. The lasting copy is the PDF the doctor saves into their own records;
+  the host's copy and the email are a safety net for 30 days (decision D7),
+  not an archive. The notary, later, gives a doctor one passkey for many
+  hosts.
+- *A doctor who leaves without ending the visit*: after an hour the record is
+  made and the email says so; its link asks them to verify their email again
+  and make a passkey to claim it within 30 days.
+- *The patient deleting what was said* changes their conversation, not the
+  doctor's record, as with anything said in a visit (decision D6). S10 tells
+  the patient the doctor keeps a record.
+- *Later*: sending the record straight into the doctor's EHR by Direct
+  secure messaging (most US EHRs have a Direct address) or FHIR, which needs
+  an accredited sender.
+
+### 6.8 The computer
+On a computer, S1's *Sign in* uses the passkey: directly if it is in Apple
+Passwords and the computer is a Mac, otherwise through the iPhone's QR code.
+A MAIA with no folder yet then shows C1. **Choose a folder** opens the folder
+picker and copies down: every uploaded file, the Lists files, the summary
+PDFs (`src/utils/folderPdfs.ts`), `maia-state.json`, and the folder key
+(unwrapped with the passkey's PRF). Then the full MAIA opens, as today.
+If PRF isn't available on that computer, the phone hands the folder key over
+once: the computer shows a QR code, the phone scans it and seals the key to
+it. The rest of the copy doesn't depend on it.
+
+## 7. Plan
+
+| Phase | What | Depends on |
+|---|---|---|
+| A | S1, S2, the patient's passkey with PRF, folder key at sign-up, ☰ with About MAIA at `/about`, remembered MAIA ID, *Use my email instead* | — |
+| B | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
+| C | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
+| D | The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
+| E | S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
+| F | C1: the computer, copy into an empty folder, folder key from PRF or by QR | A, B |
+| G | *Something's wrong* revises the draft | B |
+
+A, B, C and D make the whole demo on two phones, with the QR code on screen;
+E can be built alongside once the certificate exists. Each phase is its own
+PR, with tests under both editions for anything on the server, and a run on
+real iPhones in Safari and Chrome before merging.
+
+## 8. Decisions
+
+- **D1 "Choose wallet" (step 4).** Read here as the iOS sheet asking where to
+  save the passkey (Apple Passwords, Chrome, another manager). If it meant
+  the Apple Wallet card, that is S3.
+- **D2 Let them in only after a verified email** (recommended: the patient
+  sees the address, and the doctor's record needs it) or also without.
+- **D3 Who holds the Apple Developer membership** and the Pass Type ID
+  (HIE of One?), and the card's name and colors.
+- **D4 One MAIA per email** on a host (recommended), or several.
+- **D5 The new landing for computers too** (recommended: the same S1
+  everywhere, folder-first setup behind ☰), or only on phones.
+- **D6 The patient's later deletions leave the doctor's record as it was**
+  (recommended), or the doctor's record follows them.
+- **D7 How long the host keeps the doctor's sealed copy**: 30 days
+  (recommended; the doctor's PDF is the lasting copy) or years.
+
+## 9. Open issues
+
+1. The exact Health app path to Export PDF on the iOS versions we support.
+2. PRF through Google Password Manager on iOS, and over the cross-device QR,
+   for patients and doctors.
+3. Apple Health PDFs over 50 MB.
+4. How long indexing and the draft take for a large export, and whether S6
+   should offer an email when it's done.
+5. Until a folder is chosen the server copy is the working copy; deleting
+   the account deletes it. The new-account email says so.
+6. Signing up costs a private AI; the limits in §6.1 need numbers.
+7. The format of the visit record: a PDF for people, and a structured copy
+   (FHIR or C-CDA) an EHR could import.
+8. Where each MAIA's signing key is published, and how a doctor checks a
+   record's signature years later.
+
+## Change log
+- v0.2 (2026-12-14): the QR code is the request address, for browsers and
+  agents; a doctor is let in from their first request; the doctor's record
+  of the visit, sealed to their passkey (§6.7); what the folder key does
+  (§6.2).
+- v0.1 (2026-12-14): first proposal.
