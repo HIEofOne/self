@@ -1571,8 +1571,10 @@ const startOpen = ref(window.location.pathname === '/start');
 const folderSetupOpen = ref(new URLSearchParams(window.location.search).get('setup') === 'folder');
 const phoneWelcome = computed(() => editionReady.value && startOpen.value && isPersonalAs.value && !isGroupOnlyHost.value
   && !inviteLandingActive.value && !showAuth.value && !deepLinkShareId.value && !isDeepLinkUser.value && !showAdminPage.value);
+// On a computer, a MAIA this browser already knows shows as a card in its
+// place. A phone shows no cards (companionWelcome), so Get Started stays.
 const showGetStarted = computed(() => editionReady.value && !isGroupOnlyHost.value && !showAuth.value && !inviteLandingActive.value
-  && !deepLinkShareId.value && !(discoveredUsers.value.length && !addingFamilyMember.value));
+  && !deepLinkShareId.value && (companionWelcome.value || !(discoveredUsers.value.length && !addingFamilyMember.value)));
 const openStart = () => {
   window.history.pushState(null, '', '/start');
   startOpen.value = true;
