@@ -177,6 +177,23 @@ export async function bindInvitedDevice(how: { token: string } | { asId: string 
   await kvSet(instanceKey(d.asId), { id: d.instanceId, displayName: d.displayName, invited: true });
   return d;
 }
+/**
+ * A doctor the patient let in (Phone_First_Setup.md §6.6) has no passkey
+ * yet: the device they asked from opens their conversation. Signed with
+ * this browser's request key and naming the instance it was given after the
+ * email check; on success this browser is signed in as that clinician, and
+ * null means it was not let in (or no longer is).
+ */
+export async function claimLetInDevice(asId: string): Promise<InvitedDevice | null> {
+  const inst = await loadInstance(asId).catch(() => null);
+  if (!inst?.id) return null;
+  const key = await getClientKey();
+  const res = await signedCall(key, 'POST', `${location.origin}/gnap/clinician/patients/${encodeURIComponent(asId)}/claim`, { body: { instanceId: inst.id }, withSession: true });
+  if (res.status !== 200 || !res.body?.success) return null;
+  const d: InvitedDevice = { asId: res.body.asId, instanceId: res.body.instanceId, displayName: res.body.displayName, patientName: res.body.patientName };
+  await kvSet(instanceKey(d.asId), { id: d.instanceId, displayName: d.displayName, invited: true });
+  return d;
+}
 export const loadRequests = async (asId: string, store?: string) => (await kvGet<SavedRequest[]>(requestsKey(asId, store))) || [];
 export async function saveRequest(r: SavedRequest) {
   // A plain copy: the page hands in Vue-reactive objects, which IndexedDB

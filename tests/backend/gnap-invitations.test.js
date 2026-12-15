@@ -110,7 +110,7 @@ describe('a page cited to an invited clinician', () => {
 
 describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) => {
   const live = edition === 'personal-as';
-  let server, cloudant, clock, baseUrl, sessions, privatelyAsked, answered;
+  let server, cloudant, clock, baseUrl, sessions, privatelyAsked, answered, emails;
   const patient = () => cloudant.db('maia_users').get('pat01');
 
   // Passkey ceremonies, stood in for: a response is good when it says so.
@@ -130,6 +130,8 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     sessions = new Map();
     privatelyAsked = [];
     answered = [];
+    emails = [];
+    const sendEmail = async (to, subject, text) => { emails.push({ to, subject, text }); return true; };
     cloudant = watchWrites(new FakeCloudant());
     await cloudant.saveDocument('maia_users', patientDoc());
     await cloudant.saveDocument('maia_gnap', { _id: `as_${AS_ID}`, type: 'gnap_as', userId: 'pat01', asId: AS_ID, grants: [] });
@@ -147,10 +149,10 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     for (const [key, text] of LISTS) await holds.put(key, text);
     const privateAsk = Object.assign(async (input) => { privatelyAsked.push(input); return { text: ANSWER, model: 'patients-own-model' }; }, { ready: () => true });
     const gnapHooks = setupGnapRoutes(app, {
-      cloudant, sendEmail: async () => true, now: () => clock, publicBaseUrl: () => baseUrl, holds,
+      cloudant, sendEmail, now: () => clock, publicBaseUrl: () => baseUrl, holds,
       answerer: async (input) => { answered.push(input); return { text: 'From the lists.', model: 'm', truncated: false }; }, answerWaitMs: 2000, privateAsk
     });
-    setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail: async () => true, gnapHooks });
+    setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail, gnapHooks });
     setupInvitationRoutes(app, { cloudant, gnapHooks, webauthn, now: () => clock, publicBaseUrl: () => baseUrl, readSourcePdf: async (u) => (u?.userId === 'pat01' ? SOURCE_PDF : null) });
     server = await serve(app);
     baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -163,6 +165,8 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
   if (!live) {
     it('has no invitations', async () => {
       expect((await invite()).status).toBe(404);
+      expect((await asPatient(request(server).post('/api/invitations/let-in')).send({ userId: 'pat01', requestId: 'asreq_gnap_x' })).status).toBe(404);
+      expect((await request(server).options(`/r/${AS_ID}`)).body.grant_request_endpoint).toBeUndefined();
       expect((await request(server).post(`/gnap/invite/${'a'.repeat(32)}/state`)).status).toBe(404);
       expect((await request(server).get('/gnap/clinician/me')).status).toBe(404);
     });
@@ -451,5 +455,102 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     const c = tokenOf((await invite()).body.invitation.url);
     expect((await redeem(newDevice(), null, c)).body.error).toBe('SIGN_IN');
     expect((await request(server).post(`/gnap/invite/${c}/redeem`).set('x-test-session', 'lee').send({})).body.error).toBe('KEY_NEEDED');
+  });
+
+  // ── In the room (Phone_First_Setup.md §6.6): the QR code, then "Let them in" ──
+
+  const INTERACT = { start: ['redirect'], finish: { method: 'redirect', uri: `https://doctor.example/r/${AS_ID}`, nonce: 'client-nonce-123' } };
+  const cont = (device, c, body = null) => signed(device, null, 'POST', new URL(c.uri).pathname, { token: c.access_token.value, body });
+  /** The doctor scans the code and asks from their own phone's browser, then verifies an email (D1, D2). */
+  const askedInPerson = async (device, { name = 'Dr. Lee Park', email = 'lpark@clinic.example', verify = true } = {}) => {
+    const first = await signed(device, null, 'POST', `/gnap/as/${AS_ID}`, {
+      body: { access_token: { access: [access()] }, client: { key: { proof: 'httpsig', jwk: device.pub }, display: { name } }, interact: INTERACT }
+    });
+    expect(first.status).toBe(200);
+    if (!verify) return { first };
+    const ix = new URL(first.body.interact.redirect).pathname;
+    await request(server).post(`${ix}/code`).send({ email });
+    const code = emails.filter((e) => e.to === email).pop().text.match(/\d{6}/)[0];
+    const v = await request(server).post(`${ix}/verify`).send({ code });
+    const ref = new URL(v.body.redirect).searchParams.get('interact_ref');
+    const waiting = await cont(device, first.body.continue, { interact_ref: ref });
+    expect(waiting.status).toBe(200);
+    expect(waiting.body.access_token).toBeUndefined();
+    return { first, waiting, instanceId: waiting.body.instance_id };
+  };
+  const letIn = (requestId) => asPatient(request(server).post('/api/invitations/let-in')).send({ userId: 'pat01', requestId });
+  const claim = (device, session, instanceId) => signed(device, session, 'POST', `/gnap/clinician/patients/${AS_ID}/claim`, { body: { instanceId } });
+
+  it('the QR code\'s address answers discovery and names the grant endpoint', async () => {
+    const d = await request(server).options(`/r/${AS_ID}`);
+    expect(d.status).toBe(200);
+    expect(d.body.grant_request_endpoint).toBe(`${baseUrl}/gnap/as/${AS_ID}`);
+    expect(d.headers.link).toBe(`<${baseUrl}/gnap/as/${AS_ID}>; rel="https://www.rfc-editor.org/rfc/rfc9635"`);
+    // The page itself carries the same link (the app's page is served after it).
+    expect((await request(server).get(`/r/${AS_ID}`)).headers.link).toBe(d.headers.link);
+    // Another address, or a retired one, is not discovered (Express answers a bare OPTIONS itself).
+    expect((await request(server).options(`/r/${'e'.repeat(32)}`)).body.grant_request_endpoint).toBeUndefined();
+    cloudant.db('maia_gnap').get(`as_${AS_ID}`).retired = true;
+    expect((await request(server).options(`/r/${AS_ID}`)).body.grant_request_endpoint).toBeUndefined();
+  });
+
+  it('a doctor who asked in person and verified an email is let in: their request is answered with real names, and they become the patient\'s doctor', async () => {
+    const doc = newDevice('doctor-phone');
+    // Not before the email is verified (decision D2).
+    await askedInPerson(newDevice('early'), { name: 'Dr. Early', email: 'early@clinic.example', verify: false });
+    const early = (await rows()).find((r) => r.requester?.name === 'Dr. Early');
+    expect((await letIn(early.id)).body.error).toBe('EMAIL_NOT_VERIFIED');
+
+    const { waiting, instanceId } = await askedInPerson(doc);
+    const row = (await rows()).find((r) => r.requester?.name === 'Dr. Lee Park');
+    expect(row).toMatchObject({ status: 'pending', requester: { email: 'lpark@clinic.example', emailVerified: true } });
+    expect((await request(server).post('/api/invitations/let-in').send({ userId: 'pat01', requestId: row.id })).status).toBe(401);
+    expect((await request(server).post('/api/invitations/let-in').set('x-test-user', 'pat02').send({ userId: 'pat02', requestId: row.id })).status).toBe(404);
+
+    const r = await letIn(row.id);
+    expect(r.body).toMatchObject({ success: true, answered: true, invitation: { name: 'Dr. Lee Park', state: 'redeemed', letIn: true, anything: true } });
+    expect((await letIn(row.id)).body.error).toBe('ALREADY_IN');
+    // The rule: they may read the records and ask anything, with real names.
+    const rules = patient().sharingPolicies;
+    expect(rules).toHaveLength(1);
+    expect(rules[0].elements).toMatchObject({ party: { type: 'requester', alias: 'Dr. Lee Park' }, action: 'ask', scope: 'everything', signature: 'verified-by-me' });
+    expect(rules[0].vocabVersion).toBe(7);
+    // The request they are waiting on is answered, from the whole record, with real names.
+    const done = await cont(doc, waiting.body.continue);
+    expect(done.status).toBe(200);
+    const got = await read(doc, done.body.access_token);
+    expect(got.body).toMatchObject({ type: 'answer', form: 'identified', answer: ANSWER });
+    const after = (await rows()).find((x) => x.id === row.id);
+    expect(after).toMatchObject({ status: 'accepted', requester: { invited: true, email: 'lpark@clinic.example' } });
+    // Their next question, from the same phone, is theirs: answered at once.
+    const next = await ask(doc, instanceId, { question: 'Any allergies?' });
+    expect(next.status).toBe(200);
+    expect((await read(doc, next.body.access_token)).body).toMatchObject({ form: 'identified' });
+    // The patient's list shows them, let in rather than by a link.
+    const listed = (await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations[0];
+    expect(listed).toMatchObject({ name: 'Dr. Lee Park', state: 'redeemed', letIn: true });
+  });
+
+  it('the phone they asked from opens their conversation; no other device does, and withdrawing stops it', async () => {
+    const doc = newDevice('doctor-phone');
+    const { instanceId } = await askedInPerson(doc);
+    const row = (await rows()).find((r) => r.requester?.name === 'Dr. Lee Park');
+    // Before they are let in, the phone is no one's doctor.
+    expect((await claim(doc, 'docb', instanceId)).body.error).toBe('NOT_INVITED');
+    const { invitation } = (await letIn(row.id)).body;
+    expect((await claim(newDevice('someone-else'), 'other', instanceId)).body.error).toBe('BAD_SIGNATURE');
+    expect((await claim(doc, 'docb', 'nope-nope-nope')).body.error).toBe('NOT_INVITED');
+    const c = await claim(doc, 'docb', instanceId);
+    expect(c.body).toMatchObject({ success: true, asId: AS_ID, instanceId, displayName: 'Dr. Lee Park', patientName: 'Pat Doe' });
+    const me = await request(server).get('/gnap/clinician/me').set('x-test-session', 'docb');
+    expect(me.body).toMatchObject({ signedIn: true, name: 'Dr. Lee Park', patients: [{ asId: AS_ID, patientName: 'Pat Doe' }] });
+    const conv = await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'docb');
+    expect(conv.body.rows.map((x) => x.id)).toEqual([row.id]);
+    expect(conv.body.rows[0]).toMatchObject({ status: 'accepted', requester: { invited: true } });
+    // Withdrawn: the phone stops, and so do the rule and the claim.
+    await asPatient(request(server).post(`/api/invitations/${invitation.id}/withdraw`)).send({ userId: 'pat01' });
+    expect(patient().sharingPolicies).toHaveLength(0);
+    expect((await claim(doc, 'docc', instanceId)).body.error).toBe('NOT_INVITED');
+    expect((await ask(doc, instanceId)).status).toBe(401);
   });
 });

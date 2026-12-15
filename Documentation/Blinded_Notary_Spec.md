@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.18 (2026-12-15). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)", "(v0.13)", "(v0.14)", "(v0.15)", "(v0.16)", "(v0.17)" or "(v0.18)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.19 (2026-12-15). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)", "(v0.13)", "(v0.14)", "(v0.15)", "(v0.16)", "(v0.17)", "(v0.18)" or "(v0.19)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -278,9 +278,13 @@ The Notary verifies the user's real identity (sub\_real) and issues a key-bound 
 
 **As built under Profile H (v0.11).** A new clinician gives their name as the patient should see it and creates one discoverable passkey at the host, with user verification; a returning clinician signs in with it, and a patient's own passkey for the same host is refused there (open issue 34). The User's Agent is the browser: it holds an Ed25519 key and redeems the invitation with a POST signed by that key (RFC 9421) that names the key, sent with the clinician's host session. The first redemption to be saved holds the invitation; any later one by another clinician is refused. The Patient's Agent then records a subject identifier, 22 random characters made for this clinician at this patient, and binds the key as a GNAP client instance marked as invited. Another device of the same clinician is added by signing in there and signing the same kind of POST; it gets its own client instance under the same subject. The clinician's phone page lists the patients who invited them and, for each, only the requests their own devices made, drawn from what the Resource Server would tell those devices: never the patient's reasons, options, rules or private questions.
 
+**Let them in (v0.19).** A clinician in the room needs no link. They scan the patient's QR code (Step 4), ask from their own phone's browser, and verify an email (`Phone_First_Setup.md` §6.6, decisions D1 and D2). The request waits on the patient's phone as any request does, with one more choice, offered only when the requester's email is verified: **Let them in**. One tap does what redeeming an invitation does. The Patient's Agent records an invitation that is already redeemed, a clinician known by that email, and a subject identifier for them at this patient; it marks the client instance the request came from as invited; it adds the rule that this person may read the records and ask anything, with real names (vocabulary v7); and it grants the waiting request as the patient's decision. Withdrawing the invitation later stops them as for any other. Such a clinician has no passkey yet: until the record of the visit gives them one (`Phone_First_Setup.md` §6.7), the device they asked from signs them in to their conversation with a POST signed by its request key that names its client instance (open issue 52). *Decide this request only* keeps the options of Section 4.3.
+
 ### Step 4: Patient-Specific Authorization Request Endpoint (QR + Link)
 
 Once redeemed—or anytime the patient chooses to present it directly—the interface displays the patient's stable GNAP Grant Request Endpoint (e.g., https://agent.patient.example/gnap/p\_7a2b...) as both a clickable link and a QR code, alongside the patient's disclosure policy (trusted Notary DIDs, minimum required VC claims, and the required Processing Deposit policy described in Section 4.2). Security does not depend on URL secrecy; unauthenticated calls only initiate GNAP negotiation.
+
+**As built (v0.19).** The QR code MAIA shows is the requester's page, `https://<host>/r/<asId>`, not the endpoint, so that a phone's camera opens something a person can use. Software given that address finds the endpoint from it: the page carries a `Link` header naming `/gnap/as/<asId>`, and an `OPTIONS` request to it returns the same discovery document as the endpoint (RFC 9635 §9). The relation type is RFC 9635's own address, used as an extension relation (RFC 8288 §2.1.2), until a registered one exists (open issue 53). The endpoint and the Resource Server are named separately, so this holds when the Resource Server is on another domain.
 
 ### Step 5: Blinded Request Logging, Processing Deposit & GNAP Submission
 
@@ -742,6 +746,9 @@ Each item says what the problem is and what is proposed. None of the proposals i
 50. **(v0.17) Rules saved before v7 still cover questions only.** A requester the patient let ask anything before v7 waits for the patient on a read. Updating such a rule would widen what it allows, so it is left to the patient: saving it again from the offer makes it v7. *Still open:* telling the patient so, once, in plain words.
 
 51. **(v0.17) Spoken commands.** A command said aloud during an encounter is not a request and is not evaluated by policy (Section 3.2.4). Acting on one needs a reliable way to tell a command from conversation and a confirmation the speaker cannot miss. *Still open:* everything; none is built.
+52. **(v0.19) A clinician let in has no passkey yet.** The device they asked from is how they are known, and only that browser opens their conversation; clearing it loses the way back, and they can't add another device. The patient can withdraw and let them in again. *Still open:* the passkey that comes with the record of the visit (`Phone_First_Setup.md` §6.7, phase D).
+53. **(v0.19) No registered link relation names a GNAP grant endpoint.** MAIA uses RFC 9635's address as an extension relation type. *Still open:* registering one, or a well-known path.
+54. **(v0.19) A clinician let in from a version 1 request.** A request made from the requester page's menu (the Patient Summary, or medications and allergies) uses the v1 access type, which is answered only from the privacy-filtered copy, with made-up names, whoever asks. Real names apply to requests in the vocabulary of Section 3.2.1 (what the clinician types, drafted per Section 3.2.2) and to everything after. *Still open:* whether letting someone in should also answer their v1 request with real names.
 
 ## 9. Changes from v0.4
 
@@ -849,6 +856,13 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Section 3.2.4:** the patient's own conversation with their twin, outside any visit, under their own policy and with no request.
 - **Section 10:** its status.
 
+### 9.14 Changes from v0.18 (v0.19)
+
+- **Step 3:** Let them in, a second way to become an invited user, for a clinician in the room who verified an email.
+- **Step 4:** the QR code is the requester's page; discovery and a Link header at that address name the endpoint.
+- **Section 8.1:** open issues 52 to 54.
+- **Section 10:** their status.
+
 ## 10. MAIA Implementation Status
 
 As of 2026-12-15. The plan follows the order in which the parts are needed for a first demonstration.
@@ -860,7 +874,7 @@ As of 2026-12-15. The plan follows the order in which the parts are needed for a
 | Request vocabulary (Section 3.2.1) | Built. The request endpoint accepts the v2 access object, and the categories, the read and ask commands and their coverage by rules are tested against this document. add and notify stay on the earlier access type, and so does a request to a whole group. | Categories chosen by hand without typing, and categories through a group. |
 | A request from the requester's own words (Section 3.2.2) | Built for typed words: the endpoint, the check against the vocabulary, the keyword fallback, and the requester's page, where the clinician reads the draft and sends it. (v0.11) An invited clinician drafts and sends the same way from their own phone page. | Speech. |
 | Co-located Resource Server (Profile A) | Serves the categories of the patient's health-record export, the Patient Summary and the current medications and allergies, within the period asked for, and answers a question from them (Step 7). (v0.11) Answers to an invited user are identified as Section 1.1 says; every other answer is pseudonymized. | Records beyond the health-record export. |
-| Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. (v0.12) A page cited to them with real names opens as that one page. A rule may name the invited person (vocabulary v6). | A Notary in place of the host (last row). |
+| Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. (v0.12) A page cited to them with real names opens as that one page. A rule may name the invited person (vocabulary v6). (v0.19) A clinician in the room is let in with one tap from their waiting request, after scanning the patient's QR code and verifying an email; the request page's address answers GNAP discovery. | A Notary in place of the host (last row). |
 | The encounter on two phones (Section 3.2.3) | (v0.13) Built. The patient's phone (opened by default on a phone once there is a Patient Summary, or at /m) and the invited clinician's phone at /c are told of each change at once by an event stream, and fall back to regular checks. | Checked on a deployed host and real phones (open issue 40). |
 | Requests drafted from speech (Section 4.4) | (v0.14) Built. The patient turns listening on from their phone; either phone listens, streaming its audio to AssemblyAI with a one-session token, and asks who each new voice is; statements are kept with the conversation and shown on both phones; the clinician's phone shows a drafted request under what they said, sent with a tap. Tested with a stand-in speech service; not yet tried with live audio. | The drafter given the clinician's previous statements (issue 43); a self-hosted speech model (issue 10). |
 | The patient's own conversation with their twin (Section 3.2.4) | (v0.18) Built. The first page of the patient's phone; one question at a time, kept until the patient deletes it, with topics that end what the private AI is told. | Sharing from it, and commands, later. |

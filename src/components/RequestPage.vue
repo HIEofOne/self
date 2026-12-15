@@ -232,7 +232,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
 import {
   startRequest, startDocument, uploadDocument, finishInteraction, poll, withdraw, readAnswer, loadRequests, saveRequest, getClientKey,
-  loadInstance, forgetInstance, draftRequest, UnsupportedBrowserError, type SavedRequest, type Answer, type SavedInstance, type Draft
+  loadInstance, forgetInstance, draftRequest, claimLetInDevice, UnsupportedBrowserError, type SavedRequest, type Answer, type SavedInstance, type Draft
 } from '../gnap/client';
 import {
   WHAT, WHY, whatLabel, answerToHtml, DATATYPES, draftWords, DOCUMENT_KINDS, DOCUMENT_TYPES, DOCUMENT_ACCEPT, MAX_DOCUMENT_BYTES
@@ -368,10 +368,25 @@ const sendDocument = async () => {
   }
 };
 
+/**
+ * Let in by the patient (Phone_First_Setup.md §6.6): this page becomes their
+ * conversation, at /c/<asId>. Tried with each check while a request waits,
+ * and when the page opens on a device MAIA already knows.
+ */
+const openIfLetIn = async () => {
+  if (!known.value) known.value = await loadInstance(asId).catch(() => null);
+  if (!known.value) return false;
+  const d = await claimLetInDevice(asId).catch(() => null);
+  if (!d) return false;
+  stopTimer();
+  window.location.replace(`/c/${asId}`);
+  return true;
+};
 /** While the page is open, ask again when the wait it was given is over. */
 const schedule = (r: SavedRequest) => {
   const delay = Math.max(5000, (r.nextPollAt || 0) - Date.now());
   pollTimer = setTimeout(async () => {
+    if (await openIfLetIn()) return;
     try { await show(await poll(r)); } catch { schedule(r); }
   }, delay);
 };
@@ -477,6 +492,8 @@ onMounted(async () => {
   }
 
   known.value = await loadInstance(asId).catch(() => null);
+  // Let in by the patient: their conversation, not the form.
+  if (known.value && mode.value !== 'document' && !new URLSearchParams(window.location.search).get('interact_ref') && await openIfLetIn()) return;
   const saved = (await loadRequests(asId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const latest = saved[saved.length - 1] || null;
 

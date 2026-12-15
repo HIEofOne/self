@@ -45,7 +45,7 @@ import {
   MAX_DOCUMENT_BYTES, sha256Hex, matchesDeclaredType, sealDocument, hasFolderKey, holdKeyFor,
   capExceeded, createMemoryHoldStore, KIND_WORDS
 } from '../gnap/documents.js';
-import { GNAP_DB, getDoc, updateDoc, addPatientEntry, entryClosed } from '../gnap/store.js';
+import { GNAP_DB, getDoc, updateDoc, addPatientEntry, entryClosed, recordPatientDecision } from '../gnap/store.js';
 import { issueInstance, resolveInstance } from '../gnap/instances.js';
 import { publishChange, streamChanges } from '../gnap/events.js';
 import { invitationStands } from '../gnap/invitations.js';
@@ -92,6 +92,8 @@ const COPIED_NOTES = {
  */
 export const sharedTwinForm = (grant) => (grant?.policyRequest?.signature === 'verified-by-me' ? 'identified' : 'pseudonymized');
 /** What an answer drawn from the whole record rests on (a rule that lets one requester ask anything, v5). */
+/** The Link relation naming the grant endpoint on the request page (an extension relation type, RFC 8288 §2.1.2). */
+export const GNAP_LINK_REL = 'https://www.rfc-editor.org/rfc/rfc9635';
 const WHOLE_RECORD = [{ datatype: 'everything', label: 'The whole record' }];
 const WHOLE_RECORD_NOTE = ' An AI wrote this answer from the whole record, under the patient\'s rule that lets you ask anything; check it against the records before relying on it.';
 
@@ -392,6 +394,34 @@ export default function setupGnapRoutes(app, {
     return { status: 200, body: await waitResponse(await getDoc(cloudant, grant._id), extra) };
   };
 
+  /**
+   * "Let them in" (Phone_First_Setup.md §6.6): a waiting request from
+   * someone who verified an email becomes one from someone the patient
+   * invited, and the patient's tap answers it, with real names. The rule
+   * that lets them ask anything is added first (routes/invitations.js), so
+   * a question is answered from the whole record. Their client instance is
+   * marked invited there too, so their next requests are theirs as well.
+   */
+  const letInGrant = async (handle, invited) => {
+    let marked = false;
+    await updateDoc(cloudant, `gr_${handle}`, (g) => {
+      marked = false;
+      if (g.state !== 'pending' || g.invited || g.route !== 'direct' || isAddAccess(g.access)) return false;
+      g.invited = { subject: invited.subject, invitationId: invited.invitationId };
+      g.requester = { ...(g.requester || {}), invited: true };
+      g.policyRequest = { ...(g.policyRequest || {}), ...toPolicyRequest(g.access, { thumbprint: g.keyThumbprint, invitee: invited.subject }) };
+      marked = true;
+      return true;
+    });
+    if (!marked) return { ok: false };
+    const { grant, changed } = await recordPatientDecision(cloudant, handle, 'accept');
+    if (!changed || grant?.state !== 'approved') return { ok: false };
+    await recordRequest(grant, 'accepted', { decidedAt: grant.decision?.at || new Date(now()).toISOString() });
+    await settleGrantPayment(cloudant, handle, 'accepted');
+    log('gnap_decided', { grant: handle, userId: grant.userId, outcome: 'allow', by: 'patient', letIn: true });
+    return { ok: true };
+  };
+
   // ── Group requests: the member's side (§10.9) ──────────────────────────
 
   /**
@@ -542,24 +572,55 @@ export default function setupGnapRoutes(app, {
 
   // ── Discovery and the grant request ────────────────────────────────────
 
+  /** The patient's current address, or null: discovery answers only for that one. */
+  const liveAs = async (asId) => {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(asId || ''))) return null;
+    const as = await getDoc(cloudant, `as_${asId}`);
+    return as && !as.retired ? as : null;
+  };
+  /** RFC 9635 §9 discovery for one address, with MAIA's own fields. */
+  const discovery = (asId) => ({
+    grant_request_endpoint: `${base()}/gnap/as/${asId}`,
+    interaction_start_modes_supported: ['redirect'],
+    interaction_finish_methods_supported: ['redirect', 'push'],
+    key_proofs_supported: ['httpsig'],
+    key_rotation_supported: false,
+    // MAIA's own: the access types this address takes, and whether it
+    // answers questions (`actions: ["ask"]`).
+    maia_access_types_supported: [ACCESS_TYPE, ACCESS_TYPE_V2],
+    maia_answers_questions: canAnswer(),
+    // Where a requester's own words are turned into a request to send here.
+    maia_draft_endpoint: `${base()}/gnap/as/${asId}/draft`
+  });
+  /**
+   * The grant endpoint, as a Link header on the request page. No link
+   * relation is registered for a GNAP grant endpoint, so the relation is an
+   * extension relation type (RFC 8288 §2.1.2) naming GNAP's specification.
+   */
+  const grantLink = (asId) => `<${base()}/gnap/as/${asId}>; rel="${GNAP_LINK_REL}"`;
+
   app.options('/gnap/as/:asId', async (req, res, next) => {
     if (!on()) return next();
-    const as = await getDoc(cloudant, `as_${req.params.asId}`);
-    if (!as || as.retired) return next();
+    if (!(await liveAs(req.params.asId))) return next();
     cors(res);
-    res.json({
-      grant_request_endpoint: `${base()}/gnap/as/${req.params.asId}`,
-      interaction_start_modes_supported: ['redirect'],
-      interaction_finish_methods_supported: ['redirect', 'push'],
-      key_proofs_supported: ['httpsig'],
-      key_rotation_supported: false,
-      // MAIA's own: the access types this address takes, and whether it
-      // answers questions (`actions: ["ask"]`).
-      maia_access_types_supported: [ACCESS_TYPE, ACCESS_TYPE_V2],
-      maia_answers_questions: canAnswer(),
-      // Where a requester's own words are turned into a request to send here.
-      maia_draft_endpoint: `${base()}/gnap/as/${req.params.asId}/draft`
-    });
+    res.json(discovery(req.params.asId));
+  });
+
+  // The request page, /r/<asId>, is the address in the patient's QR code
+  // (Phone_First_Setup.md §6.6). A person's browser gets the page; software
+  // given the same address finds the grant endpoint from it: by discovery
+  // (OPTIONS, RFC 9635 §9), or from the page's Link header. The endpoint is
+  // named apart from any resource server, which may live on another domain.
+  app.options('/r/:asId', async (req, res, next) => {
+    if (!on()) return next();
+    if (!(await liveAs(req.params.asId))) return next();
+    cors(res);
+    res.set('Link', grantLink(req.params.asId));
+    res.json(discovery(req.params.asId));
+  });
+  app.get('/r/:asId', (req, res, next) => {
+    if (on() && /^[0-9a-f]{32}$/.test(String(req.params.asId || ''))) res.set('Link', grantLink(req.params.asId));
+    next();
   });
 
   // A requester's own words → the request they could send (spec §3.2.2).
@@ -1416,7 +1477,7 @@ export default function setupGnapRoutes(app, {
 
   // For groups.js: copies of group requests pulled from the relay, and the
   // patient's later decisions on them.
-  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, patientReply, patientAsk, patientShare, notices: tell };
+  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, patientReply, patientAsk, patientShare, letInGrant, notices: tell };
 }
 
 
