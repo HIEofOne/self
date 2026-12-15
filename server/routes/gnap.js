@@ -36,7 +36,7 @@ import {
   newHandle, newTokenValue, hashToken, nextWait, interactionHash, isAddAccess, uploadVerdict,
   isCategoryAccess, isAskAccess, answerForm, asksAnything, ACCESS_TYPE, ACCESS_TYPE_V2, GRANT_TTL_MS, TOKEN_TTL_S
 } from '../gnap/grants.js';
-import { applyPseudonymMapping, releaseMapping } from '../privacyFilter.js';
+import { applyPseudonymMapping, releaseMapping, summaryPatientName } from '../privacyFilter.js';
 import { readDatatypes, availableDatatypes } from '../gnap/records.js';
 import { createDrafter, MAX_WORDS } from '../gnap/draft.js';
 import { requestWords, datatypeLabel, listWords } from '../request-vocabulary.js';
@@ -1391,8 +1391,17 @@ export default function setupGnapRoutes(app, {
   });
 
   const linkFor = (asId) => ({ asId, grantEndpoint: `${base()}/gnap/as/${asId}`, pageUrl: `${base()}/r/${asId}` });
-  const indexAsId = (userId, asId) =>
-    saveNew({ _id: `as_${asId}`, type: 'gnap_as', userId, asId, grants: [], createdAt: new Date(now()).toISOString() });
+  /** Index an address. The phone asks for its address from two places at
+   *  once (the QR card, the request link): the other request indexing the
+   *  same address for the same patient first is no error. */
+  const indexAsId = async (userId, asId) => {
+    try {
+      await saveNew({ _id: `as_${asId}`, type: 'gnap_as', userId, asId, grants: [], createdAt: new Date(now()).toISOString() });
+    } catch (e) {
+      const there = e?.statusCode === 409 ? await getDoc(cloudant, `as_${asId}`) : null;
+      if (!there || there.userId !== userId) throw e;
+    }
+  };
 
   /** Save a change to the account on a fresh copy (setup writes race it). */
   const updateUser = async (userId, mutate) => {
@@ -1441,7 +1450,8 @@ export default function setupGnapRoutes(app, {
       } else if (!asId || index.userId !== userId || index.retired) {
         asId = await assignAsId(userId, { replacing: asId });
       }
-      res.json({ success: true, ...linkFor(asId) });
+      // The QR card names the patient as their Patient Summary does (Phone_First_Setup.md S9).
+      res.json({ success: true, ...linkFor(asId), userId, patientName: summaryPatientName(userDoc.patientSummary) || null });
     } catch (e) {
       res.status(500).json({ success: false, error: 'LINK_FAILED' });
     }
