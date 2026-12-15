@@ -80,6 +80,29 @@ export const draftAccess = (draft, purpose) => ({
 /** 'an answer from Lab Results since 2025-01-01': what the requester is shown before sending. */
 export const draftWords = (draft) => requestWords({ datatypes: draft.datatypes, period: draft.period || null, ask: draft.action === 'ask' });
 
+// ── Words addressed to MAIA ────────────────────────────────────────────
+
+/**
+ * MAIA's name at the start of what someone says, as a speech service may
+ * write it: "MAIA, what else should I ask?", "Maya." (spec §4.4, v0.21).
+ * "Mia" is left out: it is a common name, and said differently.
+ */
+export const WAKE_RE = /^\s*(?:(?:hey|hi|ok|okay|so)[\s,]+)?(?:maia|maya|maiya|mya|myah|mayah)\b(?!['’])[\s,.!?:;—-]*/i;
+/** The words after MAIA's name, or null when they don't start with it. "" when the name is all there is. */
+export const afterWake = (text) => {
+  const s = String(text || '');
+  const m = WAKE_RE.exec(s);
+  return m ? s.slice(m[0].length).trim() : null;
+};
+
+/**
+ * A question put to MAIA that names no record category ("What else should
+ * I be asking about?") is asked of the Patient Summary, the overall
+ * picture. A rule that lets the requester ask anything answers it from the
+ * whole record instead (routes/gnap.js).
+ */
+export const wholePictureDraft = (words, { today } = {}) => checkDraft({ action: 'ask', categories: ['patient-summary'], question: words }, { words, today });
+
 // ── Without a model ────────────────────────────────────────────────────
 
 const KEYWORDS = Object.freeze({
@@ -170,10 +193,19 @@ export function replyObject(body) {
  * reply that fails, or no reply, falls back to the keyword table.
  */
 export function createDrafter({ getKey = () => null, fetchImpl = fetch, now = () => Date.now(), log = () => {} } = {}) {
-  const draft = async ({ text, speaker = 'clinician' }) => {
-    const words = String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_WORDS);
+  // toMaia: the requester put these words to MAIA (they chose Ask MAIA, or said its name), so a question is never "not a request".
+  const draft = async ({ text, speaker = 'clinician', toMaia = false }) => {
+    const said = String(text || '').replace(/\s+/g, ' ').trim();
+    const rest = afterWake(said);
+    const words = (rest === null ? said : rest).slice(0, MAX_WORDS);
     const today = new Date(now()).toISOString().slice(0, 10);
     if (!words) return { ok: false, reason: 'unclear' };
+    const made = await drafted(words, today, speaker);
+    if (made.ok || !toMaia) return made;
+    const whole = wholePictureDraft(words, { today });
+    return whole ? { ok: true, draft: whole, words: draftWords(whole), by: 'whole-picture' } : made;
+  };
+  const drafted = async (words, today, speaker) => {
     const key = getKey();
     const messages = key ? buildDraftMessages({ words, today, speaker }) : null;
     if (messages) {

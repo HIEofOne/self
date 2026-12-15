@@ -47,9 +47,13 @@
                     <q-icon name="add" size="22px" />
                     <q-tooltip>New topic or conversation, your guests, invite someone, your MAIA card</q-tooltip>
                   </button>
+                  <!-- The physician's own phone: a new conversation, or their record of this patient in Files (Phone_First_Setup.md §6.7) -->
+                  <button v-else-if="live" type="button" class="mp__nav mp__plus" aria-label="New conversation, or save the patient record" @click="docSheet = true">
+                    <q-icon name="add" size="22px" />
+                  </button>
                   <button v-else type="button" class="mp__nav mp__plus" :disabled="!canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
                     <q-icon name="add" size="22px" />
-                    <q-tooltip v-if="!canStart(side) && !live">Asking needs your request link (Requests tab).</q-tooltip>
+                    <q-tooltip v-if="!canStart(side)">Asking needs your request link (Requests tab).</q-tooltip>
                   </button>
                 </div>
               </div>
@@ -187,11 +191,16 @@
                           <div v-if="spokenAsk.errorId === it.said.s.id" class="mp__n mp__n--error">{{ spokenAsk.error }}</div>
                         </template>
                         <div v-else-if="it.said.s.sent" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Asked MAIA</span></div>
-                        <template v-else-if="it.said.s.suggestion">
-                          <div class="mp__n mp__n--prompt"><span>MAIA could ask for <strong>{{ it.said.s.suggestion.words || 'the records' }}</strong><template v-if="it.said.s.suggestion.action === 'ask' && it.said.s.suggestion.question">: “{{ it.said.s.suggestion.question }}”</template></span></div>
-                          <div class="mp__pair">
-                            <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenBusy || !asId" @click="sendSpoken(it.said.c, it.said.s)">Ask MAIA</button>
-                          </div>
+                        <template v-else-if="side === 'physician' && it.said.s.speaker === 'physician'">
+                          <!-- Said with MAIA's name first: this phone sends it, no tap (spec §4.4, v0.21) -->
+                          <div v-if="autoPending(it.said.s)" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Asking MAIA · {{ elapsed(it.said.s.at) }}</span></div>
+                          <template v-else-if="it.said.s.suggestion">
+                            <div class="mp__n mp__n--prompt"><span>MAIA could ask for <strong>{{ it.said.s.suggestion.words || 'the records' }}</strong><template v-if="it.said.s.suggestion.action === 'ask' && it.said.s.suggestion.question">: “{{ it.said.s.suggestion.question }}”</template></span></div>
+                            <div class="mp__pair">
+                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenBusy || !asId" @click="sendSpoken(it.said.c, it.said.s)">Ask MAIA</button>
+                            </div>
+                          </template>
+                          <div v-else class="mp__n mp__n--plain"><span><button type="button" class="mp__link" :disabled="!!spokenBusy || !asId" @click="askSpokenAnyway(it.said.c, it.said.s)">{{ spokenBusy === it.said.s.id ? 'Asking MAIA…' : 'Ask MAIA this' }}</button></span></div>
                           <div v-if="spokenError.id === it.said.s.id" class="mp__n mp__n--error">{{ spokenError.text }}</div>
                         </template>
                       </div>
@@ -351,6 +360,42 @@
                 </div>
               </div>
 
+              <!-- The physician's +: a new conversation, or their record of this patient as a PDF in Files -->
+              <div v-if="side === 'physician' && live && docSheet" class="mp__sheet-back mp__sheet-back--dim" @click.self="docSheet = false">
+                <div class="mp__sheet" role="dialog" aria-label="New conversation, or save the patient record">
+                  <button type="button" class="mp__sheet-opt" :disabled="!canStart(side)" @click="docSheet = false; startNew(side)">
+                    <q-icon name="add_comment" size="22px" class="mp__sheet-icon" />
+                    <span class="mp__sheet-text"><span class="mp__sheet-label">New conversation</span><span class="mp__sheet-sub">A fresh page with {{ patientLabel }}.</span></span>
+                  </button>
+                  <button type="button" class="mp__sheet-opt" :disabled="!pagesOf('physician').some((c) => !c.blank)" @click="docSheet = false; makeRecord()">
+                    <q-icon name="picture_as_pdf" size="22px" class="mp__sheet-icon" />
+                    <span class="mp__sheet-text"><span class="mp__sheet-label">Save the patient record in my Files</span><span class="mp__sheet-sub">A PDF of every conversation with {{ patientLabel }}, with the record pages MAIA cited to you.</span></span>
+                  </button>
+                  <button type="button" class="mp__sheet-cancel" @click="docSheet = false">Cancel</button>
+                </div>
+              </div>
+              <div v-if="side === 'physician' && live && record.open" class="mp__sheet-back mp__sheet-back--top" @click.self="record.open = false">
+                <div class="mp__card" role="dialog" aria-label="Your record of this patient">
+                  <div class="mp__card-head">
+                    <span>Your record of {{ patientLabel }}</span>
+                    <button type="button" class="mp__nav" aria-label="Close" @click="record.open = false"><q-icon name="close" size="20px" /></button>
+                  </div>
+                  <div v-if="record.busy" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Making the PDF{{ record.pages ? ` · ${record.pages} cited ${record.pages === 1 ? 'page' : 'pages'}` : '' }}</span></div>
+                  <div v-else-if="record.error" class="mp__n mp__n--error">{{ record.error }}</div>
+                  <template v-else-if="record.file">
+                    <div class="mp__n mp__n--plain">
+                      {{ record.conversations === 1 ? 'One conversation' : `${record.conversations} conversations` }}{{ record.pages ? `, and the ${record.pages === 1 ? 'page' : `${record.pages} pages`} MAIA cited to you` : '' }}, in {{ record.file.name }}.
+                      {{ onApple ? 'In the share sheet, choose Save to Files.' : '' }}
+                      {{ record.missing ? `${record.missing === 1 ? 'One answer' : `${record.missing} answers`} shown earlier ${record.missing === 1 ? 'is' : 'are'} not in it: MAIA keeps an answer for an hour.` : '' }}
+                    </div>
+                    <div class="mp__pair">
+                      <button type="button" class="mp__btn mp__btn--primary" @click="saveRecord">{{ onApple ? 'Save to Files' : 'Download the PDF' }}</button>
+                    </div>
+                    <div v-if="record.saved" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Saved. It is yours to keep: MAIA keeps no copy of it.</span></div>
+                  </template>
+                </div>
+              </div>
+
               <!-- The three ways in: someone here now, an invitation link, and the MAIA card (the request address;
                    S9, Phone_First_Setup.md §6.6, §6.10; server/routes/invitations.js) -->
               <div v-if="side === 'patient' && inv.open" class="mp__sheet-back mp__sheet-back--top" @click.self="inv.open = false">
@@ -507,6 +552,7 @@ import { useFolderPdfs } from '../composables/useFolderPdfs';
 import QRCode from 'qrcode';
 import { startRegistration } from '@simplewebauthn/browser';
 import { onAppleMobile, saveImage, labelledQr, qrLabelLines } from '../utils/qrImage';
+import { recordPdf, recordFileName, type RecordConversation, type RecordEntry, type RecordPage } from '../utils/recordPdf';
 
 /**
  * `userId`: the patient's own preview of both phones. `clinicianAsId`: the
@@ -624,8 +670,9 @@ type Naming = 'voice' | 'one' | null;
 
 // What was said in a visit (spec §4.4; server/routes/encounters.js): each statement with who said it.
 type Speaker = 'physician' | 'patient' | 'other';
-interface Suggestion { action: 'read' | 'ask'; datatypes: string[]; period?: { start?: string | null; end?: string | null } | null; question?: string | null; words?: string }
-interface Statement { id: string; at: string; by: Side; speaker: Speaker | null; voice: string | null; text: string; session?: string; suggestion?: Suggestion; sent?: string }
+interface Suggestion { action: 'read' | 'ask'; datatypes: string[]; period?: { start?: string | null; end?: string | null } | null; question?: string | null; words?: string; toMaia?: boolean }
+/** toMaia: said with MAIA's name first (or just after it), so the physician's phone sends it without a tap (spec §4.4, v0.21). */
+interface Statement { id: string; at: string; by: Side; speaker: Speaker | null; voice: string | null; text: string; session?: string; suggestion?: Suggestion; sent?: string; toMaia?: boolean }
 interface Encounter { thread: string; physicianName: string; createdAt: string; listening: { by: Side; since: string } | null; statements: Statement[] }
 
 /** The most requests kept: the newest ones. */
@@ -1091,12 +1138,13 @@ const saidItems = (c: Conv, s: Statement, side: Side, seq: number, naming: Namin
       key: `${c.id}:${s.id}`, t, rank: RANK.entry, seq,
       bubble: {
         mine, model: false, icon: s.speaker ? 'record_voice_over' : 'hearing', label: speakerName(c, s, side),
-        tag: s.speaker === 'physician' ? 'physician, said aloud' : s.speaker === 'patient' ? 'patient, said aloud' : 'said aloud', at: s.at, text: s.text
+        tag: `${s.speaker === 'physician' ? 'physician, ' : s.speaker === 'patient' ? 'patient, ' : ''}said aloud${s.toMaia && s.speaker === 'physician' ? ' to MAIA' : ''}`, at: s.at, text: s.text
       }
     },
-    // Right under it, and only when there is something to say: who said it, the physician's Ask MAIA,
+    // Right under it, and only when there is something to say: who said it, the physician's Ask MAIA
+    // (drafted, or under any question they said, or being sent because they said MAIA's name),
     // or, under a question the patient said, Ask your MAIA twin.
-    ...(naming || (s.speaker === 'physician' && side === 'physician' && (s.sent || s.suggestion))
+    ...(naming || (s.speaker === 'physician' && side === 'physician' && (s.sent || s.suggestion || s.toMaia || isQuestion(s.text)))
       || (s.speaker === 'patient' && side === 'patient' && (!!spokenAskOf(c, s) || isQuestion(s.text)))
       ? [{ key: `${c.id}:${s.id}:p`, t, rank: RANK.entry, seq: seq + 0.5, said: { c, s, naming } }] : [])
   ];
@@ -1916,7 +1964,8 @@ const sendAsk = async () => {
   ask.offerMessage = false;
   try {
     if (ask.stage === 'write') {
-      const d = await draftRequest(asId.value, text);
+      // They chose Ask MAIA: a question that names no record category is asked of the whole picture.
+      const d = await draftRequest(asId.value, text, { toMaia: true });
       if (!d.draft) {
         ask.note = "MAIA didn't find a request in those words.";
         ask.offerMessage = true;
@@ -2082,6 +2131,7 @@ const loadEncounters = async () => {
     else { encs.patient = list; encs.physician = preview ? ((d.physician || []) as Encounter[]) : []; }
     for (const side of SIDES) if (blank[side] && convs.value.some((c) => c.id === blank[side]!.id && c.spoken)) blank[side] = null;
   } catch { /* the next refresh tries again */ }
+  void autoSend();
 };
 
 const hear = reactive({
@@ -2307,8 +2357,8 @@ const askSpoken = async (c: Conv, s: Statement) => {
     spokenAsk.errorId = s.id;
   } finally { spokenAsk.id = ''; }
 };
-const sendSpoken = async (c: Conv, s: Statement) => {
-  const d = s.suggestion;
+const sendSpoken = async (c: Conv, s: Statement, given?: Suggestion | Draft) => {
+  const d = given || s.suggestion;
   if (!d || !asId.value || spokenBusy.value) return;
   spokenBusy.value = s.id;
   spokenError.id = '';
@@ -2329,6 +2379,132 @@ const sendSpoken = async (c: Conv, s: Statement) => {
     spokenError.id = s.id;
     spokenError.text = e instanceof Error && e.message ? e.message : "That couldn't be sent. Try again.";
   } finally { spokenBusy.value = ''; }
+};
+/** "Ask MAIA this" under something the physician said that MAIA didn't take for a request: drafted as put to MAIA, then sent. */
+const askSpokenAnyway = async (c: Conv, s: Statement) => {
+  if (!asId.value || spokenBusy.value) return;
+  spokenError.id = '';
+  try {
+    const d = await draftRequest(asId.value, s.text, { toMaia: true });
+    if (!d.draft) throw new Error("MAIA couldn't make a question of that. Type it below instead.");
+    await sendSpoken(c, s, d.draft);
+  } catch (e) {
+    spokenError.id = s.id;
+    spokenError.text = e instanceof Error && e.message ? e.message : "That couldn't be sent. Try again.";
+  }
+};
+
+// ── The physician's record of this patient, as a PDF in Files (Phone_First_Setup.md §6.7) ──
+const docSheet = ref(false);
+const record = reactive({ open: false, busy: false, error: '', file: null as File | null, pages: 0, conversations: 0, missing: 0, saved: false });
+/** The most cited pages one record carries. */
+const MAX_RECORD_PAGES = 60;
+const NO_COPY = 'The answer was shown here. MAIA keeps no copy of it.';
+const htmlToPlain = (html: string) => {
+  const d = new DOMParser().parseFromString(html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|h\d)>/gi, '\n').replace(/<li[^>]*>/gi, '- ').replace(/<\/li>/gi, '\n'), 'text/html');
+  return (d.body.textContent || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+};
+/** Every conversation on this phone, as it shows them, and the pages cited to the physician with real names. */
+const recordOf = () => {
+  const conversations: RecordConversation[] = [];
+  const cited = new Set<number>();
+  let missing = 0;
+  for (const c of pagesOf('physician')) {
+    if (c.blank) continue;
+    const entries: RecordEntry[] = [];
+    for (const it of itemsOf(c, 'physician')) {
+      const b = it.bubble;
+      if (b) {
+        const text = b.text ?? (b.html ? htmlToPlain(b.html) : '');
+        const records = (b.records || []).map((p) => `${p.label} (${p.count})\n${compactCitations(p.text)}`).join('\n\n');
+        const body = [text, records].filter(Boolean).join('\n\n');
+        for (const m of body.matchAll(/\bp\.\s?(\d{1,5})\b/g)) if (livePages.value.has(Number(m[1]))) cited.add(Number(m[1]));
+        // Their own entries are "You" on their phone; the record names them.
+        entries.push({ at: b.at || null, who: b.label === 'You' ? askingAs.value : b.label, tag: b.tag, text: body, caption: b.caption, ai: b.model });
+      } else if (it.row) {
+        for (const n of notesOf(it.row, 'physician')) {
+          if (n.spin) continue;
+          if (n.text === NO_COPY) missing += 1;
+          entries.push({ at: null, who: '', text: n.text, note: true });
+        }
+      }
+    }
+    if (entries.length) conversations.push({ startedAt: entries.find((e) => e.at)?.at || null, entries });
+  }
+  return { conversations, pageNumbers: [...cited].sort((a, b) => a - b), missing };
+};
+const makeRecord = async () => {
+  Object.assign(record, { open: true, busy: true, error: '', file: null, pages: 0, conversations: 0, missing: 0, saved: false });
+  try {
+    const r = recordOf();
+    record.pages = Math.min(r.pageNumbers.length, MAX_RECORD_PAGES);
+    const pages: RecordPage[] = [];
+    for (const n of r.pageNumbers.slice(0, MAX_RECORD_PAGES)) {
+      try {
+        const res = await fetch(pageHref(String(n)), { credentials: 'include', cache: 'no-store' });
+        if (res.ok) pages.push({ n, pdf: await res.arrayBuffer() });
+      } catch { /* a page that can't be had is left out */ }
+    }
+    const savedAt = new Date().toISOString();
+    const blob = await recordPdf({
+      patient: patientLabel.value, physician: askingAs.value, host: window.location.host, savedAt,
+      conversations: r.conversations, pages, missing: r.missing
+    });
+    record.file = new File([blob], recordFileName(patientLabel.value, savedAt), { type: 'application/pdf' });
+    record.pages = pages.length;
+    record.conversations = r.conversations.length;
+    record.missing = r.missing;
+  } catch {
+    record.error = "The PDF couldn't be made. Try again.";
+  } finally { record.busy = false; }
+};
+/** On an iPhone, the share sheet (Save to Files); elsewhere, a download. It runs from the tap, before anything is awaited. */
+const saveRecord = async () => {
+  const f = record.file;
+  if (!f) return;
+  const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+  if (onApple && nav.canShare?.({ files: [f] })) {
+    try { await navigator.share({ files: [f], title: f.name }); record.saved = true; return; } catch (e) {
+      if ((e as Error)?.name === 'AbortError') return;
+    }
+  }
+  const url = URL.createObjectURL(f);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = f.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  record.saved = true;
+};
+
+// ── Said to MAIA by name: sent without a tap (spec §4.4, v0.21) ─────────
+/** This page load, as the phone that takes a statement to send it (only one of the physician's phones sends each). */
+const CLAIMER = `${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+/** Only what was said in the last few minutes is sent by itself: an older one keeps its Ask MAIA button. */
+const AUTO_MS = 5 * 60 * 1000;
+const autoTried = new Set<string>();
+const autoFailed = reactive(new Set<string>());
+// Only on the physician's own phone (/c): the Workbook's preview never sends for a real guest.
+const autoPending = (s: Statement) => live.value && !!s.toMaia && !s.sent && !autoFailed.has(s.id) && spokenError.id !== s.id
+  && now.value - ms(s.at) < AUTO_MS;
+const autoSend = async () => {
+  if (!live.value || props.patientPhone || !asId.value || spokenBusy.value || signedOut.value) return;
+  for (const c of pagesOf('physician')) {
+    for (const s of encFor('physician', c.id)?.statements || []) {
+      if (s.speaker !== 'physician' || !s.suggestion?.toMaia || s.sent) continue;
+      const key = `${c.id}:${s.id}:${s.at}`;
+      if (autoTried.has(key) || Date.now() - ms(s.at) > AUTO_MS) continue;
+      autoTried.add(key);
+      const r = await post(stepUrl(c.id, 'claim'), { statement: s.id, by: CLAIMER }).catch(() => null);
+      // Another of their phones has it, or it was sent: this phone shows it once it is.
+      if (!r || !r.ok) continue;
+      await sendSpoken(c, s);
+      if (spokenError.id === s.id) autoFailed.add(s.id);
+      return;
+    }
+  }
 };
 
 // ── A page of the source file, from either phone ───────────────────────

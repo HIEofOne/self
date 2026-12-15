@@ -130,12 +130,15 @@ export interface Draft {
   period?: { start?: string; end?: string };
   question?: string;
 }
-export interface DraftReply { draft: Draft | null; words?: string; by?: 'model' | 'keywords'; reason?: string }
+export interface DraftReply { draft: Draft | null; words?: string; by?: 'model' | 'keywords' | 'whole-picture'; reason?: string }
 
-/** Ask the person's MAIA to turn these words into a request. Nothing is sent to the person: the requester reads the draft first. */
-export async function draftRequest(asId: string, text: string): Promise<DraftReply> {
+/**
+ * Ask the person's MAIA to turn these words into a request. Nothing is sent to the person: the requester reads the draft first.
+ * `toMaia`: the requester chose to ask MAIA, so a question that names no record category is asked of the whole picture.
+ */
+export async function draftRequest(asId: string, text: string, { toMaia = false }: { toMaia?: boolean } = {}): Promise<DraftReply> {
   const res = await fetch(`${location.origin}/gnap/as/${asId}/draft`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), credentials: 'omit', cache: 'no-store'
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, ...(toMaia ? { toMaia: true } : {}) }), credentials: 'omit', cache: 'no-store'
   });
   const body = await res.json().catch(() => ({}));
   if (res.status === 429) throw new Error('Too many tries from here. Wait a few minutes, or choose the records yourself.');

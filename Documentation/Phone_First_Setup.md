@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.13 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D13 made (§8); D (the doctor's record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.14 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D13 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -351,8 +351,22 @@ and the resource server are named separately.
   The app's own CORS layer lets that `OPTIONS` through, as it does `/gnap/`.
 
 ### 6.7 The doctor's record of the visit
-**Set aside (v0.11).** Not built for now; the design is kept for later.
-Until then a doctor let in has no passkey (open issue 14).
+**Built in part (v0.14): Save to Files.** On the doctor's own phone (`/c`),
+**+** offers *New conversation* and *Save the patient record in my Files*.
+The phone makes one PDF (`src/utils/recordPdf.ts`) of every conversation it
+shows with this patient, oldest first, as it shows them: what was said
+aloud, typed, asked and answered, each with who and when, answers written by
+AI marked so, and whether names were real. The record pages MAIA cited to
+them with real names follow, one each (fetched from the page route they may
+already open, at most 60). On an iPhone, **Save to Files** opens the share
+sheet; elsewhere the PDF downloads. Nothing goes to the host: the PDF is
+made from what the phone already has, and MAIA keeps no copy. An answer is
+held for an hour (spec Step 7), so a record saved later says how many
+answers it no longer has (spec open issue 57).
+
+The rest of this section, the sealed record and the email, is **set aside
+(v0.11)**; the design is kept for later. Until then a doctor let in has no
+passkey (open issue 14) unless they save one (§6.10, D13).
 
 The doctor must keep their own record of the encounter, including what the
 patient's MAIA said and released. We can't assume their EHR knows MAIA, and
@@ -822,6 +836,9 @@ Decided 2026-12-15 (visitors, §6.10):
     many guests on a real iPhone.
 
 ## Change log
+- v0.14 (2026-12-15): the doctor's record, part built (§6.7): **+** on the
+  doctor's phone saves a PDF of their conversations with the patient and
+  the pages cited to them, to Files on an iPhone.
 - v0.13 (2026-12-15): phase C2 built (§6.10, as built): the routes, the
   request address telling its page who opened it, the email first, a
   with-patient visitor let in with no email, the in-person guest with a

@@ -28,9 +28,11 @@ export const AS_STATES = Object.freeze(['setup', 'active', 'paused']);
 export const asStateOf = (userDoc) =>
   (getEdition() === 'personal-as' ? (AS_STATES.includes(userDoc?.asState) ? userDoc.asState : 'setup') : 'active');
 
-/** Options for evaluatePolicies() for this account (both are no-ops in `full`). */
+/** Options for evaluatePolicies() for this account (all are no-ops in `full`). */
 export const evaluationOptionsFor = (userDoc) => ({
   requireConfirmed: getEdition() === 'personal-as',
+  // Among the rules that allow, one with real names decides (an invited guest's rule over an older privacy-filtered one).
+  preferUnfiltered: getEdition() === 'personal-as',
   asState: asStateOf(userDoc)
 });
 
@@ -384,16 +386,20 @@ const cardMatches = (card, req) => cardBlockers(card, req).length === 0;
  *
  *  opts.requireConfirmed: only cards with a confirmedAt stamp take part
  *  (I-24). opts.asState: anything but 'active' decides nothing — every
- *  request comes to the patient as a question (§6.2). Defaults keep the
- *  full edition's behavior. Mirrors evaluate() in src/utils/policyCards.ts. */
-export const evaluatePolicies = (cards, req, { requireConfirmed = false, asState = 'active' } = {}) => {
+ *  request comes to the patient as a question (§6.2). opts.preferUnfiltered
+ *  (Personal AS): when several cards allow, one that gives real names
+ *  decides, so the requester gets the most the patient allowed them, not
+ *  whatever card was saved first. Defaults keep the full edition's
+ *  behavior. Mirrors evaluate() in src/utils/policyCards.ts. */
+export const evaluatePolicies = (cards, req, { requireConfirmed = false, asState = 'active', preferUnfiltered = false } = {}) => {
   if (asState !== 'active') return { outcome: 'ask', decidedBy: null, reason: 'sharing-off' };
   const active = (cards || []).filter((c) => c && c.enabled !== false && (!requireConfirmed || !!c.confirmedAt));
   const deny = active.find((c) => c.outcome === 'deny' && cardMatches(c, req));
   if (deny) return { outcome: 'deny', decidedBy: deny };
   const ask = active.find((c) => c.outcome === 'ask' && cardMatches(c, req));
   if (ask) return { outcome: 'ask', decidedBy: ask };
-  const allow = active.find((c) => c.outcome === 'allow' && cardMatches(c, req));
+  const allow = (preferUnfiltered && active.find((c) => c.outcome === 'allow' && c.elements?.filtered === false && cardMatches(c, req)))
+    || active.find((c) => c.outcome === 'allow' && cardMatches(c, req));
   if (allow) return { outcome: 'allow', decidedBy: allow };
   return { outcome: 'ask', decidedBy: null };
 };

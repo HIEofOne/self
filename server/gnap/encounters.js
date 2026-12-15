@@ -9,6 +9,7 @@
  */
 import { createHash } from 'crypto';
 import { GNAP_DB, getDoc, updateDoc } from './store.js';
+import { afterWake } from './draft.js';
 
 export const SPEAKERS = Object.freeze(['physician', 'patient', 'other']);
 export const SIDES = Object.freeze(['patient', 'physician']);
@@ -23,8 +24,12 @@ export const BEAT_MS = 20 * 1000;
 export const LISTEN_STALE_MS = 60 * 1000;
 /** The most listening sessions one patient's MAIA starts in a day. */
 export const SESSIONS_PER_DAY = 30;
-/** A statement this short is not drafted into a request. */
+/** A statement this short is not drafted into a request, unless it was put to MAIA. */
 export const MIN_DRAFT_WORDS = 3;
+/** MAIA's name said alone ("Maya.") puts the same voice's next statement to MAIA, if it comes within this long. */
+export const WAKE_MS = 20 * 1000;
+/** A phone that took a statement to send has this long before another phone may (spec §4.4: one request per statement). */
+export const CLAIM_MS = 60 * 1000;
 
 const hashOf = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 32);
 export const encounterIdFor = (userId, thread) => `enc_${hashOf(`${userId}\n${thread}`)}`;
@@ -36,6 +41,22 @@ export const voiceOf = (v) => (typeof v === 'string' && /^[A-Z]{1,2}$/.test(v) ?
 
 const iso = (now) => new Date(now).toISOString();
 const wordsIn = (text) => String(text || '').trim().split(/\s+/).filter(Boolean).length;
+
+/**
+ * Was this statement put to MAIA (spec §4.4, v0.21)? It starts with MAIA's
+ * name and goes on, or the same voice said the name alone just before it.
+ */
+export function putToMaia(statements, s) {
+  if (afterWake(s.text)) return true;
+  if (!s.voice) return false;
+  const i = statements.indexOf(s);
+  for (let j = (i < 0 ? statements.length : i) - 1; j >= 0; j -= 1) {
+    const p = statements[j];
+    if (Date.parse(s.at) - Date.parse(p.at) > WAKE_MS) return false;
+    if (p.session === s.session && p.voice === s.voice) return afterWake(p.text) === '';
+  }
+  return false;
+}
 
 export function newEncounter({ userId, thread, subject = null, physicianName = '', now = Date.now() }) {
   return {
@@ -104,6 +125,7 @@ export function addStatements(enc, items, { session, now = Date.now() }) {
       text, suggestion: null, sent: null
     };
     enc.statements.push(s);
+    if (putToMaia(enc.statements, s)) s.toMaia = true;
     added.push(s);
   }
   l.beat = iso(now);
@@ -139,16 +161,34 @@ export function nameStatement(enc, { id, speaker, now = Date.now() }) {
 }
 
 /** Is this something MAIA should try to turn into a request? Only the physician's words, once. */
-export const needsDraft = (s) => !!s && s.speaker === 'physician' && !s.suggestion && !s.sent && wordsIn(s.text) >= MIN_DRAFT_WORDS;
+export const needsDraft = (s) => !!s && s.speaker === 'physician' && !s.suggestion && !s.sent
+  && (s.toMaia ? !!afterWake(s.text) || afterWake(s.text) === null : wordsIn(s.text) >= MIN_DRAFT_WORDS);
 
 /** What the drafter made of a statement: a request the physician can send, or nothing to ask. */
 export function setSuggestion(enc, id, result) {
   const s = (enc.statements || []).find((x) => x.id === id);
   if (!s || s.speaker !== 'physician' || s.sent) return false;
   s.suggestion = result?.ok && result.draft
-    ? { ...result.draft, words: result.words || '', by: result.by || null }
+    ? { ...result.draft, words: result.words || '', by: result.by || null, ...(s.toMaia ? { toMaia: true } : {}) }
     : { none: true };
   return true;
+}
+
+/**
+ * A phone takes a statement put to MAIA to send it (spec §4.4, v0.21): the
+ * physician said MAIA's name, so their phone sends it without a tap, and
+ * only the first of their phones to take it does. `by` names that phone for
+ * this page load; another may take it once CLAIM_MS has passed unsent.
+ */
+export function claimStatement(enc, { id, by, now = Date.now() }) {
+  const s = (enc.statements || []).find((x) => x.id === id);
+  if (!s || s.speaker !== 'physician' || !s.suggestion?.toMaia) return { error: 'NOT_FOUND' };
+  if (s.sent) return { error: 'SENT' };
+  const who = String(by || '').slice(0, 64);
+  if (!who) return { error: 'INVALID_REQUEST' };
+  if (s.claim && s.claim.by !== who && now - Date.parse(s.claim.at) < CLAIM_MS) return { error: 'CLAIMED' };
+  s.claim = { by: who, at: iso(now) };
+  return { ok: true };
 }
 
 /** The physician sent a request from what they said. */
@@ -172,6 +212,7 @@ export function encounterView(enc, { side, now = Date.now() }) {
     listening: l ? { by: l.by, since: l.since } : null,
     statements: (enc.statements || []).map((s) => ({
       id: s.id, at: s.at, by: s.by, speaker: s.speaker, voice: s.voice, text: s.text,
+      ...(s.toMaia ? { toMaia: true } : {}),
       ...(listener && s.session === listener ? { session: s.session } : {}),
       ...(side === 'physician' && s.suggestion && !s.suggestion.none ? { suggestion: s.suggestion } : {}),
       ...(s.sent ? { sent: s.sent } : {})
