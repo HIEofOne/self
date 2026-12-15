@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.6 (2026-12-15). Phases A and B built (§7); decisions D1–D7 made (§8); C–G proposed.**
+Status: **v0.8 (2026-12-15). Phases A, B and B2 (*Me and my MAIA*, §6.9) built (§7); decisions D1–D10 made (§8); C–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -92,6 +92,7 @@ from.
 | S8 Ready | Your MAIA is ready | Show your doctor your QR code, so they can ask your MAIA. | — | **Invite a doctor** | Later |
 | S9 QR | Show this to your doctor | A large QR code. Below: "It's also on your MAIA card in Wallet." | — | (none: S10 appears when they ask) | Done |
 | S10 Let in | *Dr. Lee Park* is asking | *lpark@clinic.example*, verified: "What medications is she on?" Let them in to make them your doctor: real names, they may read your records and ask your MAIA anything, and they keep a record of what you share. | — | **Let them in** | Decide this request only |
+| S11 My MAIA | My MAIA | Only you see this. Ask about your records, for example "What are my current medications?" | the entry box: "Ask your MAIA" | (Send) | — |
 | C1 Folder (computer) | Keep a copy on this computer | Choose a folder. Your records, lists and summary are copied into it, and you can add more files. | — | **Choose a folder** | Not now |
 
 ### The doctor
@@ -139,7 +140,7 @@ there, `/?setup=folder`; on a phone it says how) · **Ask Claude about MAIA**
 · **How requests travel** · **Community forum**.
 
 The patient, signed in on the phone: **Conversations** (the encounter
-screen) · **Show my QR code** · **My doctors** (stop one) · **Patient
+screen, whose first page is *My MAIA*, S11) · **Show my QR code** · **My doctors** (stop one) · **Patient
 Summary** · **Add records from a computer** (tells them step 20) · **My MAIA
 card** (add it to Wallet again) · **Full MAIA** · **Sign out**.
 
@@ -353,12 +354,93 @@ If PRF isn't available on that computer, the phone hands the folder key over
 once: the computer shows a QR code, the phone scans it and seals the key to
 it. The rest of the copy doesn't depend on it.
 
+### 6.9 Me and my MAIA (S11)
+After setup the phone showed only conversations with a doctor. With none
+yet, the patient could do nothing: "No conversations yet", the entry box
+said "Nobody to send to here", and + was dimmed. Their private chat with
+MAIA was only in the full MAIA. The twin is the patient's own first, so
+the phone has a conversation with it from the moment the summary is
+verified.
+
+**What the patient sees.** The first page of the encounter screen is always
+*My MAIA*, "Only you see this". **Verify** opens it, with three examples
+under the empty page ("What are my current medications?", "When was my last
+A1c?", "Show me my allergies"). Conversations with doctors follow it, page by
+page, as now. The entry box reads "Ask your MAIA", and **Send** asks the
+twin: no choice of whom to send to, since nobody else is here. Each answer
+is drawn as in a visit: records the patient asked for come back as the
+records, "Copied from your records", with their pages ("p. 12") opening the
+PDF; anything else goes to their private AI, whose answer is a gray bubble
+labelled "written by AI", with the model. Each exchange can be deleted, and
+so can the whole conversation. There is no microphone on this page:
+listening is for visits, and the keyboard's dictation types a question.
+
+**Under the patient's own policy, with no request.** The words go through
+the same path as asking the twin in a visit (`patientAsk`,
+`server/routes/gnap.js`; spec §3.2.4): the drafter, told they are the
+patient's, makes them a read or a question. A read returns the records from
+the Lists files (`readDatatypes`, identified), and needs no model, so it
+works before the private AI has started. A question goes to the private AI
+with the whole record (`server/private-ask.js`), with this conversation's
+recent exchanges as its history. The patient is the owner acting on their
+own record: there is no requester, no grant and no request row. It is
+logged as asking the twin is (`gnap_patient_asked`, without the words).
+
+**Kept on the server, for the patient only.** One document per patient in
+`maia_gnap` holds the exchanges (question, then records or answer, whether
+a model wrote it, the model, the time), so the patient's other devices and
+the Workbook's Mobile Preview show the same page, and a live event tells
+them it changed (`server/gnap/events.js`). It is never on a doctor's phone,
+in the Requests tab, or in the doctor's record of a visit (§6.7).
+
+**Topics.** **+** on this page starts a new topic: a line across the page,
+and the private AI no longer sees what came before it. The earlier
+exchanges stay above, until deleted.
+
+**Not in this phase.** Sending an answer from here to a doctor (D9); the
+full MAIA's chat showing this conversation (D10); commands ("invite Dr.
+Lee", "turn on listening"), which would be recognized here with a clear
+confirmation first (spec §3.2.4, *spoken commands*): until then, words here
+are always questions.
+
+**As built** (v0.8). The conversation is one `gnap_my_maia` document per
+patient in `maia_gnap` (`my_maia_<userId>`, `server/gnap/my-maia.js`), drawn
+as the first page of the patient's phone in `MobilePreview.vue`, so the
+Workbook's Mobile Preview shows it too.
+
+- **One question at a time.** The question is saved as waiting before the
+  twin is asked, so the patient's other devices show it at once, and a phone
+  that was locked finds the answer when it comes back. A second question
+  waits until the first is answered.
+- **Time limits.** An answer that takes more than 3 minutes is marked "took
+  too long"; one still waiting after 5 minutes (its server stopped) shows as
+  not finished. Either way **Try again** asks it once more, and **Delete**
+  removes it.
+- **When the private AI isn't ready** (a new MAIA right after setup), a
+  question says so under it, and asking for records still works.
+- **What the private AI is told:** that the patient is asking on their phone,
+  in their own conversation, which nobody else sees; with this topic's
+  earlier questions and the answers it wrote (the last four), not the
+  records it read.
+- **Live:** each change is an event (`my-maia`) on the patient's own stream
+  (`server/gnap/events.js`), never on a clinician's.
+- **Logged** as asking the twin in a visit is (`gnap_patient_asked`, without
+  the words); deletions as `gnap_my_maia_deleted`.
+
+**Routes** (Personal AS edition, in `ROUTE_FEATURES`; `server/routes/my-maia.js`):
+`GET /api/user-groups/my-maia` (the exchanges, and whether the twin is
+answering), `POST /api/user-groups/my-maia/ask` `{ text }` (one exchange),
+`POST /api/user-groups/my-maia/topic` (a new topic),
+`DELETE /api/user-groups/my-maia/:entryId` and `DELETE /api/user-groups/my-maia`.
+The spec describes it in §3.2.4 (v0.18).
+
 ## 7. Plan
 
 | Phase | What | Depends on |
 |---|---|---|
 | A ✓ | **Get Started** on the landing page, S1, S2, the patient's passkey with PRF, folder key at sign-up, ☰, remembered MAIA ID, *Use my email instead* | — |
 | B ✓ | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
+| B2 ✓ | S11, *Me and my MAIA* (§6.9): the patient's own conversation with their twin, the first page of the encounter screen | B |
 | C | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
 | D | The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
 | E | S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
@@ -432,6 +514,15 @@ Decided 2026-12-14:
 - **D7 The host keeps the doctor's sealed copy for 30 days.** The doctor's PDF
   is the lasting copy.
 
+Decided 2026-12-15 (*Me and my MAIA*, §6.9):
+
+- **D8 One conversation, with topics.** *My MAIA* is one page; **+** starts a
+  new topic in it, so the doctors' conversations stay one swipe away.
+- **D9 Private only, for now.** An answer here can't be sent to a doctor; the
+  patient asks again in that doctor's conversation, where **Share** exists.
+- **D10 Kept until the patient deletes it,** the latest 200 exchanges; the full
+  MAIA's chat stays separate for now.
+
 ## 9. Open issues
 
 1. The exact Health app path to Export PDF on the iOS versions we support.
@@ -468,6 +559,12 @@ Decided 2026-12-14:
     wrong one uses *Something's wrong* (phase G).
 
 ## Change log
+- v0.8 (2026-12-15): phase B2 built (§6.9 *As built*): one question at a
+  time, saved as waiting first; a 3-minute limit; the routes are under
+  `/api/user-groups/my-maia`.
+- v0.7 (2026-12-15): *Me and my MAIA* (§6.9, S11, phase B2): the patient's
+  own conversation with their twin on the phone, under their own policy,
+  with no request; decisions D8–D10.
 - v0.6 (2026-12-15), after the first run on an iPhone: the Lists build
   recognizes an Apple Health export before its footer cleanup, and the phone
   marks the file at upload (S6 said "Not an Apple Health export" before the

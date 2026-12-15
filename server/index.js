@@ -71,6 +71,7 @@ import setupEditionRoutes from './routes/edition.js';
 import setupSetupRoutes from './routes/setup.js';
 import setupInterviewRoutes from './routes/interview.js';
 import { setupPhoneRecordsRoutes } from './routes/phone-records.js';
+import { setupMyMaiaRoutes } from './routes/my-maia.js';
 import { createPhoneRecords } from './phone-records.js';
 import { combinedSummaryReview, getEdition, isFeatureEnabled, getHostRole, isGroupOnlyHost } from './edition.js';
 import { medsFromSummary } from './utils/summary-sections.js';
@@ -1734,6 +1735,8 @@ Object.assign(gnapHooks, setupGnapRoutes(app, {
 }));
 // One-time invitations to a clinician, their passkey on this host, and their own phone (spec Steps 1–3).
 setupInvitationRoutes(app, { cloudant, gnapHooks, auditLog });
+// Me and my MAIA (Phone_First_Setup.md §6.9): the patient's own conversation with their twin, the first page of their phone.
+setupMyMaiaRoutes(app, { cloudant, auditLog, gnapHooks });
 // Listening in an encounter (spec §4.4): AssemblyAI tokens for the listening phone, the transcript, and requests drafted from the physician's words.
 setupEncounterRoutes(app, {
   cloudant, speech: createSpeech({ log: (m) => console.warn(m) }),

@@ -258,6 +258,12 @@ export const ROUTE_FEATURES = Object.freeze({
   'GET /api/user-groups/encounters': 'requests',
   'POST /api/user-groups/encounters/:thread/:op': 'requests',
   'DELETE /api/user-groups/encounters/:thread': 'requests',
+  // Me and my MAIA (Phone_First_Setup.md §6.9): the patient's own conversation with their twin
+  'GET /api/user-groups/my-maia': 'requests',
+  'POST /api/user-groups/my-maia/ask': 'requests',
+  'POST /api/user-groups/my-maia/topic': 'requests',
+  'DELETE /api/user-groups/my-maia/:entryId': 'requests',
+  'DELETE /api/user-groups/my-maia': 'requests',
   'GET /api/user-groups/requests/:id/requester-view': 'mobile-preview',
   'POST /api/user-groups/requests/:id/decision': 'requests',
   'POST /api/user-groups/requests/:id/reply': 'requests',

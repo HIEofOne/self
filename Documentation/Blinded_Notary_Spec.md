@@ -4,7 +4,7 @@
 
 Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT, RFC 9901) · WebAuthn / Passkeys · MCP
 
-*Version 0.17 (2026-12-13). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)", "(v0.13)", "(v0.14)", "(v0.15)", "(v0.16)" or "(v0.17)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
+*Version 0.18 (2026-12-15). v0.4 is the baseline as received; v0.5 was the first revision made in this repository. Text added or changed since is marked "(v0.5)", "(v0.6)", "(v0.7)", "(v0.8)", "(v0.9)", "(v0.10)", "(v0.11)", "(v0.12)", "(v0.13)", "(v0.14)", "(v0.15)", "(v0.16)", "(v0.17)" or "(v0.18)". [Section 9](#9-changes-from-v04) lists every change, [Section 8.1](#81-open-issues-from-the-v05-review) lists the issues still open, and [Section 10](#10-maia-implementation-status) says which parts MAIA implements.*
 
 > **Companion Reading, Governance Alignment & Version Changes**
 >
@@ -41,6 +41,8 @@ Protocols: GNAP (RFC 9635) · UCAN 1.0 · SD-JWT VC (IETF draft, built on SD-JWT
 > **New in v0.16:** A question the patient says aloud may be asked of their twin with one tap on their own phone. It is the patient's private question to the twin (Section 3.2.3), not a request, and it names the statement it came from (Section 4.4).
 >
 > **New in v0.17:** Information leaves by deterministic policy, and that now includes what the patient asks for. The patient is under a policy too, their own, which lets them read and ask about everything. Their words become a request first, as a requester's do: asked for records, they get the records themselves, copied, and no model rewrites them; only a question goes to a model. Whatever a model writes is labelled as such wherever it is shown, also after the patient shares it, and a rule that lets one requester ask anything now lets them read the records too (Section 3.2.4, Listing 9, policy vocabulary v7). Spoken commands are not requests (Section 3.2.4). Reverses the v0.10 "no rule applies to the patient"; adds open issues 48 to 51 (Section 8.1).
+>
+> **New in v0.18:** The patient has a conversation of their own with their twin, the first page of their phone (Section 3.2.4). It is the owner acting on their own record: no requester, no grant, no request. Asked for records, the twin returns the records; asked a question, their private AI answers, labelled as written by AI. Nothing in it reaches anyone else.
 
 ## 1. Purpose & Design Principles
 
@@ -243,6 +245,7 @@ In testing, the patient asked their twin "Show me the patient summary." The ques
 - **Sharing a read shares records.** When the patient shares records they read, the requester receives the same records read again in the requester's own form (pseudonymized unless invited), not the patient's identified copy.
 - **A rule to ask anything reads too.** (Policy vocabulary v7.) A model answering from the whole record can quote any of it, so a read discloses nothing more, and it is the records rather than a model's rewriting. A rule that lets one requester ask anything, saved from v7 on, therefore also lets them read any category; its sentence says so ("may read my records and ask MAIA anything about them"). A rule saved before v7 keeps its edition and its meaning: questions only.
 - **The patient's own documents are outside this for now.** Changes the patient makes in their workbook (the summary they verify, the lists, the files) are not evaluated by policy. A policy that could refuse the patient's own edits would need a model good enough to explain itself, and is left for later.
+- **The patient's own conversation.** (v0.18) The patient also asks their twin outside any visit, in a conversation of their own on their phone ("My MAIA"; MAIA's design is in Phone_First_Setup.md §6.9). Their words go the same way as above, under their own policy: a read returns the records, a question goes to their private AI with the whole record, labelled as written by AI. There is no requester, no grant and no request: the owner is acting on their own record. The conversation is kept for the patient alone until they delete it; it is never on a requester's device, in a request, or in a clinician's record of a visit, and an answer there cannot be shared from it (the patient asks again in a requester's conversation to share).
 - **Spoken commands are not requests.** A patient or clinician who says something that is a command to MAIA ("stop listening", "share that with her") is not making a request to be evaluated by policy. MAIA may act on it only where a model reliably recognises it as a command, and only after a clear confirmation on the speaker's own phone that names what will happen. None is built (open issue 51).
 
 ## 4. Baseline 7-Step Protocol Flow
@@ -841,9 +844,14 @@ Each item says what the problem is and what is proposed. None of the proposals i
 - **Listing 9:** a shared twin entry says whether a model wrote it (`generated`), or carries the records the patient read.
 - **Section 8.1:** open issues 48 to 51.
 
+### 9.13 Changes from v0.17 (v0.18)
+
+- **Section 3.2.4:** the patient's own conversation with their twin, outside any visit, under their own policy and with no request.
+- **Section 10:** its status.
+
 ## 10. MAIA Implementation Status
 
-As of 2026-12-13. The plan follows the order in which the parts are needed for a first demonstration.
+As of 2026-12-15. The plan follows the order in which the parts are needed for a first demonstration.
 
 | **Part** | **In MAIA today** | **Planned** |
 |---|---|---|
@@ -855,5 +863,6 @@ As of 2026-12-13. The plan follows the order in which the parts are needed for a
 | Single-use invitation and invited users (Profile H) | (v0.11) Built. The patient makes, lists and withdraws invitations from their phone in the Mobile Preview; the clinician redeems one at /i/… with a passkey at the host and follows their own conversations at /c, on any device they add. (v0.12) A page cited to them with real names opens as that one page. A rule may name the invited person (vocabulary v6). | A Notary in place of the host (last row). |
 | The encounter on two phones (Section 3.2.3) | (v0.13) Built. The patient's phone (opened by default on a phone once there is a Patient Summary, or at /m) and the invited clinician's phone at /c are told of each change at once by an event stream, and fall back to regular checks. | Checked on a deployed host and real phones (open issue 40). |
 | Requests drafted from speech (Section 4.4) | (v0.14) Built. The patient turns listening on from their phone; either phone listens, streaming its audio to AssemblyAI with a one-session token, and asks who each new voice is; statements are kept with the conversation and shown on both phones; the clinician's phone shows a drafted request under what they said, sent with a tap. Tested with a stand-in speech service; not yet tried with live audio. | The drafter given the clinician's previous statements (issue 43); a self-hosted speech model (issue 10). |
+| The patient's own conversation with their twin (Section 3.2.4) | (v0.18) Built. The first page of the patient's phone; one question at a time, kept until the patient deletes it, with topics that end what the private AI is told. | Sharing from it, and commands, later. |
 | UCAN delegations and a separate Resource Server (Profile B) | Not built. | After the encounter. |
 | Notary: passkey identity provider, SD-JWT VC, blinded log, deposits | Not built. MAIA has its own returnable credit deposits on one host. | Last. |
