@@ -18,7 +18,7 @@ import PhoneReady from './setup/PhoneReady.vue';
 const props = defineProps<{ userId: string }>();
 const emit = defineEmits<{ 'full-app': [] }>();
 const state = ref<'loading' | 'setup' | 'verified' | 'ready'>('loading');
-/** S8's Invite a doctor: the phone screen opens with the QR code showing. */
+/** S8's Invite a doctor: the phone screen opens with the + sheet's ways to invite (§6.10). */
 const qrFirst = ref(false);
 
 onMounted(async () => {

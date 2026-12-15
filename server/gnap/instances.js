@@ -15,22 +15,34 @@ import { GNAP_DB, getDoc, updateDoc } from './store.js';
 
 const MAX_INSTANCES_PER_AS = 200;
 
-/** Issue (or return) the grant's instance_id once its requester verified an email. */
-export async function issueInstance(cloudant, grant, now = Date.now()) {
-  if (grant.instanceId) return grant.instanceId;
+/**
+ * A recognized client instance for a key whose email was just verified: after
+ * a request's email step (issueInstance), or before any request, at the
+ * visitor's email step (Phone_First_Setup.md §6.10).
+ */
+export async function registerInstance(cloudant, { userId, asId, clientKey, keyThumbprint, email, displayName }, now = Date.now()) {
   const id = newHandle();
   await cloudant.saveDocument(GNAP_DB, {
-    _id: `ci_${id}`, type: 'gnap_instance', userId: grant.userId, asId: grant.asId,
-    clientKey: grant.clientKey, keyThumbprint: grant.keyThumbprint,
-    email: grant.requester.email, displayName: grant.displayName || '',
+    _id: `ci_${id}`, type: 'gnap_instance', userId, asId,
+    clientKey, keyThumbprint, email, displayName: displayName || '',
     verifiedAt: new Date(now).toISOString(), expiresAt: new Date(now + INSTANCE_TTL_MS).toISOString(),
     forgottenAt: null
   });
-  await updateDoc(cloudant, grant._id, (g) => { g.instanceId = id; return true; });
-  await updateDoc(cloudant, `as_${grant.asId}`, (a) => {
-    a.instances = [...(a.instances || []), { id, email: grant.requester.email }].slice(-MAX_INSTANCES_PER_AS);
+  await updateDoc(cloudant, `as_${asId}`, (a) => {
+    a.instances = [...(a.instances || []), { id, email }].slice(-MAX_INSTANCES_PER_AS);
     return true;
   });
+  return id;
+}
+
+/** Issue (or return) the grant's instance_id once its requester verified an email. */
+export async function issueInstance(cloudant, grant, now = Date.now()) {
+  if (grant.instanceId) return grant.instanceId;
+  const id = await registerInstance(cloudant, {
+    userId: grant.userId, asId: grant.asId, clientKey: grant.clientKey, keyThumbprint: grant.keyThumbprint,
+    email: grant.requester.email, displayName: grant.displayName
+  }, now);
+  await updateDoc(cloudant, grant._id, (g) => { g.instanceId = id; return true; });
   return id;
 }
 

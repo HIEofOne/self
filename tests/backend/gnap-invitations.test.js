@@ -153,7 +153,7 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
       answerer: async (input) => { answered.push(input); return { text: 'From the lists.', model: 'm', truncated: false }; }, answerWaitMs: 2000, privateAsk
     });
     setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail, gnapHooks });
-    setupInvitationRoutes(app, { cloudant, gnapHooks, webauthn, now: () => clock, publicBaseUrl: () => baseUrl, readSourcePdf: async (u) => (u?.userId === 'pat01' ? SOURCE_PDF : null) });
+    setupInvitationRoutes(app, { cloudant, gnapHooks, webauthn, sendEmail, now: () => clock, publicBaseUrl: () => baseUrl, readSourcePdf: async (u) => (u?.userId === 'pat01' ? SOURCE_PDF : null) });
     server = await serve(app);
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
@@ -169,6 +169,9 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
       expect((await request(server).options(`/r/${AS_ID}`)).body.grant_request_endpoint).toBeUndefined();
       expect((await request(server).post(`/gnap/invite/${'a'.repeat(32)}/state`)).status).toBe(404);
       expect((await request(server).get('/gnap/clinician/me')).status).toBe(404);
+      expect((await asPatient(request(server).post('/api/invitations/settings')).send({ userId: 'pat01', emailInPerson: true })).status).toBe(404);
+      expect((await request(server).post(`/gnap/invite/${'a'.repeat(32)}/join`).send({})).status).toBe(404);
+      expect((await request(server).post(`/gnap/as/${AS_ID}/visitor`).send({})).status).toBe(404);
     });
     return;
   }
@@ -224,7 +227,7 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect(made.body.invitation.url).toBe(`${baseUrl}/i/${token}`);
     expect(token).toMatch(TOKEN_RE);
     const state = await request(server).post(`/gnap/invite/${token}/state`);
-    expect(state.body).toEqual({ state: 'open' });
+    expect(state.body).toEqual({ state: 'open', inPerson: false, askEmail: false });
     expect(JSON.stringify(state.body)).not.toMatch(/Pat|Doe|pat01/);
     expect((await request(server).post(`/gnap/invite/${'z'.repeat(32)}/state`)).body).toEqual({ state: 'unknown' });
     const list = (await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations;
@@ -552,5 +555,208 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect(patient().sharingPolicies).toHaveLength(0);
     expect((await claim(doc, 'docc', instanceId)).body.error).toBe('NOT_INVITED');
     expect((await ask(doc, instanceId)).status).toBe(401);
+  });
+  // ── Visitors, in person and remote (Phone_First_Setup.md §6.10) ──
+
+  const codeFor = (email) => emails.filter((e) => e.to === email).pop().text.match(/\d{6}/)[0];
+  const settings = (emailInPerson) => asPatient(request(server).post('/api/invitations/settings')).send({ userId: 'pat01', emailInPerson });
+  /** Someone at the request address who says they're with the patient: no email, no interaction (V2). */
+  const askedWithPatient = async (device, name = 'Dr. Lee Park') => {
+    const first = await signed(device, null, 'POST', `/gnap/as/${AS_ID}`, {
+      body: { access_token: { access: [access()] }, client: { key: { proof: 'httpsig', jwk: device.pub }, display: { name } }, maia_with_patient: true }
+    });
+    expect(first.status).toBe(200);
+    expect(first.body.access_token).toBeUndefined();
+    return first;
+  };
+
+  it('the request address tells its page who opened it, and nothing else about the patient', async () => {
+    const visitor = (r = {}) => request(server).post(`/gnap/as/${AS_ID}/visitor`).send(r);
+    expect((await visitor()).body).toEqual({ success: true, patient: false, owner: false, guest: false, emailInPerson: false });
+    // The patient signed in on this browser, and a browser that remembers their MAIA ID.
+    expect((await visitor().set('x-test-user', 'pat01')).body).toMatchObject({ patient: true });
+    expect((await visitor({ remembered: 'pat01' })).body).toMatchObject({ patient: false, owner: true });
+    expect((await visitor({ remembered: 'pat02' })).body).toMatchObject({ owner: false });
+    // One of their guests.
+    await redeemed();
+    expect((await visitor().set('x-test-session', 'lee')).body).toMatchObject({ guest: true, patient: false });
+    // The patient's rule for someone with them.
+    expect((await settings(true)).body).toMatchObject({ success: true, settings: { emailInPerson: true } });
+    expect((await visitor()).body.emailInPerson).toBe(true);
+    expect((await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.settings).toEqual({ emailInPerson: true });
+    expect((await request(server).post('/api/invitations/settings').send({ userId: 'pat01', emailInPerson: false })).status).toBe(401);
+    expect((await request(server).post(`/gnap/as/${'e'.repeat(32)}/visitor`).send({})).status).toBe(404);
+  });
+
+  it('an agent asking the request address for JSON gets the discovery document', async () => {
+    const d = await request(server).get(`/r/${AS_ID}`).set('Accept', 'application/json');
+    expect(d.status).toBe(200);
+    expect(d.body).toMatchObject({ grant_request_endpoint: `${baseUrl}/gnap/as/${AS_ID}`, maia_identify_endpoint: `${baseUrl}/gnap/as/${AS_ID}/identify` });
+    expect(d.headers.vary).toMatch(/Accept/);
+    expect((await request(server).get(`/r/${'e'.repeat(32)}`).set('Accept', 'application/json')).status).toBe(404);
+  });
+
+  it('a visitor verifies their email before asking: the request arrives from a verified email, with no interaction', async () => {
+    const phone = newDevice('remote');
+    const identify = (path, body) => signed(phone, null, 'POST', `/gnap/as/${AS_ID}/identify${path}`, { body: { key: phone.pub, ...body } });
+    // Signed by the key it names, or nothing.
+    expect((await request(server).post(`/gnap/as/${AS_ID}/identify`).send({ key: phone.pub, email: 'a@b.example' })).status).toBe(401);
+    expect((await identify('/verify', { code: '000000' })).body.error).toBe('NO_PENDING');
+    expect((await identify('', { name: 'Dr. Remote', email: 'not-an-email' })).body.error).toBe('INVALID_EMAIL');
+    expect((await identify('', { name: 'Dr. Remote', email: 'remote@clinic.example' })).body).toMatchObject({ success: true, sent: true });
+    expect((await identify('/verify', { code: '000000' })).body.error).toBe('BAD_CODE');
+    const v = await identify('/verify', { code: codeFor('remote@clinic.example') });
+    expect(v.body).toMatchObject({ success: true, displayName: 'Dr. Remote' });
+    // Its first request presents the instance: verified, waiting for the patient, no code to enter.
+    const r = await ask(phone, v.body.instance_id);
+    expect(r.status).toBe(200);
+    expect(r.body.interact).toBeUndefined();
+    const row = (await rows())[0];
+    expect(row).toMatchObject({ status: 'pending', requester: { name: 'Dr. Remote', email: 'remote@clinic.example', emailVerified: true } });
+    // So the patient can let them in.
+    expect((await letIn(row.id)).body).toMatchObject({ success: true, answered: true });
+  });
+
+  it('someone with the patient asks with no email; the patient lets them in, and their phone becomes their conversation', async () => {
+    const doc = newDevice('in-room');
+    const first = await askedWithPatient(doc);
+    const row = (await rows())[0];
+    expect(row).toMatchObject({ status: 'pending', requester: { name: 'Dr. Lee Park', emailVerified: false, withPatient: true } });
+    // The patient's own rule asks for an email in person too: not without one.
+    await settings(true);
+    expect((await letIn(row.id)).body.error).toBe('EMAIL_NOT_VERIFIED');
+    await settings(false);
+    const r = await letIn(row.id);
+    expect(r.body).toMatchObject({ success: true, answered: true, invitation: { name: 'Dr. Lee Park', letIn: true, redeemerEmail: null } });
+    // Their next check gets the answer, with real names, and the device it was asked from.
+    const done = await cont(doc, first.body.continue);
+    expect(done.status).toBe(200);
+    expect(done.body.instance_id).toEqual(expect.any(String));
+    expect((await read(doc, done.body.access_token)).body).toMatchObject({ type: 'answer', form: 'identified' });
+    const c = await claim(doc, 'room', done.body.instance_id);
+    expect(c.body).toMatchObject({ success: true, asId: AS_ID, displayName: 'Dr. Lee Park' });
+    expect((await request(server).get('/gnap/clinician/me').set('x-test-session', 'room')).body).toMatchObject({ signedIn: true, hasPasskey: false });
+    // The patient's list says how they came in.
+    const listed = (await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations[0];
+    expect(listed).toMatchObject({ state: 'redeemed', letIn: true, redeemerEmail: null });
+    // Someone who didn't say they're with the patient can't be let in without an email.
+    const far = newDevice('far2');
+    await signed(far, null, 'POST', `/gnap/as/${AS_ID}`, { body: { access_token: { access: [access()] }, client: { key: { proof: 'httpsig', jwk: far.pub }, display: { name: 'Far Away' } } } });
+    const farRow = (await rows()).find((x) => x.requester?.name === 'Far Away');
+    expect(farRow.requester.withPatient).toBeFalsy();
+    expect((await letIn(farRow.id)).body.error).toBe('EMAIL_NOT_VERIFIED');
+  });
+
+  it('the in-person code lasts ten minutes and works once, with a name only; a passkey can be saved later', async () => {
+    const made = (await invite({ name: '', inPerson: true, anything: true })).body.invitation;
+    expect(made).toMatchObject({ inPerson: true, state: 'open', expiresAt: '2026-12-12T12:10:00.000Z' });
+    const token = tokenOf(made.url);
+    expect((await request(server).post(`/gnap/invite/${token}/state`)).body).toEqual({ state: 'open', inPerson: true, askEmail: false });
+    const phone = newDevice('dr-phone');
+    const join = (device, session, body) => signed(device, session, 'POST', `/gnap/invite/${token}/join`, { body: { key: device.pub, ...body } });
+    expect((await join(phone, 'room', { name: '  ' })).body.error).toBe('NAME_NEEDED');
+    const j = await join(phone, 'room', { name: 'Dr. Lee Park' });
+    expect(j.body).toMatchObject({ success: true, asId: AS_ID, displayName: 'Dr. Lee Park', patientName: 'Pat Doe' });
+    expect((await join(newDevice('again'), 'other', { name: 'Someone' })).body.error).toBe('ALREADY_USED');
+    // In: the patient's rule lets them ask anything, with real names, from that phone.
+    expect(patient().sharingPolicies[0].elements.party).toMatchObject({ alias: 'Dr. Lee Park' });
+    const r = await ask(phone, j.body.instanceId);
+    expect((await read(phone, r.body.access_token)).body).toMatchObject({ form: 'identified' });
+    // That phone signs them in again; no passkey yet.
+    expect((await claim(phone, 'later', j.body.instanceId)).body).toMatchObject({ success: true });
+    expect((await request(server).get('/gnap/clinician/me').set('x-test-session', 'room')).body).toMatchObject({ name: 'Dr. Lee Park', hasPasskey: false });
+    // Their passkey, saved later, is added to who they are here.
+    const o = await request(server).post('/gnap/clinician/passkey/register-options').set('x-test-session', 'room').send({});
+    expect(o.status).toBe(200);
+    const v = await request(server).post('/gnap/clinician/passkey/register-verify').set('x-test-session', 'room')
+      .send({ challengeId: o.body.challengeId, response: { id: 'cred-room', good: true, challenge: o.body.options.challenge } });
+    expect(v.body).toMatchObject({ success: true, name: 'Dr. Lee Park' });
+    const me = (await request(server).get('/gnap/clinician/me').set('x-test-session', 'room')).body;
+    expect(me).toMatchObject({ hasPasskey: true, patients: [{ asId: AS_ID }] });
+    // A second one needs a name: they now have a passkey of their own.
+    expect((await request(server).post('/gnap/clinician/passkey/register-options').set('x-test-session', 'room').send({})).body.error).toBe('NAME_NEEDED');
+    // The patient's list shows them as joined in person.
+    const listed = (await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations.find((i) => i.state === 'redeemed');
+    expect(listed).toMatchObject({ inPerson: true, redeemerName: 'Dr. Lee Park' });
+    // Unused for ten minutes, a code expires.
+    const late = tokenOf((await invite({ name: '', inPerson: true })).body.invitation.url);
+    clock += 11 * 60 * 1000;
+    const latePhone = newDevice('late');
+    expect((await signed(latePhone, 'late', 'POST', `/gnap/invite/${late}/join`, { body: { key: latePhone.pub, name: 'Dr. Late' } })).body.error).toBe('EXPIRED');
+  });
+
+  it('a link can\'t be used with a name only', async () => {
+    const token = tokenOf((await invite()).body.invitation.url);
+    const phone = newDevice();
+    expect((await signed(phone, 'x', 'POST', `/gnap/invite/${token}/join`, { body: { key: phone.pub, name: 'Dr. Lee Park' } })).body.error).toBe('PASSKEY_NEEDED');
+  });
+
+  it('a link that asks for an email is used only after one is verified on that browser; the patient sees it', async () => {
+    const made = (await invite({ askEmail: true })).body.invitation;
+    expect(made.askEmail).toBe(true);
+    const token = tokenOf(made.url);
+    expect((await request(server).post(`/gnap/invite/${token}/state`).set('x-test-session', 'lee')).body).toEqual({ state: 'open', inPerson: false, askEmail: true, emailVerified: false });
+    await register('lee', 'Dr. Lee Park');
+    const phone = newDevice();
+    expect((await redeem(phone, 'lee', token)).body.error).toBe('EMAIL_NEEDED');
+    const email = (path, body) => request(server).post(`/gnap/invite/${token}/email${path}`).set('x-test-session', 'lee').send(body);
+    expect((await email('/verify', { code: '000000' })).body.error).toBe('NO_PENDING');
+    expect((await email('', { email: 'lpark@clinic.example' })).body).toMatchObject({ success: true, sent: true });
+    expect((await email('/verify', { code: '000000' })).body.error).toBe('BAD_CODE');
+    expect((await email('/verify', { code: codeFor('lpark@clinic.example') })).body).toMatchObject({ success: true, email: 'lpark@clinic.example' });
+    expect((await request(server).post(`/gnap/invite/${token}/state`).set('x-test-session', 'lee')).body.emailVerified).toBe(true);
+    // Another browser hasn't verified it.
+    expect((await request(server).post(`/gnap/invite/${token}/state`).set('x-test-session', 'other')).body.emailVerified).toBe(false);
+    expect((await redeem(phone, 'lee', token)).status).toBe(200);
+    const listed = (await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations[0];
+    expect(listed).toMatchObject({ state: 'redeemed', redeemerName: 'Dr. Lee Park', redeemerEmail: 'lpark@clinic.example' });
+    // A link that doesn't ask has no email step.
+    const plain = tokenOf((await invite()).body.invitation.url);
+    expect((await request(server).post(`/gnap/invite/${plain}/email`).set('x-test-session', 'lee').send({ email: 'x@y.example' })).status).toBe(404);
+  });
+
+  it('in person, the patient\'s rule asks for an email too: the code then asks for one before the name', async () => {
+    await settings(true);
+    const made = (await invite({ name: '', inPerson: true })).body.invitation;
+    expect(made.askEmail).toBe(true);
+    const token = tokenOf(made.url);
+    const phone = newDevice();
+    const join = () => signed(phone, 'room', 'POST', `/gnap/invite/${token}/join`, { body: { key: phone.pub, name: 'Dr. Lee Park' } });
+    expect((await join()).body.error).toBe('EMAIL_NEEDED');
+    await request(server).post(`/gnap/invite/${token}/email`).set('x-test-session', 'room').send({ email: 'lpark@clinic.example' });
+    await request(server).post(`/gnap/invite/${token}/email/verify`).set('x-test-session', 'room').send({ code: codeFor('lpark@clinic.example') });
+    expect((await join()).body).toMatchObject({ success: true });
+    expect((await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations[0]).toMatchObject({ redeemerEmail: 'lpark@clinic.example' });
+  });
+
+  it('the email step still works after the patient answered (issue 109), and says so plainly once the request is closed', async () => {
+    const doc = newDevice('slow');
+    const first = await signed(doc, null, 'POST', `/gnap/as/${AS_ID}`, {
+      body: { access_token: { access: [access()] }, client: { key: { proof: 'httpsig', jwk: doc.pub }, display: { name: 'Dr. Slow' } }, interact: INTERACT }
+    });
+    const ix = new URL(first.body.interact.redirect).pathname;
+    const row = (await rows())[0];
+    // The patient answers before the email is verified.
+    await asPatient(request(server).post(`/api/user-groups/requests/${row.id}/decision`)).send({ userId: 'pat01', decision: 'accept' });
+    expect((await request(server).post(`${ix}/code`).send({ email: 'slow@clinic.example' })).body).toMatchObject({ success: true });
+    const v = await request(server).post(`${ix}/verify`).send({ code: codeFor('slow@clinic.example') });
+    expect(v.body).toMatchObject({ success: true, done: true });
+    const ref = new URL(v.body.redirect).searchParams.get('interact_ref');
+    const done = await cont(doc, first.body.continue, { interact_ref: ref });
+    expect(done.status).toBe(200);
+    expect(done.body.access_token).toBeDefined();
+    expect((await rows()).find((x) => x.id === row.id)).toMatchObject({ status: 'accepted', requester: { email: 'slow@clinic.example', emailVerified: true } });
+    // Declined: the page and its steps say the request is closed.
+    const other = newDevice('declined');
+    const second = await signed(other, null, 'POST', `/gnap/as/${AS_ID}`, {
+      body: { access_token: { access: [access()] }, client: { key: { proof: 'httpsig', jwk: other.pub }, display: { name: 'Dr. No' } }, interact: INTERACT }
+    });
+    const ix2 = new URL(second.body.interact.redirect).pathname;
+    const row2 = (await rows()).find((x) => x.requester?.name === 'Dr. No');
+    await asPatient(request(server).post(`/api/user-groups/requests/${row2.id}/decision`)).send({ userId: 'pat01', decision: 'decline' });
+    const page = await request(server).get(ix2);
+    expect(page.status).toBe(200);
+    expect(page.text).toMatch(/This request is closed/);
+    expect((await request(server).post(`${ix2}/code`).send({ email: 'no@clinic.example' })).body.error).toBe('CLOSED');
   });
 });

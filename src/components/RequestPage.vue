@@ -2,9 +2,9 @@
   <div class="rq">
     <div class="rq__card">
       <div class="rq__brand">MAIA</div>
-      <h1 class="rq__title">{{ addingDocument ? 'Send a document' : 'Ask for health information' }}</h1>
-      <p class="rq__lead">
-        This link reaches one person's MAIA: their own AI agent, which keeps
+      <h1 class="rq__title">{{ title }}</h1>
+      <p v-if="phase === 'who'" class="rq__lead">
+        This address reaches one person's MAIA: their own AI agent, which keeps
         their health records and answers requests under the rules they set.
         <template v-if="addingDocument">It may accept a document you send, ask them first, or decline it.</template>
         <template v-else>They may answer at once, ask to decide themselves, or decline.</template>
@@ -20,19 +20,67 @@
         <p>{{ error }}</p>
       </div>
 
-      <!-- The request form -->
+      <!-- The patient's own browser: their MAIA, not a request (Phone_First_Setup.md §6.10) -->
+      <div v-else-if="phase === 'home'">
+        <p>This is your MAIA's request address, the one on your Wallet card. Others scan it to ask your MAIA.</p>
+        <div class="rq__actions">
+          <q-btn color="primary" unelevated no-caps :label="`Sign in as ${remembered}`" href="/" />
+          <q-btn flat no-caps color="grey-8" label="I'm someone else: ask" @click="phase = 'who'" />
+        </div>
+      </div>
+
+      <!-- V1: who's asking -->
+      <form v-else-if="phase === 'who'" class="rq__form" @submit.prevent="afterWho">
+        <q-input v-model="form.name" outlined dense label="Your name" maxlength="60" autocomplete="name" />
+        <q-input v-model="form.organization" outlined dense label="Organization (optional)" maxlength="60" class="q-mt-sm" />
+        <div class="rq__actions">
+          <q-btn type="submit" color="primary" unelevated no-caps label="Continue" :disable="!form.name.trim()" />
+        </div>
+      </form>
+
+      <!-- V2: in the room, or not -->
+      <div v-else-if="phase === 'where'">
+        <div class="rq__choices">
+          <q-btn color="primary" unelevated no-caps label="Yes, I'm with them" @click="choosePlace(true)" />
+          <q-btn color="primary" outline no-caps label="No" @click="choosePlace(false)" />
+        </div>
+        <p class="rq__note">
+          With them: {{ emailInPerson ? 'they ask for your email too, and' : 'no email;' }} your request waits until they let you in on their phone.
+          Not with them: you verify an email first, so they know who is asking.
+        </p>
+      </div>
+
+      <!-- V3: the email, before anything is sent -->
+      <form v-else-if="phase === 'email'" class="rq__form" @submit.prevent="idf.sent ? checkIdentify() : sendIdentify()">
+        <p class="rq__note">
+          {{ withPatient ? 'This person asks everyone for an email, even in person.' : 'The person sees this email.' }}
+          Hide My Email works: they then see the relay address.
+        </p>
+        <q-input v-if="!idf.sent" v-model="idf.email" outlined dense type="email" label="Your email" autocomplete="email" maxlength="200" />
+        <template v-else>
+          <p>We sent a code to <strong>{{ idf.email }}</strong>. It expires in 10 minutes.</p>
+          <q-input v-model="idf.code" outlined dense inputmode="numeric" autocomplete="one-time-code" label="The code" maxlength="6" />
+          <p v-if="idf.devCode" class="rq__muted">Email delivery is off here. The code is {{ idf.devCode }}.</p>
+        </template>
+        <p v-if="error" class="rq__err">{{ error }}</p>
+        <div class="rq__actions">
+          <q-btn type="submit" color="primary" unelevated no-caps :label="idf.sent ? 'Verify' : 'Send the code'" :loading="busy"
+                 :disable="idf.sent ? idf.code.trim().length < 6 : !idf.email.trim()" />
+          <q-btn v-if="idf.sent" flat no-caps color="grey-8" label="Use another email" @click="idf.sent = false; idf.code = ''; error = ''" />
+        </div>
+      </form>
+
+      <!-- V4: the request -->
       <form v-else-if="phase === 'form'" class="rq__form" @submit.prevent="addingDocument ? sendDocument() : send()">
         <q-btn-toggle v-model="mode" spread no-caps unelevated toggle-color="primary" color="grey-2" text-color="grey-9" class="rq__mode"
                       :options="[{ label: 'Ask for information', value: 'ask' }, { label: 'Add a document', value: 'document' }]" />
         <div v-if="known" class="rq__known">
-          You're {{ addingDocument ? 'sending' : 'asking' }} as <strong>{{ known.displayName || 'your earlier self' }}</strong>, recognized from the email you
-          verified before, so there's no code this time.
+          You're {{ addingDocument ? 'sending' : 'asking' }} as <strong>{{ known.displayName || 'your earlier self' }}</strong>, with the email you verified.
           <a href="#" @click.prevent="notMe">Not you?</a>
         </div>
-        <template v-else>
-          <q-input v-model="form.name" outlined dense label="Your name" maxlength="60" :rules="[(v) => !!v.trim() || 'Your name is needed']" />
-          <q-input v-model="form.organization" outlined dense label="Organization (optional)" maxlength="60" />
-        </template>
+        <div v-else-if="withPatient" class="rq__known">
+          You're asking as <strong>{{ displayName }}</strong>, with the person. They let you in on their phone.
+        </div>
         <template v-if="addingDocument">
           <q-file v-model="docFile" outlined dense class="q-mt-md" :accept="DOCUMENT_ACCEPT" :max-file-size="MAX_DOCUMENT_BYTES" label="The document (PDF, JPEG, PNG or text, up to 20 MB)"
                   @rejected="docError = 'Choose a PDF, JPEG, PNG or text file of 20 MB or less.'">
@@ -71,10 +119,15 @@
         <q-input v-model="form.message" outlined dense autogrow type="textarea" maxlength="1000" counter
                  label="Message to the person (optional)" class="q-mt-md" />
         <q-checkbox v-if="known && !addingDocument" v-model="withCredits" dense class="q-mt-md" label="Offer credits with this request (you'll choose on the next page)" />
+        <button v-if="withPatient && !known && !addingDocument" type="button" class="rq__textlink" :disabled="busy" @click="sendHere">No question yet: let them know I'm here</button>
         <p v-if="addingDocument" class="rq__note">
           <template v-if="!known">Next you'll verify your email: a document is accepted only from someone who has. </template>
           Your file is sent only if the person's MAIA agrees, locked so that only they can open it.
           Once it is sent, you're done: MAIA emails you when they decide.
+        </p>
+        <p v-else-if="withPatient && !known" class="rq__note">
+          The person sees your request on their phone. When they let you in, this page opens your conversation with their MAIA.
+          Your browser makes a private key for it: come back in this same browser.
         </p>
         <p v-else-if="!known" class="rq__note">
           Next you'll verify your email, so the person knows who is asking and
@@ -139,18 +192,24 @@
       </div>
 
       <div v-else-if="phase === 'waiting' && current">
-        <div class="rq__status"><q-icon name="hourglass_top" size="20px" color="amber-8" /> Waiting for an answer</div>
-        <p>
+        <div class="rq__status"><q-icon name="hourglass_top" size="20px" color="amber-8" /> Sent {{ sinceSent }} ago</div>
+        <p v-if="current.withPatient">
+          <template v-if="current.what === 'notification-only'">They know you're here: it's on their phone.</template>
+          <template v-else>Your request for <strong>{{ whatLabel(current.what) }}</strong> is on their phone.</template>
+          When they let you in, this page opens your conversation with their MAIA.
+        </p>
+        <p v-else>
           Your request for <strong>{{ whatLabel(current.what) }}</strong> is with the person's MAIA.
           If you verified your email, we'll email you when there's an answer.
           You can close this page: come back to this link, in this browser, to see it.
         </p>
         <p v-if="current.draft?.question" class="rq__question">“{{ current.draft.question }}”</p>
-        <p class="rq__muted">This page checks every few seconds while it is open.</p>
+        <p class="rq__muted">This page follows it while it is open.</p>
         <p v-if="note" class="rq__muted">{{ note }}</p>
         <div class="rq__actions">
+          <q-btn color="primary" unelevated no-caps label="Ask something else" @click="newRequest" />
           <q-btn color="primary" outline no-caps label="Check now" :loading="busy" @click="checkNow" />
-          <q-btn flat no-caps color="grey-8" label="Withdraw request" :loading="busy" @click="doWithdraw" />
+          <q-btn flat no-caps color="grey-8" label="Withdraw" :loading="busy" @click="doWithdraw" />
         </div>
       </div>
 
@@ -216,29 +275,40 @@
         </div>
       </div>
 
-      <p v-if="phase !== 'form' && error" class="rq__err">{{ error }}</p>
+      <p v-if="!['form', 'email'].includes(phase) && error" class="rq__err">{{ error }}</p>
+      <!-- Not the patient's welcome page as the visitor's way on: two small links that say what they are -->
+      <div v-if="!['loading', 'home'].includes(phase)" class="rq__foot rq__noprint">
+        <a href="/">I'm the patient: sign in</a>
+        <span aria-hidden="true">·</span>
+        <a href="/" target="_blank" rel="noopener">What is MAIA?</a>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * A patient's personal request page, /r/:asId (group_requests.md §10.10):
- * one small GNAP client. It signs every call with a key made in this
- * browser, sends the requester to verify an email, waits for the patient,
- * and reads the privacy-filtered answer from the patient's MAIA. Nothing
- * is emailed with record data; the answer is shown here only.
+ * A patient's personal request page, /r/:asId (group_requests.md §10.10), the address in their QR code and Wallet card: one small GNAP client that first works out who opened it, then asks who they are, whether they're with the patient, and (unless they are) their email, before anything is sent (Phone_First_Setup.md §6.10).
+ *
+ * It signs every call with a key made in this browser, waits for the
+ * patient, and reads the answer from the patient's MAIA. The patient signed
+ * in here goes to their phone screen, and one of their guests to their
+ * conversation. Nothing is emailed with record data; the answer is shown
+ * here only.
  */
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
 import {
   startRequest, startDocument, uploadDocument, finishInteraction, poll, withdraw, readAnswer, loadRequests, saveRequest, getClientKey,
-  loadInstance, forgetInstance, draftRequest, claimLetInDevice, UnsupportedBrowserError, type SavedRequest, type Answer, type SavedInstance, type Draft
+  loadInstance, forgetInstance, draftRequest, claimLetInDevice, startIdentify, finishIdentify, UnsupportedBrowserError,
+  type SavedRequest, type Answer, type SavedInstance, type Draft
 } from '../gnap/client';
+import { rememberedUserId } from '../utils/phoneSetup';
 import {
   WHAT, WHY, whatLabel, answerToHtml, DATATYPES, draftWords, DOCUMENT_KINDS, DOCUMENT_TYPES, DOCUMENT_ACCEPT, MAX_DOCUMENT_BYTES
 } from '../gnap/requestForm';
 
-type Phase = 'loading' | 'gone' | 'unsupported' | 'form' | SavedRequest['status'];
+// home: the patient's own browser; who, where, email: the visitor's V1–V3; form: V4 (Phone_First_Setup.md §6.10).
+type Phase = 'loading' | 'gone' | 'unsupported' | 'home' | 'who' | 'where' | 'email' | 'form' | SavedRequest['status'];
 
 const asId = (window.location.pathname.match(/^\/r\/([0-9a-f]{32})\/?$/) || [])[1] || '';
 const phase = ref<Phase>('loading');
@@ -249,6 +319,89 @@ const note = ref('');
 const answer = ref<Answer | null>(null);
 const answerError = ref('');
 const form = reactive({ name: '', organization: '', datatype: 'question', purpose: 'clinical', message: '' });
+
+// ── Who is asking, and where (Phone_First_Setup.md §6.10) ──
+/** They said they're with the patient: no email, and the patient's Let them in is the check (D11). */
+const withPatient = ref(false);
+/** The patient asks for an email in person too. */
+const emailInPerson = ref(false);
+/** The MAIA ID this browser remembers, when it is this patient's. */
+const remembered = ref('');
+const idf = reactive({ email: '', code: '', sent: false, devCode: '' });
+const displayName = computed(() => [form.name.trim(), form.organization.trim()].filter(Boolean).join(', '));
+const nowMs = ref(Date.now());
+const clock = setInterval(() => { nowMs.value = Date.now(); }, 1000);
+onUnmounted(() => clearInterval(clock));
+const sinceSent = computed(() => {
+  const s = Math.max(0, Math.floor((nowMs.value - Date.parse(current.value?.createdAt || '')) / 1000));
+  if (!Number.isFinite(s)) return '';
+  if (s < 3600) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const h = Math.floor(s / 3600);
+  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} days`;
+});
+const title = computed(() => {
+  switch (phase.value) {
+    case 'home': return 'Your MAIA';
+    case 'who': return "Who's asking?";
+    case 'where': return 'Are you with the person now?';
+    case 'email': return 'Your email';
+    case 'form': return addingDocument.value ? 'Send a document' : 'What do you want to know?';
+    case 'waiting': return current.value?.document ? 'Send a document' : 'Waiting for the person';
+    default: return addingDocument.value ? 'Send a document' : 'Ask for health information';
+  }
+});
+/** Where a new request starts: the request itself for someone this browser already speaks for, else who they are. */
+const startPhase = (): Phase => (known.value || form.name.trim() ? 'form' : 'who');
+const afterWho = () => {
+  if (!form.name.trim()) return;
+  error.value = '';
+  // A document needs a verified email (D15), so "with them" doesn't apply.
+  phase.value = known.value ? 'form' : mode.value === 'document' ? 'email' : 'where';
+};
+const choosePlace = (here: boolean) => {
+  withPatient.value = here;
+  error.value = '';
+  phase.value = here && !emailInPerson.value ? 'form' : 'email';
+};
+const idfError = (code: string, sending: boolean) => (
+  code === 'INVALID_EMAIL' ? 'Enter a valid email.'
+    : code === 'RATE_LIMITED' || code === 'too_many_attempts' ? 'Too many tries. Wait a few minutes, then try again.'
+      : code === 'BAD_CODE' ? 'That code is not right.'
+        : code === 'CODE_EXPIRED' || code === 'NO_PENDING' ? 'That code expired. Send a new one.'
+          : code === 'TOO_MANY_ATTEMPTS' ? 'Too many wrong codes. Send a new one.'
+            : sending ? "The code couldn't be sent. Try again." : "Your email couldn't be verified. Try again.");
+const sendIdentify = async () => {
+  if (!idf.email.trim() || busy.value) return;
+  error.value = '';
+  busy.value = true;
+  try {
+    const r = await startIdentify(asId, displayName.value, idf.email.trim());
+    if (r.autoVerified) { busy.value = false; await checkIdentify(); return; }
+    idf.sent = true;
+    idf.devCode = r.devCode || '';
+  } catch (e) {
+    if (e instanceof UnsupportedBrowserError) { error.value = e.message; phase.value = 'unsupported'; return; }
+    error.value = idfError((e as { code?: string })?.code || '', true);
+  } finally {
+    busy.value = false;
+  }
+};
+const checkIdentify = async () => {
+  if (busy.value) return;
+  error.value = '';
+  busy.value = true;
+  try {
+    known.value = await finishIdentify(asId, idf.code.trim());
+    idf.sent = false;
+    idf.code = '';
+    idf.devCode = '';
+    phase.value = 'form';
+  } catch (e) {
+    error.value = idfError((e as { code?: string })?.code || '', false);
+  } finally {
+    busy.value = false;
+  }
+};
 
 // A question in the requester's own words (Blinded_Notary_Spec.md §3.2.2):
 // the person's MAIA drafts a request from it, the requester reads the draft
@@ -304,7 +457,7 @@ const makeDraft = async () => {
 /** Recognized from an earlier verified email at this link (§10.6). */
 const known = ref<SavedInstance | null>(null);
 const withCredits = ref(false);
-const notMe = async () => { await forgetInstance(asId); known.value = null; };
+const notMe = async () => { await forgetInstance(asId); known.value = null; form.name = ''; form.organization = ''; phase.value = 'who'; };
 
 // Adding a document (§10.12): the page keeps the file until the patient's
 // MAIA gives an upload token, then sends it once.
@@ -322,7 +475,7 @@ const show = async (r: SavedRequest | null) => {
   stopTimer();
   current.value = r;
   if (r?.document) document.title = 'Send a document to a MAIA';
-  phase.value = r ? r.status : 'form';
+  phase.value = r ? r.status : startPhase();
   if (r?.status === 'waiting') schedule(r);
   if (r?.status === 'ready' && !answer.value) await loadAnswer(r);
   if (r?.status === 'upload') await upload(r);
@@ -382,12 +535,18 @@ const openIfLetIn = async () => {
   window.location.replace(`/c/${asId}`);
   return true;
 };
+/** With the patient and let in (§6.10): this device learns it's theirs only with the answer. */
+const letInHere = async (r: SavedRequest) => !!r.withPatient && r.status === 'ready' && openIfLetIn();
 /** While the page is open, ask again when the wait it was given is over. */
 const schedule = (r: SavedRequest) => {
   const delay = Math.max(5000, (r.nextPollAt || 0) - Date.now());
   pollTimer = setTimeout(async () => {
     if (await openIfLetIn()) return;
-    try { await show(await poll(r)); } catch { schedule(r); }
+    try {
+      const next = await poll(r);
+      if (await letInHere(next)) return;
+      await show(next);
+    } catch { schedule(r); }
   }, delay);
 };
 
@@ -415,7 +574,10 @@ const send = async () => {
       if (d.action === 'read') delete d.question; else d.question = String(d.question || '').trim();
       if (!d.period?.start && !d.period?.end) delete d.period;
     }
-    const r = await startRequest(asId, { ...form, ...(d ? { draft: d, what: draftWords(d) } : {}) }, `${window.location.origin}/r/${asId}`, { withCredits: withCredits.value });
+    // With the patient and no email: no interaction, and the patient's tap lets them in (§6.10).
+    const here = withPatient.value && !known.value;
+    const r = await startRequest(asId, { ...form, ...(d ? { draft: d, what: draftWords(d) } : {}) }, `${window.location.origin}/r/${asId}`,
+      { withCredits: withCredits.value, ...(here ? { withPatient: true, verify: false } : {}) });
     known.value = await loadInstance(asId).catch(() => null); // cleared if no longer recognized
     if (r.status === 'verify' && r.interact?.redirect) {
       window.location.href = r.interact.redirect;
@@ -428,6 +590,15 @@ const send = async () => {
   } finally {
     busy.value = false;
   }
+};
+
+/** "No question yet": a request that asks for nothing, so the person can let them in (V4). */
+const sendHere = async () => {
+  review.value = null;
+  form.datatype = 'notification-only';
+  if (!form.message.trim()) form.message = "I'm here with you.";
+  await send();
+  if (phase.value === 'form') form.datatype = 'question';
 };
 
 const goVerify = () => { if (current.value?.interact?.redirect) window.location.href = current.value.interact.redirect; };
@@ -445,6 +616,7 @@ const checkNow = async () => {
   try {
     const before = current.value;
     const r = await poll(before);
+    if (await letInHere(r)) return;
     if (r.status === 'waiting' && r.continueToken === before.continueToken) note.value = 'No answer yet. MAIA asks again on its own while this page is open.';
     await show(r);
   } catch (e) {
@@ -473,7 +645,8 @@ const newRequest = async () => {
   current.value = null;
   review.value = null;
   words.value = '';
-  phase.value = 'form';
+  form.datatype = 'question';
+  phase.value = startPhase();
 };
 
 const printAnswer = () => window.print();
@@ -490,6 +663,18 @@ onMounted(async () => {
   } catch (e) {
     if (e instanceof UnsupportedBrowserError) { error.value = e.message; phase.value = 'unsupported'; return; }
   }
+
+  // Who opened it (§6.10): the patient signed in here goes to their phone
+  // screen, one of their guests to their conversation, and a browser that
+  // remembers this patient's MAIA ID is offered its sign-in.
+  remembered.value = rememberedUserId() || '';
+  const visitor = await fetch(`/gnap/as/${asId}/visitor`, {
+    method: 'POST', credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ remembered: remembered.value })
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (visitor?.patient) { window.location.replace('/m'); return; }
+  if (visitor?.guest && mode.value !== 'document') { window.location.replace(`/c/${asId}`); return; }
+  emailInPerson.value = !!visitor?.emailInPerson;
 
   known.value = await loadInstance(asId).catch(() => null);
   // Let in by the patient: their conversation, not the form.
@@ -523,6 +708,8 @@ onMounted(async () => {
     await show(null);
     return;
   }
+  // The patient's own browser, signed out: their MAIA first, not a request.
+  if (visitor?.owner && !latest) { phase.value = 'home'; return; }
   await show(latest && !['withdrawn'].includes(latest.status) ? latest : null);
 });
 </script>
@@ -549,6 +736,10 @@ onMounted(async () => {
 .rq__question { font-style: italic; margin: 8px 0 0; }
 .rq__reply { background: #fff; }
 .rq__center { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 24px 0; }
+.rq__choices { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 14px; }
+.rq__textlink { background: none; border: 0; padding: 8px 0; color: #1976d2; font: inherit; font-size: 14px; cursor: pointer; text-align: left; }
+.rq__foot { margin-top: 22px; padding-top: 12px; border-top: 1px solid #eee; font-size: 13px; color: #888; display: flex; gap: 8px; }
+.rq__foot a { color: #555; }
 .rq__answer { white-space: pre-wrap; word-break: break-word; line-height: 1.5; background: #fafafa; border: 1px solid #eee; border-radius: 8px; padding: 14px 16px; margin: 8px 0 12px; }
 @media print {
   .rq { background: #fff; padding: 0; }

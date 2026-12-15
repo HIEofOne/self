@@ -57,8 +57,9 @@ export function qrLabelLines(label: { name?: string | null; id?: string | null }
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
 /**
- * The QR code with the patient's name and MAIA ID under it, on white, so the
- * photo says whose code it is and Wallet has a name to suggest. Returns ''
+ * The QR code with "MAIA" over it and the patient's name and MAIA ID under
+ * it, on white, so the photo says what and whose code it is, and Wallet has
+ * a name to suggest (whether it uses the heading is untried: open issue 20). Returns ''
  * when it can't be labelled (or has no MAIA ID): an unlabelled code is never
  * saved. The one-time invitation link is not made this way and stays unnamed.
  */
@@ -69,19 +70,27 @@ export async function labelledQr(qrDataUrl: string, label: { name?: string | nul
     img.src = qrDataUrl;
     await img.decode();
     const pad = 48;
+    // The heading's band above the code.
+    const head = 120;
     const size = img.naturalWidth;
     const [first, second] = qrLabelLines(label);
     const canvas = document.createElement('canvas');
     canvas.width = size + pad * 2;
-    canvas.height = size + pad * 2 + 120;
+    canvas.height = head + size + pad * 2 + 120;
     const g = canvas.getContext('2d');
     if (!g) return '';
     g.fillStyle = '#fff';
     g.fillRect(0, 0, canvas.width, canvas.height);
-    g.drawImage(img, pad, pad);
-    g.fillStyle = '#111';
+    g.drawImage(img, pad, head + pad);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
+    g.fillStyle = '#1565c0';
+    g.font = `800 64px ${FONT}`;
+    g.fillText('MAIA', canvas.width / 2, pad + 26);
+    g.fillStyle = '#555';
+    g.font = `400 28px ${FONT}`;
+    g.fillText('Scan to ask my MAIA', canvas.width / 2, pad + 84);
+    g.fillStyle = '#111';
     // Shrink a long name until it fits the width.
     const fit = (text: string, weight: number, px: number) => {
       for (; px > 16; px -= 2) {
@@ -90,10 +99,10 @@ export async function labelledQr(qrDataUrl: string, label: { name?: string | nul
       }
     };
     fit(first, 700, 46);
-    g.fillText(first, canvas.width / 2, size + pad + 40);
+    g.fillText(first, canvas.width / 2, head + size + pad + 40);
     g.fillStyle = '#444';
     fit(second, 400, 34);
-    g.fillText(second, canvas.width / 2, size + pad + 96);
+    g.fillText(second, canvas.width / 2, head + size + pad + 96);
     return canvas.toDataURL('image/png');
   } catch {
     return '';
