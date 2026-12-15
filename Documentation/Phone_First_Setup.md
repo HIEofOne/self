@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.10 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9) and C (the QR code and *Let them in*, §6.6) built (§7); decisions D1–D10 made (§8); D–G proposed.**
+Status: **v0.11 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9) and C (the QR code and *Let them in*, §6.6) built (§7); decisions D1–D10 made (§8); D (the doctor's record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -90,7 +90,7 @@ from.
 | S6 Setting up | Setting up your MAIA | You can lock your phone. MAIA keeps working and opens here when it's ready. | four rows: Uploaded · Lists · Indexed · Summary, each ✓ or a spinner with minutes elapsed | (none while working) | — |
 | S7 Summary | Your Patient Summary | The summary, opened at **Current Medications**, which is highlighted. | — | **Verify** | Something's wrong |
 | S8 Ready | Your MAIA is ready | Show your doctor your QR code, so they can ask your MAIA. | — | **Invite a doctor** | Later |
-| S9 QR | Show this to your doctor | A large QR code. Below: "It's also on your MAIA card in Wallet." | — | (none: S10 appears when they ask) | Done |
+| S9 QR | Show this to your doctor | A large QR code, with the patient's name (as their Patient Summary gives it) and MAIA ID under it. **Save image**, and on an iPhone: "To keep it in Wallet: tap Save image, then open it in Photos, swipe up and tap Add Pass to Wallet." (v0.11) | — | (none: S10 appears when they ask) | Done |
 | S10 Let in | *Dr. Lee Park* is asking | *lpark@clinic.example*, verified: "What medications is she on?" Let them in to make them your doctor: real names, they may read your records and ask your MAIA anything, and they keep a record of what you share. | — | **Let them in** | Decide this request only |
 | S11 My MAIA | My MAIA | Only you see this. Ask about your records, for example "What are my current medications?" | the entry box: "Ask your MAIA" | (Send) | — |
 | C1 Folder (computer) | Keep a copy on this computer | Choose a folder. Your records, lists and summary are copied into it, and you can add more files. | — | **Choose a folder** | Not now |
@@ -228,6 +228,19 @@ folder exists, written to `Received/`. A phone-only patient opens them on
 the phone; without PRF they wait until a folder is connected.
 
 ### 6.3 The MAIA card (Apple Wallet)
+**Set aside (v0.11).** Since iOS 27, Wallet makes a pass from a photo or
+screenshot of a code itself (**Add Pass to Wallet**; Apple asks for an
+iPhone with Apple Intelligence and visual intelligence on), or from a code
+scanned in Wallet's own *Create a Pass*. The patient keeps their QR code
+that way: S9's **Save image** saves it with the patient's name, as their
+Patient Summary gives it ("MAIA" before it names them), and their MAIA ID
+under it (`src/utils/qrImage.ts`; the share sheet's Save Image on a phone,
+a download elsewhere), and says how. An unlabelled code is never saved; the
+one-time invitation link stays unnamed. MAIA signs no pass, so it needs no Apple
+Developer membership or Pass Type ID. What a pass of MAIA's own would have
+added (any iPhone, the card filled in for the patient, the card in the
+new-account email) waits. The design below is kept for then.
+
 A generic pass, signed on the server with a Pass Type ID certificate:
 front: "MAIA" and the MAIA ID; a QR code for the request address
 `https://<host>/r/<asId>`; back: "Open my MAIA" (`https://<host>/?u=<MAIA
@@ -296,8 +309,12 @@ and the resource server are named separately.
   (`MobilePreview.vue`): the request page's address as a large QR code,
   **Done**, and *Not in the room? Send a one-time link*, which is today's
   invitation form with the list of the patient's doctors and invitations.
-  While it is open, a new request replaces it on the screen. The Wallet line
-  waits for phase E.
+  While it is open, a new request replaces it on the screen. Under the code
+  are the patient's name, as their Patient Summary gives it, and their MAIA
+  ID (`GET /api/gnap/request-link` returns both); **Save image** (v0.11)
+  saves the code with them, for Wallet (§6.3). The one-time link's view
+  names nobody. Two parts of the phone ask for the address at once after
+  Verify; the second no longer fails while the first makes it.
 - **S10** is offered on a waiting request made at the request address by
   someone whose email is verified, and not on a document. **Let them in**
   calls `POST /api/invitations/let-in`
@@ -321,6 +338,9 @@ and the resource server are named separately.
   The app's own CORS layer lets that `OPTIONS` through, as it does `/gnap/`.
 
 ### 6.7 The doctor's record of the visit
+**Set aside (v0.11).** Not built for now; the design is kept for later.
+Until then a doctor let in has no passkey (open issue 14).
+
 The doctor must keep their own record of the encounter, including what the
 patient's MAIA said and released. We can't assume their EHR knows MAIA, and
 all we have is their verified email; patient information must never travel
@@ -481,8 +501,8 @@ The spec describes it in §3.2.4 (v0.18).
 | B ✓ | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
 | B2 ✓ | S11, *Me and my MAIA* (§6.9): the patient's own conversation with their twin, the first page of the encounter screen | B |
 | C ✓ | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
-| D | The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
-| E | S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
+| D | Set aside (v0.11). The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
+| E | Set aside (v0.11): Wallet makes the pass from S9's saved image (§6.3). S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
 | F | C1: the computer, copy into an empty folder, folder key from PRF or by QR | A, B |
 | G | *Something's wrong* revises the draft | B |
 
@@ -606,8 +626,9 @@ Decided 2026-12-15 (*Me and my MAIA*, §6.9):
     folder MAIA's meds step uses. In this edition the draft is written from
     the records' full text, so the two should agree; a patient who sees a
     wrong one uses *Something's wrong* (phase G).
-14. A doctor let in has no passkey until phase D: only the browser they
-    asked from opens their conversation, and they can't add a device.
+14. A doctor let in has no passkey (phase D, which would give them one, is
+    set aside): only the browser they asked from opens their conversation,
+    and they can't add a device.
     Clearing that browser loses the way back; the patient withdraws and
     lets them in again. Each *Let them in* makes a new clinician, even for
     an email already known.
@@ -619,8 +640,16 @@ Decided 2026-12-15 (*Me and my MAIA*, §6.9):
     *Let them in*. What they type is drafted into a version 2 request, which
     is answered with real names. S10 says "real names" without this
     exception.
+17. Not yet checked on an iPhone: that the pass Wallet makes from the saved
+    image shows the same QR code (a scan of it opens the request page), and
+    what an iPhone without Apple Intelligence offers. Its manual route
+    scans the code with the camera, so the code must be on another screen.
 
 ## Change log
+- v0.11 (2026-12-15): phases D and E set aside (§6.3, §6.7, §7): Wallet
+  makes the pass itself from S9's new **Save image**, which saves the code
+  with the patient's name and MAIA ID under it, as S9 shows it; open
+  issue 17.
 - v0.10 (2026-12-15): phase C built (§6.6 *As built*): S8 after Verify,
   the QR code card (S9), **Let them in** (S10), the doctor's device opening
   their conversation, discovery and a `Link` header at `/r/<asId>`; open

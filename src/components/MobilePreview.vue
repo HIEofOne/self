@@ -309,12 +309,20 @@
                   <template v-if="inv.view === 'qr'">
                     <img v-if="inv.qrImg" :src="inv.qrImg" class="mp__qr mp__qr--big" alt="QR code of your request link" />
                     <div v-else-if="!inv.qrError" class="mp__qr mp__qr--big mp__qr--wait"><q-spinner size="28px" color="grey-7" /></div>
+                    <div v-if="inv.qrImg && inv.qrLabel.length" class="mp__qr-label">
+                      <div class="mp__qr-name">{{ inv.qrLabel[0] }}</div>
+                      <div v-if="inv.qrLabel[1]" class="mp__qr-id">{{ inv.qrLabel[1] }}</div>
+                    </div>
                     <div v-if="inv.qrError" class="mp__n mp__n--error">{{ inv.qrError }}</div>
                     <div class="mp__n mp__n--plain">They scan it with their phone's camera and ask your MAIA. When they have verified their email, you can let them in here: their question comes up on this phone.</div>
                     <div class="mp__inv-actions">
                       <button type="button" class="mp__chip" @click="inv.open = false">Done</button>
-                      <button type="button" class="mp__link" @click="inv.view = 'link'">Not in the room? Send a one-time link</button>
+                      <button type="button" class="mp__chip" :disabled="!inv.qrSave" @click="saveQr"><q-icon name="download" size="16px" />Save image</button>
                     </div>
+                    <!-- Wallet makes a pass from a photo of a code itself (iOS 27): no pass of MAIA's own is needed -->
+                    <div v-if="onApple" class="mp__n mp__n--plain">To keep it in Wallet: tap Save image, then open it in Photos, swipe up and tap Add Pass to Wallet.</div>
+                    <div v-if="inv.saved" class="mp__n mp__n--plain">{{ inv.saved }}</div>
+                    <button type="button" class="mp__link mp__inv-other" @click="inv.view = 'link'">Not in the room? Send a one-time link</button>
                   </template>
                   <template v-else-if="inv.made">
                     <div class="mp__n mp__n--plain">Send this link to {{ inv.made.name }}. It works once: whoever opens it first and continues with a passkey holds it.</div>
@@ -417,6 +425,7 @@ import {
 import { syncRequestLog } from '../utils/requestLog';
 import { useFolderPdfs } from '../composables/useFolderPdfs';
 import QRCode from 'qrcode';
+import { onAppleMobile, saveImage, labelledQr, qrLabelLines } from '../utils/qrImage';
 
 /**
  * `userId`: the patient's own preview of both phones. `clinicianAsId`: the
@@ -1217,6 +1226,8 @@ const inv = reactive({
   made: null as Invitation | null, list: [] as Invitation[],
   // S9: the QR code of the request link first; the one-time link behind it.
   view: 'qr' as 'qr' | 'link', qrImg: '', qrError: '',
+  // The image Save image saves: the code, larger, with "MAIA" under it. Made ahead, so the tap can share it at once.
+  qrSave: '', qrLabel: [] as string[], saved: '',
   // The requests already here when the code was shown: a new one is the doctor in the room asking (S10).
   seen: [] as string[]
 });
@@ -1260,14 +1271,33 @@ const loadQr = async () => {
     if (!d?.success || !d.pageUrl) throw new Error();
     inv.qrImg = await qrOf(d.pageUrl, 260);
     if (!inv.qrImg) throw new Error();
+    // Named as the Patient Summary names them, with their MAIA ID: on the card and on the saved image.
+    const label = { name: typeof d.patientName === 'string' ? d.patientName : patientName.value, id: d.userId || props.userId };
+    inv.qrLabel = label.id ? qrLabelLines(label) : [];
+    const big = await qrOf(d.pageUrl, 640);
+    inv.qrSave = big ? await labelledQr(big, label) : '';
+    if (!inv.qrSave) inv.saved = "This phone couldn't make the image. Take a screenshot of this card instead.";
   } catch {
     inv.qrError = "Your QR code couldn't be made. Close this and try again.";
+  }
+};
+const onApple = onAppleMobile();
+/** Save image: the share sheet on a phone (Save Image puts it in Photos), a download elsewhere. */
+const saveQr = async () => {
+  if (!inv.qrSave) return;
+  inv.saved = '';
+  try {
+    const how = await saveImage(inv.qrSave, 'MAIA QR code.png');
+    if (how === 'downloaded') inv.saved = 'Saved as "MAIA QR code.png" in your downloads.';
+  } catch {
+    inv.saved = "The image couldn't be saved. Take a screenshot instead.";
   }
 };
 const openInvite = () => {
   inv.open = true;
   inv.view = 'qr';
   inv.error = '';
+  inv.saved = '';
   inv.seen = rows.value.map((r) => r.id);
   void loadQr();
   void loadInvites();
@@ -2347,10 +2377,14 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__qr { align-self: center; width: 180px; height: 180px; }
 .mp__qr--big { width: 240px; height: 240px; }
 .mp__qr--wait { display: flex; align-items: center; justify-content: center; }
+.mp__qr-label { align-self: center; text-align: center; margin-top: -4px; }
+.mp__qr-name { font-weight: 700; font-size: 15px; color: #111; }
+.mp__qr-id { font-size: 12px; color: #555; }
 .mp__letin { margin-top: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .mp__letin-text { font-size: 13px; line-height: 1.4; color: #3c4043; }
 .mp__inv-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; background: #f4f6f9; border-radius: 8px; padding: 8px; }
 .mp__inv-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mp__inv-other { align-self: flex-start; }
 .mp__examples { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 6px; }
 .mp__topic { display: flex; align-items: center; gap: 10px; margin: 14px 4px 6px; font-size: 12px; color: #6b6b70; }
 .mp__topic::before, .mp__topic::after { content: ''; flex: 1; border-top: 1px solid #c9ccd3; }

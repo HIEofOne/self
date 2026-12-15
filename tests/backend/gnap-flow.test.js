@@ -469,5 +469,42 @@ describe('the personal request address', () => {
     expect((await request(server).get('/api/gnap/request-link')).status).toBe(401);
     const r = await request(server).get('/api/gnap/request-link').set('x-test-user', 'pat01');
     expect(r.body.grantEndpoint).toBe(`${baseUrl}/gnap/as/${AS_ID}`);
+    // The QR card's label: the MAIA ID, and the name only once a summary gives one.
+    expect(r.body.userId).toBe('pat01');
+    expect(r.body.patientName).toBeNull();
+    patient().patientSummary = '## Pat Doe, 66, F\n\nCurrent Medications: none';
+    const named = await request(server).get('/api/gnap/request-link').set('x-test-user', 'pat01');
+    expect(named.body.patientName).toBe('Pat Doe');
+  });
+
+  it('two asking at once for a new address both get it', async () => {
+    // The phone asks from two places at once: one request has given the
+    // account its address but not yet indexed it when the other looks.
+    const X = 'b'.repeat(32);
+    patient().asId = X;
+    const realGet = cloudant.getDocument.bind(cloudant);
+    const realSave = cloudant.saveDocument.bind(cloudant);
+    let first = true;
+    cloudant.getDocument = async (n, id) => {
+      if (n === 'maia_gnap' && id === `as_${X}` && first) {
+        first = false;
+        await realSave(n, { _id: id, type: 'gnap_as', userId: 'pat01', asId: X, grants: [] }); // the other request, just after
+        return null;
+      }
+      return realGet(n, id);
+    };
+    cloudant.saveDocument = async (n, doc) => {
+      if (n === 'maia_gnap' && !doc._rev && cloudant.db(n).has(doc._id)) throw Object.assign(new Error('conflict'), { statusCode: 409 });
+      return realSave(n, doc);
+    };
+    const r = await request(server).get('/api/gnap/request-link').set('x-test-user', 'pat01');
+    expect(r.status).toBe(200);
+    expect(r.body.asId).toBe(X);
+    // Someone else's address is still refused.
+    cloudant.db('maia_gnap').set(`as_${'c'.repeat(32)}`, { _id: `as_${'c'.repeat(32)}`, type: 'gnap_as', userId: 'other', asId: 'c'.repeat(32), grants: [] });
+    patient().asId = 'c'.repeat(32);
+    first = false;
+    const other = await request(server).get('/api/gnap/request-link').set('x-test-user', 'pat01');
+    expect(other.body.asId).not.toBe('c'.repeat(32));
   });
 });
