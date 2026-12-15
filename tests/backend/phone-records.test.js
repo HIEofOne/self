@@ -92,6 +92,29 @@ describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) =>
     expect(doc.phoneRecordsAt).toBeTruthy(); // a folder is optional from now on
   });
 
+  it('marks the file as Apple Health when the phone found the export sentence', async () => {
+    const { cloudant, phoneRecords } = setup();
+    await phoneRecords.register('robin42', { bucketKey: KEY, fileName: 'a.pdf', fileSize: 10 });
+    expect((await cloudant.getDocument('maia_users', 'robin42')).files[0].isAppleHealth).toBeUndefined();
+    await phoneRecords.register('robin42', { bucketKey: KEY, fileName: 'a.pdf', fileSize: 10, isAppleHealth: true });
+    expect((await cloudant.getDocument('maia_users', 'robin42')).files[0].isAppleHealth).toBe(true);
+  });
+
+  it('reports the record PDFs in File N order, with their keys, for the summary\'s page links', async () => {
+    const { phoneRecords } = setup([{
+      ...NEW_MAIA,
+      files: [
+        { fileName: 'notes.txt', bucketKey: 'robin42/notes.txt' },
+        { fileName: 'guide.pdf', bucketKey: 'robin42/References/guide.pdf' },
+        { fileName: 'Health Records.pdf', bucketKey: 'robin42/Health_Records.pdf', fileSize: 7 },
+        { fileName: 'scan.pdf', bucketKey: 'robin42/scan.pdf', isReference: true }
+      ]
+    }]);
+    expect((await phoneRecords.progress('robin42')).files).toEqual([
+      { fileName: 'Health Records.pdf', bucketKey: 'robin42/Health_Records.pdf', fileSize: 7 }
+    ]);
+  });
+
   it('keeps an existing Lists file', async () => {
     const { cloudant, phoneRecords } = setup([{ ...NEW_MAIA, initialFile: { bucketKey: 'robin42/first.pdf', fileName: 'first.pdf' } }]);
     await phoneRecords.register('robin42', { bucketKey: KEY, fileName: 'a.pdf', fileSize: 10 });
@@ -112,7 +135,7 @@ describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) =>
     expect(p.verified).toBe(false);
     expect(p.agent).toBe('ready');
     expect(p.appleHealth).toBe(true);
-    expect(p.files).toEqual([{ fileName: 'Health Records - Robin - 2026.pdf', fileSize: 123456 }]);
+    expect(p.files).toEqual([{ fileName: 'Health Records - Robin - 2026.pdf', bucketKey: KEY, fileSize: 123456 }]);
     expect('indexed' in p.stages).toBe(edition === 'full');
   });
 
@@ -203,17 +226,18 @@ describe.each(EDITIONS)('the phone records routes, edition "%s"', (edition) => {
     const { phoneRecords } = setup();
     const server = await makeApp(phoneRecords);
     const res = await request(server).post('/api/phone-setup/records').set('x-test-user', 'robin42')
-      .send({ bucketKey: KEY, fileName: 'a.pdf', fileSize: 5 });
+      .send({ bucketKey: KEY, fileName: 'a.pdf', fileSize: 5, isAppleHealth: true });
     if (edition !== 'personal-as') {
       expect(res.status).toBe(404);
       return;
     }
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.files).toEqual([{ fileName: 'a.pdf', fileSize: 5 }]);
+    expect(res.body.files).toEqual([{ fileName: 'a.pdf', bucketKey: KEY, fileSize: 5 }]);
     await phoneRecords.running('robin42')?.done;
     const again = await request(server).get('/api/phone-setup/records').set('x-test-user', 'robin42');
     expect(again.body.draft).toContain('metformin');
+    expect(again.body.appleHealth).toBe(true); // the phone's check, passed on
   });
 
   it.runIf(edition === 'personal-as')('refuses without a sign-in, and a file outside the account', async () => {

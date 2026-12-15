@@ -39,12 +39,12 @@ export function setupPhoneRecordsRoutes(app, { phoneRecords }) {
   app.post('/api/phone-setup/records', async (req, res, next) => {
     const userId = accountOf(req, res, next);
     if (!userId) return;
-    const { bucketKey, fileName, fileSize } = req.body || {};
+    const { bucketKey, fileName, fileSize, isAppleHealth } = req.body || {};
     if (!ownKey(userId, bucketKey) || typeof fileName !== 'string' || !fileName.trim() || fileName.length > 255) {
       return res.status(400).json({ success: false, error: 'BAD_FILE' });
     }
     try {
-      if (!await phoneRecords.register(userId, { bucketKey, fileName: fileName.trim(), fileSize })) {
+      if (!await phoneRecords.register(userId, { bucketKey, fileName: fileName.trim(), fileSize, isAppleHealth: isAppleHealth === true })) {
         return res.status(404).json({ success: false, error: 'USER_NOT_FOUND' });
       }
       phoneRecords.run(userId, { bucketKey, fileName: fileName.trim() });

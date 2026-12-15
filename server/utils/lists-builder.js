@@ -33,6 +33,17 @@ import { putObjectWithLog } from './spaces-ops.js';
 
 const APPLE_EXPORT_FOOTER_NORM =
   'this summary displays certain health information made available to you by your healthcare provider and may not completely';
+const APPLE_EXPORT_LETTERS = APPLE_EXPORT_FOOTER_NORM.replace(/[^a-z]/g, '');
+
+/**
+ * Is this the text of an Apple Health export? It carries Apple's disclaimer
+ * in its page footers. Letters only, as the browser's check
+ * (src/utils/appleHealthFolder.ts): PDF text runs split and space words
+ * unpredictably. Check the text as extracted, before any footer cleanup.
+ */
+export function looksLikeAppleHealthExport(text) {
+  return String(text || '').toLowerCase().replace(/[^a-z]/g, '').includes(APPLE_EXPORT_LETTERS);
+}
 
 /**
  * Pick the Apple Health PDF entry from `userDoc.files`. Prefers an
@@ -98,8 +109,7 @@ export async function ensureAppleHealthListsBuilt(userId, userDoc, deps) {
   // Confirm this PDF actually IS an Apple Health export. If a non-AH
   // file slipped in via the filename heuristic, bail out rather than
   // create garbage sidecars.
-  const norm = fullMarkdown.toLowerCase().replace(/\s+/g, ' ');
-  if (!norm.includes(APPLE_EXPORT_FOOTER_NORM)) {
+  if (!looksLikeAppleHealthExport(fullMarkdown)) {
     log.info?.(`[lists-builder] ${ahFile.fileName} did not match AH footer — skipping sidecar build`);
     return 'no-ah-file';
   }

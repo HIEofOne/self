@@ -246,6 +246,8 @@
                   </div>
                   <div class="text-center q-mt-xs">
                     <q-btn flat dense size="sm" color="grey-6" icon="person_add" :label="isPersonalAs ? 'Start another MAIA on this computer' : 'Add family member'" @click="handleAddFamilyMember" />
+                    <!-- A MAIA set up elsewhere (a phone) isn't among the cards -->
+                    <q-btn v-if="isPersonalAs" flat dense size="sm" color="grey-6" icon="key" label="Sign in to another MAIA" class="q-ml-sm" @click="handlePasskeySignInLink" />
                   </div>
                 </div>
                 <!-- No discovered users: passkey link (a phone or Safari has its own card below) -->
@@ -1572,10 +1574,10 @@ const startOpen = ref(window.location.pathname === '/start');
 const folderSetupOpen = ref(new URLSearchParams(window.location.search).get('setup') === 'folder');
 const phoneWelcome = computed(() => editionReady.value && startOpen.value && isPersonalAs.value && !isGroupOnlyHost.value
   && !inviteLandingActive.value && !showAuth.value && !deepLinkShareId.value && !isDeepLinkUser.value && !showAdminPage.value);
-// On a computer, a MAIA this browser already knows shows as a card in its
-// place. A phone shows no cards (companionWelcome), so Get Started stays.
+// Shown also on a computer that knows a MAIA (its cards follow below): its
+// email opens another MAIA's sign-in, or a new one (decision D5).
 const showGetStarted = computed(() => editionReady.value && !isGroupOnlyHost.value && !showAuth.value && !inviteLandingActive.value
-  && !deepLinkShareId.value && (companionWelcome.value || !(discoveredUsers.value.length && !addingFamilyMember.value)));
+  && !deepLinkShareId.value);
 const openStart = () => {
   window.history.pushState(null, '', '/start');
   startOpen.value = true;

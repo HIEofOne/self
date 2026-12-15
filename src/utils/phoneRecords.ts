@@ -1,6 +1,8 @@
 /**
  * The phone's records setup (Documentation/Phone_First_Setup.md, phase B): which screen to show from the server's progress, the upload with its progress, and the words for each stage.
  */
+import { isAppleHealthExportFile } from './appleHealthFolder';
+import { compactCitations } from '../gnap/requestForm';
 
 export type StageStatus = 'pending' | 'running' | 'waiting' | 'done' | 'skipped' | 'error';
 
@@ -8,7 +10,8 @@ export interface Stage { status: StageStatus; at: string | null; error: string |
 
 /** GET /api/phone-setup/records (server/phone-records.js). */
 export interface RecordsProgress {
-  files: { fileName: string; fileSize: number }[];
+  /** The record PDFs in "File N" order, the order the summary cites them. */
+  files: { fileName: string; bucketKey: string; fileSize: number }[];
   stages: { lists: Stage; indexed?: Stage; summary: Stage };
   appleHealth: boolean;
   agent: 'ready' | 'deploying';
@@ -64,11 +67,29 @@ export function stageLine(key: 'lists' | 'indexed' | 'summary', s: Stage, p: Pic
   return '';
 }
 
+// What compactCitations leaves for File 1: "(p. 96)" or "(p. 12, p. 14)".
+const FILE1_PAGES_RE = /\((p\. \d{1,5}(?:, p\. \d{1,5})*)\)/g;
+
+/**
+ * A part of the summary as HTML, its citations of the uploaded file as page
+ * links, as on the encounter screen: "[File 1 p.96]" shows as "(p. 96)", and
+ * "p. 96" opens that page (data-page). Another file's citation stays as
+ * written. `render` is markdown-it with html off, so nothing in the summary
+ * becomes markup.
+ */
+export function summaryPartHtml(render: (markdown: string) => string, text: string): string {
+  return render(compactCitations(text)).replace(FILE1_PAGES_RE, (_m, pages: string) =>
+    `(${pages.replace(/p\. (\d+)/g, (_p, n) => `<a href="#" class="pr-pg" data-page="${n}">p.&nbsp;${n}</a>`)})`);
+}
+
 /**
  * Upload one file to /api/files/upload, reporting progress (0–1), then
  * name it to /api/phone-setup/records, which starts the server's stages.
+ * The phone checks the file's first page for Apple's export sentence while
+ * it uploads, as the computer's setup does, and says so with the file.
  */
 export function uploadRecords(file: File, onProgress: (fraction: number) => void): Promise<RecordsProgress> {
+  const appleHealth = isAppleHealthExportFile(file).catch(() => false);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/files/upload');
@@ -87,7 +108,10 @@ export function uploadRecords(file: File, onProgress: (fraction: number) => void
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ bucketKey: body.fileInfo.bucketKey, fileName: body.fileInfo.fileName, fileSize: body.fileInfo.size })
+          body: JSON.stringify({
+            bucketKey: body.fileInfo.bucketKey, fileName: body.fileInfo.fileName, fileSize: body.fileInfo.size,
+            isAppleHealth: await appleHealth
+          })
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || !d.success) throw new Error('MAIA got the file but couldn\'t start. Try again.');

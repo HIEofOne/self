@@ -60,12 +60,13 @@
         <h1 class="pw-title">Your Patient Summary</h1>
         <p class="pw-text">Check your current medications first, then the rest.</p>
         <!-- eslint-disable vue/no-v-html -- markdown-it with html off -->
-        <article class="pr-summary">
+        <article class="pr-summary" @click="onPageLink">
           <div v-html="summaryHtml.before" />
           <section v-if="summaryHtml.meds" ref="medsRef" class="pr-meds" v-html="summaryHtml.meds" />
           <div v-html="summaryHtml.after" />
         </article>
         <!-- eslint-enable vue/no-v-html -->
+        <PdfViewerModal v-model="pdf.show" :file="pdf.file || undefined" :initial-page="pdf.page" />
         <div class="pr-actions">
           <button class="pw-button" type="button" :disabled="verifying" @click="verify">
             {{ verifying ? 'Verifying…' : 'Verify' }}
@@ -88,10 +89,11 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
+import PdfViewerModal from '../PdfViewerModal.vue';
 import { splitMedsSection } from '../../utils/summaryMeds';
 import { noteFolderCatchUp } from '../../utils/folderCatchUp';
 import {
-  HEALTH_EXPORT_STEPS, screenFor, stageLine, uploadProblem, uploadRecords, type RecordsProgress, type StageStatus
+  HEALTH_EXPORT_STEPS, screenFor, stageLine, summaryPartHtml, uploadProblem, uploadRecords, type RecordsProgress, type StageStatus
 } from '../../utils/phoneRecords';
 
 const props = defineProps<{ userId: string }>();
@@ -189,14 +191,26 @@ const retry = async () => {
 
 // ── S7 ──
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+const render = (text: string) => summaryPartHtml((m) => md.render(m), text);
 const medsRef = ref<HTMLElement | null>(null);
 const summaryHtml = computed(() => {
   const text = progress.value?.draft || '';
   const parts = splitMedsSection(text);
-  if (!parts.found) return { before: md.render(text), meds: '', after: '' };
+  if (!parts.found) return { before: render(text), meds: '', after: '' };
   const body = parts.rows.length ? parts.rows.map((r) => `- ${r}`).join('\n') : (parts.note || 'None');
-  return { before: md.render(parts.before), meds: md.render(`${parts.heading}\n\n${body}`), after: md.render(parts.after) };
+  return { before: render(parts.before), meds: render(`${parts.heading}\n\n${body}`), after: render(parts.after) };
 });
+// A cited page ("p. 96") opens in the PDF viewer: the summary cites the
+// uploaded file as File 1.
+const pdf = ref<{ show: boolean; file: { bucketKey: string; name: string } | null; page: number }>({ show: false, file: null, page: 1 });
+const onPageLink = (e: MouseEvent) => {
+  const a = (e.target as HTMLElement).closest<HTMLElement>('a[data-page]');
+  if (!a) return;
+  e.preventDefault();
+  const f = progress.value?.files?.[0];
+  if (!f?.bucketKey) return;
+  pdf.value = { show: true, file: { bucketKey: f.bucketKey, name: f.fileName }, page: Number(a.dataset.page) || 1 };
+};
 const wrong = ref(false);
 const verifying = ref(false);
 const verifyError = ref('');
@@ -250,6 +264,7 @@ const verify = async () => {
 .pr-summary { font-size: 16px; line-height: 1.45; color: #222; overflow-wrap: anywhere; }
 .pr-summary :deep(p) { margin: 0 0 10px; }
 .pr-summary :deep(ul) { margin: 0 0 10px; padding-left: 20px; }
+.pr-summary :deep(.pr-pg) { color: #1565c0; text-decoration: underline; white-space: nowrap; }
 .pr-meds { background: #fff6cc; border-radius: 12px; padding: 12px 14px 2px; margin: 4px -6px 12px; scroll-margin-top: 16px; }
 .pr-actions {
   position: sticky; bottom: 0; background: #fff; display: flex; flex-direction: column; gap: 6px;
