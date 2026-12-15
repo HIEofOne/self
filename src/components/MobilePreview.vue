@@ -42,8 +42,9 @@
                     <q-icon :name="hearing(side) ? 'mic' : 'mic_none'" size="21px" />
                     <q-tooltip>{{ hearing(side) ? 'Stop listening' : 'Listen to the visit' }}</q-tooltip>
                   </button>
-                  <button v-if="side === 'patient'" type="button" class="mp__nav mp__plus" aria-label="Invite a physician" @click="openInvite">
-                    <q-icon name="person_add" size="21px" />
+                  <button v-if="side === 'patient'" type="button" class="mp__nav mp__plus" aria-label="Invite a doctor" @click="openInvite">
+                    <q-icon name="qr_code_2" size="21px" />
+                    <q-tooltip>Invite a doctor: your QR code, or a one-time link</q-tooltip>
                   </button>
                   <button v-if="onMe(side)" type="button" class="mp__nav mp__plus" :disabled="!canNewTopic" aria-label="Start a new topic" @click="newTopic">
                     <q-icon name="add" size="22px" />
@@ -206,7 +207,17 @@
                           </div>
                         </div>
 
-                        <template v-if="side === 'patient' && decidable(it.row)">
+                        <!-- S10 (Phone_First_Setup.md §6.6): someone who verified an email, asking in person -->
+                        <div v-if="side === 'patient' && letInable(it.row) && !onlyThis[it.row.id]" class="mp__letin">
+                          <div class="mp__letin-text">
+                            <strong>{{ it.row.requester?.email }}</strong>, verified. Let them in to make {{ it.row.requester?.name || 'them' }} your doctor:
+                            real names, and they may read your records and ask your MAIA anything. You can withdraw this any time.
+                          </div>
+                          <div v-if="letInError[it.row.id]" class="mp__n mp__n--error">{{ letInError[it.row.id] }}</div>
+                          <button type="button" class="mp__btn mp__btn--primary" :disabled="busyId === it.row.id" @click="letIn(it.row)">{{ busyId === it.row.id ? 'Letting them in…' : 'Let them in' }}</button>
+                          <button type="button" class="mp__link" :disabled="busyId === it.row.id" @click="onlyThis[it.row.id] = true">Decide this request only</button>
+                        </div>
+                        <template v-if="side === 'patient' && decidable(it.row) && (!letInable(it.row) || onlyThis[it.row.id])">
                           <div class="mp__actions">
                             <button type="button" class="mp__btn mp__btn--primary" :disabled="busyId === it.row.id" @click="decide(it.row, 'accept')">{{ onceLabel(it.row) }}</button>
                             <button v-for="(o, i) in optionsOf(it.row, 'less')" :key="`less${i}`" type="button" class="mp__btn mp__btn--outline" :disabled="busyId === it.row.id" @click="decide(it.row, 'accept', o.scopes)">{{ o.label }}</button>
@@ -287,14 +298,25 @@
                 </template>
               </div>
 
-              <!-- Invite a physician: a one-time link (server/routes/invitations.js) -->
+              <!-- Invite a doctor: the QR code of the request link, for a doctor in the room (S9,
+                   Phone_First_Setup.md §6.6), or a one-time link (server/routes/invitations.js) -->
               <div v-if="side === 'patient' && inv.open" class="mp__sheet-back mp__sheet-back--top" @click.self="inv.open = false">
-                <div class="mp__card" role="dialog" aria-label="Invite a physician">
+                <div class="mp__card" role="dialog" :aria-label="inv.view === 'qr' ? 'Show this to your doctor' : 'Invite a doctor by a link'">
                   <div class="mp__card-head">
-                    <span>Invite a physician</span>
+                    <span>{{ inv.view === 'qr' ? 'Show this to your doctor' : 'Send a one-time link' }}</span>
                     <button type="button" class="mp__nav" aria-label="Close" @click="inv.open = false"><q-icon name="close" size="20px" /></button>
                   </div>
-                  <template v-if="inv.made">
+                  <template v-if="inv.view === 'qr'">
+                    <img v-if="inv.qrImg" :src="inv.qrImg" class="mp__qr mp__qr--big" alt="QR code of your request link" />
+                    <div v-else-if="!inv.qrError" class="mp__qr mp__qr--big mp__qr--wait"><q-spinner size="28px" color="grey-7" /></div>
+                    <div v-if="inv.qrError" class="mp__n mp__n--error">{{ inv.qrError }}</div>
+                    <div class="mp__n mp__n--plain">They scan it with their phone's camera and ask your MAIA. When they have verified their email, you can let them in here: their question comes up on this phone.</div>
+                    <div class="mp__inv-actions">
+                      <button type="button" class="mp__chip" @click="inv.open = false">Done</button>
+                      <button type="button" class="mp__link" @click="inv.view = 'link'">Not in the room? Send a one-time link</button>
+                    </div>
+                  </template>
+                  <template v-else-if="inv.made">
                     <div class="mp__n mp__n--plain">Send this link to {{ inv.made.name }}. It works once: whoever opens it first and continues with a passkey holds it.</div>
                     <img v-if="inv.qr" :src="inv.qr" class="mp__qr" alt="QR code of the invitation link" />
                     <div class="mp__inv-link">{{ inv.made.url }}</div>
@@ -319,9 +341,10 @@
                     <div v-if="inv.anything && !sharingOn" class="mp__n mp__n--warn">Sharing is off in Sharing Policies, so their questions will wait for you until you turn it on.</div>
                     <div v-if="inv.error" class="mp__n mp__n--error">{{ inv.error }}</div>
                     <button type="button" class="mp__primary" :disabled="!inv.name.trim() || inv.busy" @click="makeInvite">{{ inv.busy ? 'Making the link…' : 'Make the invitation link' }}</button>
+                    <button type="button" class="mp__link" @click="inv.view = 'qr'">Show my QR code instead</button>
                   </template>
                   <div v-if="inv.list.length" class="mp__inv-list">
-                    <div class="mp__inv-title">Your invitations</div>
+                    <div class="mp__inv-title">Your doctors and invitations</div>
                     <div v-for="i in inv.list" :key="i.id" class="mp__inv-row">
                       <div class="mp__inv-who">
                         <span>{{ i.name }}</span>
@@ -408,6 +431,8 @@ const props = defineProps<{
   clinicianAsId?: string;
   /** The patient's own phone (step 4): their side at full screen, as a phone opens MAIA (PatientPhone.vue). */
   patientPhone?: boolean;
+  /** Open with the QR code showing (S8's Invite a doctor, Phone_First_Setup.md §6.6). */
+  startWithQr?: boolean;
 }>();
 const live = computed(() => !!props.clinicianAsId);
 /** One person's own phone, at full screen: the clinician's or the patient's. */
@@ -1029,6 +1054,8 @@ const subtitleOf = (side: Side) => {
   const r = c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
   if (!r) return c.spoken ? 'What was said in your visit' : '';
   if (r.route === 'gnap-group' && r.groupName) return `Through ${r.groupName}`;
+  // Let in at a visit (Phone_First_Setup.md §6.6): known by the email they verified, no passkey yet.
+  if (r.requester?.invited && r.requester.emailVerified && r.requester.email) return `You let them in · ${r.requester.email}`;
   if (r.requester?.invited) return 'You invited them · signed in with a passkey';
   return r.requester?.emailVerified ? `Email verified · ${r.requester.email || ''}` : 'Email not verified';
 };
@@ -1083,6 +1110,15 @@ const load = async () => {
     const onLast = { patient: at.patient >= before.patient.length - 1, physician: at.physician >= before.physician.length - 1 };
     patientName.value = typeof d.patientName === 'string' ? d.patientName : '';
     rows.value = list;
+    // S10: the doctor scanned the code and asked; their request replaces the code on the screen.
+    if (!live.value && inv.open && inv.view === 'qr') {
+      const asking = list.find((r) => !inv.seen.includes(r.id) && r.status === 'pending' && r.route === 'gnap-direct' && !isMessage(r));
+      if (asking) {
+        inv.open = false;
+        follow.patient = true;
+        showFlash('patient', `${asking.requester?.name || 'Someone'} is asking your MAIA.`);
+      }
+    }
     // A conversation + started is no longer blank once something was sent in it.
     for (const side of SIDES) if (blank[side] && convs.value.some((c) => c.id === blank[side]!.id)) blank[side] = null;
     await nextTick();
@@ -1175,15 +1211,20 @@ const saveRule = async (r: Row, o: ExplainOption) => {
 const sheet = reactive<Record<Side, boolean>>({ patient: false, physician: false });
 
 // ── Inviting a physician (server/routes/invitations.js) ─────────────────
-interface Invitation { id: string; name: string; anything: boolean; state: 'open' | 'redeemed' | 'expired' | 'withdrawn'; createdAt: string; expiresAt: string; redeemedAt: string | null; redeemerName: string | null; url?: string }
+interface Invitation { id: string; name: string; anything: boolean; state: 'open' | 'redeemed' | 'expired' | 'withdrawn'; createdAt: string; expiresAt: string; redeemedAt: string | null; redeemerName: string | null; letIn?: boolean; url?: string }
 const inv = reactive({
   open: false, name: '', anything: true, days: 7, busy: false, error: '', copied: false, qr: '',
-  made: null as Invitation | null, list: [] as Invitation[]
+  made: null as Invitation | null, list: [] as Invitation[],
+  // S9: the QR code of the request link first; the one-time link behind it.
+  view: 'qr' as 'qr' | 'link', qrImg: '', qrError: '',
+  // The requests already here when the code was shown: a new one is the doctor in the room asking (S10).
+  seen: [] as string[]
 });
 const sharingOn = ref(true);
 const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 const dayOf = (iso: string | null) => { try { return iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''; } catch { return ''; } };
-const invState = (i: Invitation) => (i.state === 'redeemed' ? `Accepted ${dayOf(i.redeemedAt)}${i.redeemerName && i.redeemerName !== i.name ? ` as ${i.redeemerName}` : ''}`
+const invState = (i: Invitation) => (i.state === 'redeemed' && i.letIn ? `Let in ${dayOf(i.redeemedAt)}`
+  : i.state === 'redeemed' ? `Accepted ${dayOf(i.redeemedAt)}${i.redeemerName && i.redeemerName !== i.name ? ` as ${i.redeemerName}` : ''}`
   : i.state === 'open' ? `Not used yet · until ${dayOf(i.expiresAt)}` : i.state === 'expired' ? 'Expired' : 'Withdrawn');
 const loadInvites = async () => {
   try {
@@ -1210,8 +1251,59 @@ const loadInvites = async () => {
     if (p?.success) sharingOn.value = !!p.asState?.enabled;
   } catch { /* the list is a convenience */ }
 };
-const openInvite = () => { inv.open = true; inv.error = ''; void loadInvites(); };
-const qrOf = async (url: string) => { try { return await QRCode.toDataURL(url, { margin: 1, width: 220 }); } catch { return ''; } };
+const qrOf = async (url: string, width = 220) => { try { return await QRCode.toDataURL(url, { margin: 1, width }); } catch { return ''; } };
+/** S9: the patient's request link as a QR code; a doctor who scans it lands on the request page (D1). */
+const loadQr = async () => {
+  inv.qrError = '';
+  try {
+    const d = await (await fetch(`/api/gnap/request-link?${q()}`, { credentials: 'include', cache: 'no-store' })).json();
+    if (!d?.success || !d.pageUrl) throw new Error();
+    inv.qrImg = await qrOf(d.pageUrl, 260);
+    if (!inv.qrImg) throw new Error();
+  } catch {
+    inv.qrError = "Your QR code couldn't be made. Close this and try again.";
+  }
+};
+const openInvite = () => {
+  inv.open = true;
+  inv.view = 'qr';
+  inv.error = '';
+  inv.seen = rows.value.map((r) => r.id);
+  void loadQr();
+  void loadInvites();
+};
+
+// ── Let them in (S10, Phone_First_Setup.md §6.6; server/routes/invitations.js) ──
+/** A waiting request from someone who verified an email, asking at the request link: the patient may make them their doctor. */
+const letInable = (r: Row) => !live.value && r.status === 'pending' && r.route === 'gnap-direct' && !r.document && !isMessage(r)
+  && !!r.requester?.emailVerified && !!r.requester?.email && !r.requester?.invited && r.action !== 'add';
+/** "Decide this request only": today's choices, for this request. */
+const onlyThis = reactive<Record<string, boolean>>({});
+const letInError = reactive<Record<string, string>>({});
+const letIn = async (r: Row) => {
+  if (busyId.value) return;
+  busyId.value = r.id;
+  letInError[r.id] = '';
+  try {
+    const res = await fetch('/api/invitations/let-in', {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: props.userId, requestId: r.id })
+    });
+    if (res.status === 401) { signedOut.value = true; return; }
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.success) {
+      letInError[r.id] = d.error === 'TOO_MANY' ? 'You have too many doctors and invitations. Withdraw one first.'
+        : d.error === 'ALREADY_IN' ? 'They are already your doctor.'
+        : d.error === 'DECIDED' || d.error === 'NOT_AVAILABLE' ? 'This request was decided or withdrawn meanwhile.'
+        : "They couldn't be let in. Try again.";
+      return;
+    }
+    showFlash('patient', `${d.invitation?.name || r.requester?.name || 'They'} ${d.invitation?.name ? 'is' : 'are'} now your doctor.`);
+    await load();
+  } catch {
+    letInError[r.id] = "They couldn't be let in. Try again.";
+  } finally { busyId.value = ''; }
+};
 const makeInvite = async () => {
   if (!inv.name.trim() || inv.busy) return;
   inv.busy = true;
@@ -2047,6 +2139,7 @@ onMounted(() => {
   void load();
   void setUpAsking();
   connectEvents();
+  if (props.patientPhone && props.startWithQr) openInvite();
   timer = setInterval(() => {
     // While the event stream is up, a change is pushed; checking now and then still catches a missed one.
     const due = !streamUp || Date.now() - lastLoadAt >= STREAM_CHECK_MS;
@@ -2252,6 +2345,10 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__primary { border: 0; border-radius: 12px; background: #1565c0; color: #fff; font: inherit; font-size: 16px; font-weight: 600; padding: 11px; cursor: pointer; }
 .mp__primary:disabled { background: #9db8dc; cursor: default; }
 .mp__qr { align-self: center; width: 180px; height: 180px; }
+.mp__qr--big { width: 240px; height: 240px; }
+.mp__qr--wait { display: flex; align-items: center; justify-content: center; }
+.mp__letin { margin-top: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.mp__letin-text { font-size: 13px; line-height: 1.4; color: #3c4043; }
 .mp__inv-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; background: #f4f6f9; border-radius: 8px; padding: 8px; }
 .mp__inv-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .mp__examples { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 6px; }

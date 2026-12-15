@@ -5,6 +5,8 @@
  *   GET   /api/invitations?userId=            their invitations, newest first
  *   POST  /api/invitations                    make one: { name, anything, days }
  *   POST  /api/invitations/:id/withdraw       withdraw one, before or after it is used
+ *   POST  /api/invitations/let-in             "Let them in": a waiting request from a verified email
+ *                                             makes its sender an invited doctor (Phone_First_Setup.md §6.6)
  *
  * The clinician's side (outside /api; their own session, `clinicianId`):
  *   POST  /gnap/invite/:token/state           open, redeemed, expired or withdrawn; nothing about the patient
@@ -14,6 +16,7 @@
  *   POST  /gnap/clinician/logout
  *   POST  /gnap/invite/:token/redeem          signed with this device's request key: redeem once
  *   POST  /gnap/clinician/patients/:asId/bind signed: another device of theirs, for a patient who invited them
+ *   POST  /gnap/clinician/patients/:asId/claim signed: the device a doctor who was let in asked from opens their conversation
  *   GET   /gnap/clinician/patients/:asId/conversations   what their own device would be told, request by request
  *   GET   /gnap/clinician/patients/:asId/page/:n          one page of the patient's source file, if something they were told cites it
  *   GET   /gnap/clinician/patients/:asId/events           an event stream: told at once when one of their own requests changes
@@ -284,6 +287,97 @@ export default function setupInvitationRoutes(app, {
     }
   });
 
+  /** The rule an invitation adds: this person may read the records and ask MAIA anything, with real names (vocabulary v7). */
+  const addAnythingRule = async (inv, name) => {
+    const card = normalizeCard({
+      outcome: 'allow', enabled: true, provenance: 'user', createdFrom: 'request',
+      elements: {
+        party: { type: 'requester', invitee: inv.subject, alias: name },
+        action: 'ask', purpose: 'any', scope: 'everything', filtered: false, signature: 'verified-by-me', payment: 'none'
+      }
+    });
+    if (!card) return;
+    const at = iso(now());
+    await updateUser(inv.userId, (u) => {
+      if ((u.sharingPolicies || []).some((p) => p?.elements?.party?.invitee === inv.subject)) return false;
+      u.sharingPolicies = [...(u.sharingPolicies || []), {
+        id: `pol_${now()}_${randomBytes(3).toString('hex')}`, ...card, authoredSentence: policySentence(card),
+        fromInvitation: inv._id, createdAt: at, updatedAt: at, confirmedAt: inv.createdAt
+      }];
+      return true;
+    });
+  };
+
+  // "Let them in" (Phone_First_Setup.md §6.6, S10): the doctor in the room
+  // scanned the patient's QR code, asked, and verified an email; the patient,
+  // who can see who is asking, taps once. That does what redeeming an
+  // invitation does, with no link and no passkey: an invitation, already
+  // redeemed, by a clinician known by this request's email and device key;
+  // their client instance becomes an invited one (a per-patient subject,
+  // real names); the "may read my records and ask MAIA anything" rule; and
+  // this request answered. Withdrawing it later stops them, as for any
+  // invitation. Their passkey comes with the record of the visit (phase D).
+  app.post('/api/invitations/let-in', async (req, res) => {
+    if (!on()) return off(res);
+    const userId = sessionUser(req, res);
+    if (!userId) return;
+    try {
+      const rowId = String(req.body?.requestId || '');
+      const row = rowId.startsWith('asreq_gnap_') ? await cloudant.getDocument(AS_REQUESTS_DB, rowId).catch(() => null) : null;
+      if (!row || row.type !== 'as_request' || row.userId !== userId || row.route !== 'gnap-direct') {
+        return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      }
+      if (row.requester?.invited) return res.status(409).json({ success: false, error: 'ALREADY_IN' });
+      if (row.status !== 'pending') return res.status(409).json({ success: false, error: 'DECIDED' });
+      if (row.action === 'add') return res.status(409).json({ success: false, error: 'NOT_FOR_DOCUMENTS' });
+      // Decision D2: only someone whose email the patient can see verified.
+      if (!row.requester?.emailVerified || !row.requester?.email) return res.status(409).json({ success: false, error: 'EMAIL_NOT_VERIFIED' });
+      const grant = await getDoc(cloudant, `gr_${row.gnapGrant}`);
+      if (!grant || grant.route !== 'direct' || grant.state !== 'pending' || grant.invited || !grant.instanceId) {
+        return res.status(409).json({ success: false, error: 'NOT_AVAILABLE' });
+      }
+      const standing = (await listOf(userId)).filter((d) => ['open', 'redeemed'].includes(invitationState(d, now())));
+      if (standing.length >= MAX_INVITATIONS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
+      const userDoc = await getUser(userId);
+      if (!userDoc?.asId || userDoc.asId !== grant.asId) return res.status(409).json({ success: false, error: 'NOT_AVAILABLE' });
+
+      const at = iso(now());
+      const name = cleanName(grant.displayName || row.requester?.name) || cleanName(row.requester.email);
+      const email = row.requester.email;
+      const clinicianId = newClinicianId();
+      const subject = newSubject();
+      const invId = invitationIdFor(newToken());
+      // The device they asked from, claimed once: a second tap finds it taken.
+      const inst = await updateDoc(cloudant, `ci_${grant.instanceId}`, (i) => {
+        if (i.invited || i.forgottenAt || i.userId !== userId) return false;
+        i.invited = { subject, invitationId: invId };
+        i.expiresAt = iso(now() + INVITED_INSTANCE_DAYS * DAY_MS);
+        return true;
+      });
+      if (!inst || inst.invited?.invitationId !== invId) return res.status(409).json({ success: false, error: 'ALREADY_IN' });
+
+      await saveNew({
+        _id: `clin_${clinicianId}`, type: 'gnap_clinician', name, email, createdAt: at, credentials: [],
+        letIn: true, patients: [{ userId, invitationId: invId, since: at }]
+      });
+      const inv = {
+        _id: invId, type: 'gnap_invitation', userId, name, anything: true,
+        createdAt: at, expiresAt: at, redeemedAt: at, clinicianId, subject, redeemerName: name,
+        letIn: { requestId: rowId, email }, instanceIds: [grant.instanceId]
+      };
+      await saveNew(inv);
+      await indexInvitation(cloudant, saveNew, userId, invId);
+      await addAnythingRule(inv, name);
+      const out = typeof gnapHooks.letInGrant === 'function'
+        ? await gnapHooks.letInGrant(row.gnapGrant, { subject, invitationId: invId }) : { ok: false };
+      log('gnap_let_in', { userId, invitation: invId, clinician: clinicianId, answered: !!out.ok });
+      res.json({ success: true, invitation: invitationSummary(inv, now()), answered: !!out.ok });
+    } catch (e) {
+      console.error('[invitations] let-in failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to let them in' });
+    }
+  });
+
   // ── The clinician's side ──────────────────────────────────────────────
 
   const invitationOf = async (token) => {
@@ -464,26 +558,7 @@ export default function setupInvitationRoutes(app, {
           return true;
         });
         // The rule the patient ticked when inviting: they may ask anything, with real names.
-        if (inv.anything) {
-          const card = normalizeCard({
-            outcome: 'allow', enabled: true, provenance: 'user', createdFrom: 'request',
-            elements: {
-              party: { type: 'requester', invitee: inv.subject, alias: clin.name },
-              action: 'ask', purpose: 'any', scope: 'everything', filtered: false, signature: 'verified-by-me', payment: 'none'
-            }
-          });
-          if (card) {
-            const at = iso(now());
-            await updateUser(inv.userId, (u) => {
-              if ((u.sharingPolicies || []).some((p) => p?.elements?.party?.invitee === inv.subject)) return false;
-              u.sharingPolicies = [...(u.sharingPolicies || []), {
-                id: `pol_${now()}_${randomBytes(3).toString('hex')}`, ...card, authoredSentence: policySentence(card),
-                fromInvitation: inv._id, createdAt: at, updatedAt: at, confirmedAt: inv.createdAt
-              }];
-              return true;
-            });
-          }
-        }
+        if (inv.anything) await addAnythingRule(inv, clin.name);
         log('gnap_invitation_redeemed', { userId: inv.userId, invitation: inv._id, clinician: me });
       }
       const instanceId = await invitedInstance(inv, clin, userDoc, key);
@@ -514,6 +589,38 @@ export default function setupInvitationRoutes(app, {
     } catch (e) {
       console.error('[clinician] bind failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to add this device' });
+    }
+  });
+
+  // A doctor the patient let in has no passkey yet (it comes with the record
+  // of the visit, phase D): the device they asked from is how they are
+  // known. A call signed by that device's request key, naming its client
+  // instance, signs them in on this browser as that clinician, for the
+  // patients they were let in to. A clinician with a passkey signs in with it.
+  app.post('/gnap/clinician/patients/:asId/claim', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const id = String(req.body?.instanceId || '');
+      const inst = /^[A-Za-z0-9_-]{8,64}$/.test(id) ? await getDoc(cloudant, `ci_${id}`) : null;
+      const usable = inst && inst.type === 'gnap_instance' && inst.asId === req.params.asId && inst.invited
+        && !inst.forgottenAt && Date.parse(inst.expiresAt) >= now();
+      if (!usable) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      if (!signedBy(req, inst.clientKey).ok) return res.status(400).json({ success: false, error: 'BAD_SIGNATURE' });
+      const inv = await getDoc(cloudant, inst.invited.invitationId);
+      if (!inv || inv.type !== 'gnap_invitation' || !inv.redeemedAt || inv.withdrawnAt || !inv.letIn || !inv.clinicianId) {
+        return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      }
+      const clin = await getDoc(cloudant, `clin_${inv.clinicianId}`);
+      if (!clin || clin.type !== 'gnap_clinician') return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      if ((clin.credentials || []).length) return res.status(403).json({ success: false, error: 'SIGN_IN' });
+      const userDoc = await getUser(inv.userId);
+      if (!userDoc?.asId || userDoc.asId !== req.params.asId) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      req.session.clinicianId = inv.clinicianId;
+      log('gnap_clinician_device', { userId: inv.userId, invitation: inv._id, clinician: inv.clinicianId, letIn: true });
+      res.json({ success: true, asId: userDoc.asId, instanceId: id, displayName: clin.name, patientName: patientNameOf(userDoc) });
+    } catch (e) {
+      console.error('[clinician] claim failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to open the conversation' });
     }
   });
 

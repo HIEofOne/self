@@ -49,12 +49,14 @@
  *
  * A device that never redeemed this patient's invitation (a second phone,
  * a cleared browser) is added with a signed call before it asks
- * (bindInvitedDevice in src/gnap/client.ts).
+ * (bindInvitedDevice in src/gnap/client.ts). A doctor the patient let in
+ * at a visit has no passkey yet: the device they asked from signs them in
+ * (claimLetInDevice; Phone_First_Setup.md §6.6).
  */
 import { ref, onMounted } from 'vue';
 import { startAuthentication } from '@simplewebauthn/browser';
 import MobilePreview from './MobilePreview.vue';
-import { bindInvitedDevice, loadInstance } from '../gnap/client';
+import { bindInvitedDevice, claimLetInDevice, loadInstance } from '../gnap/client';
 
 type Stage = 'loading' | 'signin' | 'list' | 'patient' | 'gone';
 interface Me { signedIn: boolean; name?: string; patients: { asId: string; patientName: string; since: string }[] }
@@ -86,6 +88,8 @@ const show = async (id: string) => {
 const open = (id: string) => { window.location.href = `/c/${id}`; };
 const route = async () => {
   await loadMe();
+  // A doctor the patient let in (no passkey yet): the device they asked from signs them in again.
+  if (!me.value.signedIn && asId && await claimLetInDevice(asId).catch(() => null)) await loadMe();
   if (!me.value.signedIn) { stage.value = 'signin'; return; }
   if (asId) { await show(asId); return; }
   stage.value = 'list';

@@ -1578,7 +1578,10 @@ const appCors = cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
 });
-app.use((req, res, next) => (req.path.startsWith('/gnap/') ? next() : appCors(req, res, next)));
+// GNAP routes set their own CORS; so does discovery at a request page's
+// address (OPTIONS /r/<asId>, RFC 9635 §9; Phone_First_Setup.md §6.6).
+app.use((req, res, next) => (req.path.startsWith('/gnap/') || (req.method === 'OPTIONS' && /^\/r\/[A-Za-z0-9_-]+$/.test(req.path))
+  ? next() : appCors(req, res, next)));
 
 // Trust the reverse proxy (DO App Platform) so secure cookies work behind HTTPS load balancers
 if ((process.env.PUBLIC_APP_URL || '').startsWith('https://')) {

@@ -53,6 +53,8 @@ export const invitationSummary = (inv, now = Date.now()) => ({
   redeemedAt: inv.redeemedAt || null,
   redeemerName: inv.redeemerName || null,
   withdrawnAt: inv.withdrawnAt || null,
+  // Let in from a request they made in person (Phone_First_Setup.md §6.6), not by a link.
+  letIn: !!inv.letIn,
   // The link, while it can still be used.
   ...(invitationState(inv, now) === 'open' && inv.token ? { token: inv.token } : {})
 });

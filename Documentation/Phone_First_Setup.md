@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.9 (2026-12-15). Phases A, B and B2 (*Me and my MAIA*, §6.9) built (§7); decisions D1–D10 made (§8); C–G proposed.**
+Status: **v0.10 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9) and C (the QR code and *Let them in*, §6.6) built (§7); decisions D1–D10 made (§8); D–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -288,6 +288,38 @@ that is given the QR code's address finds the endpoint from it. This keeps
 working when a resource server lives on another domain, since the endpoint
 and the resource server are named separately.
 
+**As built (v0.10).**
+- **S8** (`src/components/setup/PhoneReady.vue`) follows **Verify**.
+  *Invite a doctor* opens the encounter screen with the QR code showing;
+  *Later* opens it without.
+- **S9** is the card behind the QR button in the encounter screen's header
+  (`MobilePreview.vue`): the request page's address as a large QR code,
+  **Done**, and *Not in the room? Send a one-time link*, which is today's
+  invitation form with the list of the patient's doctors and invitations.
+  While it is open, a new request replaces it on the screen. The Wallet line
+  waits for phase E.
+- **S10** is offered on a waiting request made at the request address by
+  someone whose email is verified, and not on a document. **Let them in**
+  calls `POST /api/invitations/let-in`
+  (`server/routes/invitations.js`): an invitation already redeemed, marked
+  `letIn` (the list says "Let in <date>"); a clinician named as the
+  requester named themselves, with their verified email; the client
+  instance the request came from, marked invited; the v7 rule; and the
+  waiting grant decided by the patient (`letInGrant` in
+  `server/routes/gnap.js`), so the doctor's next check gets the answer. The
+  patient's header then reads "You let them in · <email>". A request whose
+  email isn't verified yet gets today's choices.
+- **The doctor's page.** Their request page (`RequestPage.vue`) tries, with
+  each check, to open their conversation: `POST
+  /gnap/clinician/patients/:asId/claim`, signed by the browser's request key
+  and naming its client instance, signs that browser in as the clinician.
+  It then goes to `/c/<asId>`, which also signs them in this way when they
+  come back. A clinician with a passkey signs in with it instead.
+- **Discovery.** `OPTIONS /r/<asId>` returns the endpoint's discovery
+  document, and the page and that answer carry
+  `Link: <…/gnap/as/<asId>>; rel="https://www.rfc-editor.org/rfc/rfc9635"`.
+  The app's own CORS layer lets that `OPTIONS` through, as it does `/gnap/`.
+
 ### 6.7 The doctor's record of the visit
 The doctor must keep their own record of the encounter, including what the
 patient's MAIA said and released. We can't assume their EHR knows MAIA, and
@@ -448,7 +480,7 @@ The spec describes it in §3.2.4 (v0.18).
 | A ✓ | **Get Started** on the landing page, S1, S2, the patient's passkey with PRF, folder key at sign-up, ☰, remembered MAIA ID, *Use my email instead* | — |
 | B ✓ | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
 | B2 ✓ | S11, *Me and my MAIA* (§6.9): the patient's own conversation with their twin, the first page of the encounter screen | B |
-| C | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
+| C ✓ | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
 | D | The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
 | E | S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
 | F | C1: the computer, copy into an empty folder, folder key from PRF or by QR | A, B |
@@ -574,8 +606,25 @@ Decided 2026-12-15 (*Me and my MAIA*, §6.9):
     folder MAIA's meds step uses. In this edition the draft is written from
     the records' full text, so the two should agree; a patient who sees a
     wrong one uses *Something's wrong* (phase G).
+14. A doctor let in has no passkey until phase D: only the browser they
+    asked from opens their conversation, and they can't add a device.
+    Clearing that browser loses the way back; the patient withdraws and
+    lets them in again. Each *Let them in* makes a new clinician, even for
+    an email already known.
+15. The `Link` relation is RFC 9635's address used as an extension relation
+    type; no registered relation names a GNAP grant endpoint yet.
+16. A doctor's first request, if made from the request page's menu (the
+    Patient Summary, or medications and allergies), is a version 1 request,
+    answered from the privacy-filtered copy with made-up names, even after
+    *Let them in*. What they type is drafted into a version 2 request, which
+    is answered with real names. S10 says "real names" without this
+    exception.
 
 ## Change log
+- v0.10 (2026-12-15): phase C built (§6.6 *As built*): S8 after Verify,
+  the QR code card (S9), **Let them in** (S10), the doctor's device opening
+  their conversation, discovery and a `Link` header at `/r/<asId>`; open
+  issues 14–16.
 - v0.9 (2026-12-15): *Full MAIA and back* (§4): a Phone screen button in the
   full app's Workbook, and a sign-in opens the phone screen; *The tap never
   waits* (§7): the sign-in buttons keep their passkey options ready.

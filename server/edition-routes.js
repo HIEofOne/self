@@ -192,10 +192,13 @@ export const ROUTE_FEATURES = Object.freeze({
   // outside /api, so routes/gnap.js checks the feature itself.
   'POST /gnap/as/:asId': 'gnap',
   'POST /gnap/as/:asId/draft': 'gnap',
+  // The request page: its Link header names the grant endpoint (gnap.js).
+  'GET /r/:asId': 'gnap',
   // One-time invitations and the invited clinician's side (routes/invitations.js).
   'GET /api/invitations': 'gnap',
   'POST /api/invitations': 'gnap',
   'POST /api/invitations/:id/withdraw': 'gnap',
+  'POST /api/invitations/let-in': 'gnap',
   'POST /gnap/invite/:token/state': 'gnap',
   'POST /gnap/invite/:token/redeem': 'gnap',
   'POST /gnap/clinician/passkey/register-options': 'gnap',
@@ -205,6 +208,7 @@ export const ROUTE_FEATURES = Object.freeze({
   'GET /gnap/clinician/me': 'gnap',
   'POST /gnap/clinician/logout': 'gnap',
   'POST /gnap/clinician/patients/:asId/bind': 'gnap',
+  'POST /gnap/clinician/patients/:asId/claim': 'gnap',
   'GET /gnap/clinician/patients/:asId/conversations': 'gnap',
   'GET /gnap/clinician/patients/:asId/page/:n': 'gnap',
   'GET /gnap/clinician/patients/:asId/events': 'gnap',
