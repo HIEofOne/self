@@ -152,6 +152,8 @@ function parseClient(body) {
   return {
     thread: body.maia_thread === undefined ? null : body.maia_thread,
     spoken: body.maia_spoken === undefined ? null : body.maia_spoken,
+    // The requester says they're with the patient (Phone_First_Setup.md §6.10): only the patient's tap checks it.
+    withPatient: body.maia_with_patient === true,
     origin: parseMaiaOrigin(body.maia_origin),
     clientKey: clientInstance ? null : publicJwk(client.key.jwk),
     clientInstance,

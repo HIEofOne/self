@@ -192,6 +192,10 @@ export const ROUTE_FEATURES = Object.freeze({
   // outside /api, so routes/gnap.js checks the feature itself.
   'POST /gnap/as/:asId': 'gnap',
   'POST /gnap/as/:asId/draft': 'gnap',
+  // The visitor at the request address (Phone_First_Setup.md §6.10): who they are, and their email before a request.
+  'POST /gnap/as/:asId/visitor': 'gnap',
+  'POST /gnap/as/:asId/identify': 'gnap',
+  'POST /gnap/as/:asId/identify/verify': 'gnap',
   // The request page: its Link header names the grant endpoint (gnap.js).
   'GET /r/:asId': 'gnap',
   // One-time invitations and the invited clinician's side (routes/invitations.js).
@@ -199,8 +203,12 @@ export const ROUTE_FEATURES = Object.freeze({
   'POST /api/invitations': 'gnap',
   'POST /api/invitations/:id/withdraw': 'gnap',
   'POST /api/invitations/let-in': 'gnap',
+  'POST /api/invitations/settings': 'gnap',
   'POST /gnap/invite/:token/state': 'gnap',
   'POST /gnap/invite/:token/redeem': 'gnap',
+  'POST /gnap/invite/:token/join': 'gnap',
+  'POST /gnap/invite/:token/email': 'gnap',
+  'POST /gnap/invite/:token/email/verify': 'gnap',
   'POST /gnap/clinician/passkey/register-options': 'gnap',
   'POST /gnap/clinician/passkey/register-verify': 'gnap',
   'POST /gnap/clinician/passkey/login-options': 'gnap',

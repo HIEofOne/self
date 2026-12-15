@@ -2,11 +2,14 @@
  * Invitations: the patient makes a one-time link for a clinician; the clinician signs in with a passkey on this host, redeems it, and follows their own conversations with the patient's MAIA (Blinded_Notary_Spec.md Steps 1–3, Profile H).
  *
  * The patient's side (their session):
- *   GET   /api/invitations?userId=            their invitations, newest first
- *   POST  /api/invitations                    make one: { name, anything, days }
+ *   GET   /api/invitations?userId=            their invitations, newest first, and their visitor setting
+ *   POST  /api/invitations                    make one: { name, anything, days, askEmail }, or one in
+ *                                             person: { inPerson: true, anything } (ten minutes, no name)
  *   POST  /api/invitations/:id/withdraw       withdraw one, before or after it is used
- *   POST  /api/invitations/let-in             "Let them in": a waiting request from a verified email
- *                                             makes its sender an invited doctor (Phone_First_Setup.md §6.6)
+ *   POST  /api/invitations/let-in             "Let them in": a waiting request from a verified email, or
+ *                                             from someone who says they're with the patient, makes its
+ *                                             sender an invited doctor (Phone_First_Setup.md §6.6, §6.10)
+ *   POST  /api/invitations/settings           { emailInPerson }: ask someone with them for an email too
  *
  * The clinician's side (outside /api; their own session, `clinicianId`):
  *   POST  /gnap/invite/:token/state           open, redeemed, expired or withdrawn; nothing about the patient
@@ -15,6 +18,8 @@
  *   GET   /gnap/clinician/me                  their name and the patients who invited them
  *   POST  /gnap/clinician/logout
  *   POST  /gnap/invite/:token/redeem          signed with this device's request key: redeem once
+ *   POST  /gnap/invite/:token/join            signed: an in-person invitation, redeemed with a name only
+ *   POST  /gnap/invite/:token/email, …/email/verify   the email an invitation asks for, before it is used
  *   POST  /gnap/clinician/patients/:asId/bind signed: another device of theirs, for a patient who invited them
  *   POST  /gnap/clinician/patients/:asId/claim signed: the device a doctor who was let in asked from opens their conversation
  *   GET   /gnap/clinician/patients/:asId/conversations   what their own device would be told, request by request
@@ -49,6 +54,8 @@ import {
 } from '../gnap/invitations.js';
 import { normalizeCard, policySentence } from './policies.js';
 import { summaryPatientName } from '../privacyFilter.js';
+import * as emailVerification from '../emailVerification.js';
+import { registerInstance } from '../gnap/instances.js';
 import { requestWords } from '../request-vocabulary.js';
 
 const USERS_DB = 'maia_users';
@@ -58,6 +65,8 @@ const MAX_NAME = 60;
 /** The most of one clinician's requests their phone is shown (the newest). */
 const MAX_ROWS = 60;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** An in-person invitation is shown on the patient's phone, and lasts this long (Phone_First_Setup.md §6.10). */
+export const IN_PERSON_MINUTES = 10;
 
 const cleanName = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
 
@@ -120,7 +129,7 @@ const readSourcePdfFromSpaces = async (userDoc) => {
 export default function setupInvitationRoutes(app, {
   cloudant, gnapHooks = {}, webauthn = null, now = () => Date.now(),
   publicBaseUrl = () => process.env.PUBLIC_APP_URL, auditLog = { logEvent: () => {} },
-  readSourcePdf = readSourcePdfFromSpaces
+  readSourcePdf = readSourcePdfFromSpaces, sendEmail = async () => false
 } = {}) {
   const on = () => isFeatureEnabled('gnap');
   const saveNew = (doc) => cloudant.saveDocument(GNAP_DB, doc);
@@ -218,8 +227,9 @@ export default function setupInvitationRoutes(app, {
     try {
       const list = (await listOf(userId)).map((d) => ({ ...invitationSummary(d, now()), ...(d.token && invitationState(d, now()) === 'open' ? { url: linkOf(d.token) } : {}) }))
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      const userDoc = await getUser(userId);
       res.set('Cache-Control', 'no-store');
-      res.json({ success: true, invitations: list });
+      res.json({ success: true, invitations: list, settings: { emailInPerson: userDoc?.visitorEmailInPerson === true } });
     } catch (e) {
       console.error('[invitations] list failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to load invitations' });
@@ -231,22 +241,27 @@ export default function setupInvitationRoutes(app, {
     const userId = sessionUser(req, res);
     if (!userId) return;
     try {
+      // In person (§6.10): shown on the patient's phone for ten minutes; whoever scans it gives their own name.
+      const inPerson = req.body?.inPerson === true;
       const name = cleanName(req.body?.name);
-      if (!name) return res.status(400).json({ success: false, error: 'NAME_NEEDED' });
+      if (!name && !inPerson) return res.status(400).json({ success: false, error: 'NAME_NEEDED' });
       const days = Math.min(MAX_INVITE_DAYS, Math.max(1, Math.round(Number(req.body?.days) || INVITE_DAYS)));
       const standing = (await listOf(userId)).filter((d) => ['open', 'redeemed'].includes(invitationState(d, now())));
       if (standing.length >= MAX_INVITATIONS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
       const userDoc = await getUser(userId);
       if (!userDoc?.asId) return res.status(409).json({ success: false, error: 'NO_REQUEST_LINK' });
       const token = newToken();
+      // The email: a link asks for one only if the patient ticked it (D12); in person, only if their setting says so (D11).
+      const askEmail = inPerson ? userDoc.visitorEmailInPerson === true : req.body?.askEmail === true;
       const doc = {
         _id: invitationIdFor(token), type: 'gnap_invitation', userId, token, name,
         anything: req.body?.anything !== false,
-        createdAt: iso(now()), expiresAt: iso(now() + days * DAY_MS)
+        ...(inPerson ? { inPerson: true } : {}), ...(askEmail ? { askEmail: true } : {}),
+        createdAt: iso(now()), expiresAt: iso(now() + (inPerson ? IN_PERSON_MINUTES * 60 * 1000 : days * DAY_MS))
       };
       await saveNew(doc);
       await indexInvitation(cloudant, saveNew, userId, doc._id);
-      log('gnap_invitation_created', { userId, invitation: doc._id, anything: doc.anything, days });
+      log('gnap_invitation_created', { userId, invitation: doc._id, anything: doc.anything, inPerson, askEmail, ...(inPerson ? {} : { days }) });
       res.json({ success: true, invitation: { ...invitationSummary(doc, now()), url: linkOf(token) } });
     } catch (e) {
       console.error('[invitations] create failed:', e?.message || e);
@@ -308,6 +323,28 @@ export default function setupInvitationRoutes(app, {
     });
   };
 
+  // The patient's own rule for visitors who say they're with them (D11): ask
+  // them for an email too. Off by default; it also applies to the in-person
+  // code made after it is changed.
+  app.post('/api/invitations/settings', async (req, res) => {
+    if (!on()) return off(res);
+    const userId = sessionUser(req, res);
+    if (!userId) return;
+    try {
+      const want = req.body?.emailInPerson === true;
+      await updateUser(userId, (u) => {
+        if ((u.visitorEmailInPerson === true) === want) return false;
+        u.visitorEmailInPerson = want;
+        return true;
+      });
+      log('gnap_visitor_setting', { userId, emailInPerson: want });
+      res.json({ success: true, settings: { emailInPerson: want } });
+    } catch (e) {
+      console.error('[invitations] settings failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to save' });
+    }
+  });
+
   // "Let them in" (Phone_First_Setup.md §6.6, S10): the doctor in the room
   // scanned the patient's QR code, asked, and verified an email; the patient,
   // who can see who is asking, taps once. That does what redeeming an
@@ -330,11 +367,25 @@ export default function setupInvitationRoutes(app, {
       if (row.requester?.invited) return res.status(409).json({ success: false, error: 'ALREADY_IN' });
       if (row.status !== 'pending') return res.status(409).json({ success: false, error: 'DECIDED' });
       if (row.action === 'add') return res.status(409).json({ success: false, error: 'NOT_FOR_DOCUMENTS' });
-      // Decision D2: only someone whose email the patient can see verified.
-      if (!row.requester?.emailVerified || !row.requester?.email) return res.status(409).json({ success: false, error: 'EMAIL_NOT_VERIFIED' });
-      const grant = await getDoc(cloudant, `gr_${row.gnapGrant}`);
-      if (!grant || grant.route !== 'direct' || grant.state !== 'pending' || grant.invited || !grant.instanceId) {
+      // Decision D2: someone whose email the patient can see verified; or,
+      // since D11, someone who says they're with the patient, unless the
+      // patient asks for an email in person too. The tap is the check.
+      const owner = await getUser(userId);
+      const withPatient = !!row.requester?.withPatient && owner?.visitorEmailInPerson !== true;
+      const emailed = !!row.requester?.emailVerified && !!row.requester?.email;
+      if (!emailed && !withPatient) return res.status(409).json({ success: false, error: 'EMAIL_NOT_VERIFIED' });
+      let grant = await getDoc(cloudant, `gr_${row.gnapGrant}`);
+      if (!grant || grant.route !== 'direct' || grant.state !== 'pending' || grant.invited || (!grant.instanceId && !withPatient)) {
         return res.status(409).json({ success: false, error: 'NOT_AVAILABLE' });
+      }
+      // With the patient and no email: the device they asked from becomes theirs now (an instance with no
+      // email, only ever used as an invited one), and its next check is told which it is.
+      if (!grant.instanceId) {
+        const id = await registerInstance(cloudant, {
+          userId, asId: grant.asId, clientKey: grant.clientKey, keyThumbprint: grant.keyThumbprint, email: null, displayName: grant.displayName
+        }, now());
+        grant = await updateDoc(cloudant, grant._id, (g) => { if (g.instanceId) return false; g.instanceId = id; return true; });
+        if (!grant?.instanceId) return res.status(409).json({ success: false, error: 'NOT_AVAILABLE' });
       }
       const standing = (await listOf(userId)).filter((d) => ['open', 'redeemed'].includes(invitationState(d, now())));
       if (standing.length >= MAX_INVITATIONS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
@@ -342,8 +393,8 @@ export default function setupInvitationRoutes(app, {
       if (!userDoc?.asId || userDoc.asId !== grant.asId) return res.status(409).json({ success: false, error: 'NOT_AVAILABLE' });
 
       const at = iso(now());
-      const name = cleanName(grant.displayName || row.requester?.name) || cleanName(row.requester.email);
-      const email = row.requester.email;
+      const email = emailed ? row.requester.email : null;
+      const name = cleanName(grant.displayName || row.requester?.name) || cleanName(email) || 'Your guest';
       const clinicianId = newClinicianId();
       const subject = newSubject();
       const invId = invitationIdFor(newToken());
@@ -357,13 +408,13 @@ export default function setupInvitationRoutes(app, {
       if (!inst || inst.invited?.invitationId !== invId) return res.status(409).json({ success: false, error: 'ALREADY_IN' });
 
       await saveNew({
-        _id: `clin_${clinicianId}`, type: 'gnap_clinician', name, email, createdAt: at, credentials: [],
+        _id: `clin_${clinicianId}`, type: 'gnap_clinician', name, ...(email ? { email } : {}), createdAt: at, credentials: [],
         letIn: true, patients: [{ userId, invitationId: invId, since: at }]
       });
       const inv = {
         _id: invId, type: 'gnap_invitation', userId, name, anything: true,
         createdAt: at, expiresAt: at, redeemedAt: at, clinicianId, subject, redeemerName: name,
-        letIn: { requestId: rowId, email }, instanceIds: [grant.instanceId]
+        letIn: { requestId: rowId, email, ...(emailed ? {} : { withPatient: true }) }, instanceIds: [grant.instanceId]
       };
       await saveNew(inv);
       await indexInvitation(cloudant, saveNew, userId, invId);
@@ -386,6 +437,8 @@ export default function setupInvitationRoutes(app, {
     return d && d.type === 'gnap_invitation' ? d : null;
   };
   const patientNameOf = (userDoc) => summaryPatientName(userDoc?.patientSummary) || 'the patient';
+  /** The email this browser verified for this invitation, if it did. */
+  const inviteEmailOf = (req, inv) => (req.session?.inviteEmail?.invitationId === inv._id ? req.session.inviteEmail.email : null);
 
   // Read-only and without the patient's name: a link checker or a preview
   // bot that opens the page learns only whether it can still be used.
@@ -401,17 +454,25 @@ export default function setupInvitationRoutes(app, {
       const userDoc = await getUser(d.userId);
       return res.json({ state, mine: true, asId: userDoc?.asId || null, patientName: patientNameOf(userDoc) });
     }
+    // Open: how it is used (a name only, in person; an email first, if asked), and whether this browser verified that email.
+    if (state === 'open') {
+      return res.json({ state, inPerson: !!d.inPerson, askEmail: !!d.askEmail, ...(d.askEmail ? { emailVerified: !!inviteEmailOf(req, d) } : {}) });
+    }
     res.json({ state });
   });
 
   app.post('/gnap/clinician/passkey/register-options', async (req, res) => {
     if (!on()) return off(res);
-    const name = cleanName(req.body?.name);
+    // Signed in here without a passkey (let in, or in person, §6.10): the passkey is theirs, saved later (D13).
+    const sess = await clinicianOf(req).catch(() => null);
+    const later = sess && !(sess.credentials || []).length ? sess : null;
+    const name = later ? later.name : cleanName(req.body?.name);
     if (!name) return res.status(400).json({ success: false, error: 'NAME_NEEDED' });
     try {
       const { rpID, rpName } = rp();
       const options = await wa.registrationOptions({ rpID, rpName, userName: `${name} (MAIA clinician)`, userDisplayName: `${name} · MAIA clinician` });
-      res.json({ success: true, challengeId: keepChallenge({ type: 'register', name, challenge: options.challenge }), options });
+      const entry = { type: 'register', name, challenge: options.challenge, ...(later ? { clinicianId: later._id.slice(5) } : {}) };
+      res.json({ success: true, challengeId: keepChallenge(entry), options });
     } catch (e) {
       console.error('[clinician] register options failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to start the passkey' });
@@ -426,10 +487,24 @@ export default function setupInvitationRoutes(app, {
       const { rpID, origin } = rp();
       const v = await wa.verifyRegistration({ response: req.body?.response, expectedChallenge: c.challenge, expectedOrigin: origin, expectedRPID: rpID });
       if (!v) return res.status(400).json({ success: false, error: 'PASSKEY_FAILED' });
+      const cred = { id: v.credentialId, publicKey: v.credentialPublicKey, counter: v.counter || 0, createdAt: iso(now()) };
+      if (c.clinicianId) {
+        // Their first passkey, added to who they already are here: the same patients, the same devices.
+        const clin = await updateDoc(cloudant, `clin_${c.clinicianId}`, (d) => {
+          if ((d.credentials || []).length) return false;
+          d.credentials = [cred];
+          return true;
+        });
+        if (!clin || clin.credentials?.[0]?.id !== cred.id) return res.status(409).json({ success: false, error: 'ALREADY_HAS_PASSKEY' });
+        await saveNew({ _id: clinicianCredIdFor(v.credentialId), type: 'gnap_clinician_credential', clinicianId: c.clinicianId });
+        req.session.clinicianId = c.clinicianId;
+        log('gnap_clinician_passkey_added', { clinician: c.clinicianId });
+        return res.json({ success: true, name: clin.name });
+      }
       const id = newClinicianId();
       await saveNew({
         _id: `clin_${id}`, type: 'gnap_clinician', name: c.name, createdAt: iso(now()),
-        credentials: [{ id: v.credentialId, publicKey: v.credentialPublicKey, counter: v.counter || 0, createdAt: iso(now()) }],
+        credentials: [cred],
         patients: []
       });
       await saveNew({ _id: clinicianCredIdFor(v.credentialId), type: 'gnap_clinician_credential', clinicianId: id });
@@ -496,7 +571,7 @@ export default function setupInvitationRoutes(app, {
       if (!userDoc?.asId) continue;
       patients.push({ asId: userDoc.asId, patientName: patientNameOf(userDoc), since: p.since });
     }
-    res.json({ signedIn: true, name: clin.name, patients });
+    res.json({ signedIn: true, name: clin.name, hasPasskey: (clin.credentials || []).length > 0, patients });
   });
 
   app.post('/gnap/clinician/logout', (req, res) => {
@@ -541,10 +616,13 @@ export default function setupInvitationRoutes(app, {
       const state = invitationState(found, now());
       if (state === 'redeemed' && found.clinicianId !== me) return res.status(409).json({ success: false, error: 'ALREADY_USED' });
       if (state === 'withdrawn' || state === 'expired') return res.status(409).json({ success: false, error: state.toUpperCase() });
+      // The email the patient asked for (D12), verified on this browser first.
+      const email = state === 'open' && found.askEmail ? inviteEmailOf(req, found) : null;
+      if (state === 'open' && found.askEmail && !email) return res.status(403).json({ success: false, error: 'EMAIL_NEEDED' });
       // Once: the first clinician to save it holds it.
       const inv = await updateDoc(cloudant, found._id, (d) => {
         if (d.redeemedAt || d.withdrawnAt || Date.parse(d.expiresAt) < now()) return false;
-        Object.assign(d, { redeemedAt: iso(now()), clinicianId: me, subject: newSubject(), redeemerName: clin.name });
+        Object.assign(d, { redeemedAt: iso(now()), clinicianId: me, subject: newSubject(), redeemerName: clin.name, ...(email ? { redeemerEmail: email } : {}) });
         delete d.token;
         return true;
       });
@@ -555,6 +633,7 @@ export default function setupInvitationRoutes(app, {
       if (first) {
         await updateDoc(cloudant, clin._id, (d) => {
           d.patients = [...(d.patients || []).filter((p) => p.invitationId !== inv._id), { userId: inv.userId, invitationId: inv._id, since: inv.redeemedAt }];
+          if (email && !d.email) d.email = email;
           return true;
         });
         // The rule the patient ticked when inviting: they may ask anything, with real names.
@@ -566,6 +645,101 @@ export default function setupInvitationRoutes(app, {
     } catch (e) {
       console.error('[invitations] redeem failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to use the invitation' });
+    }
+  });
+
+  // In person (Phone_First_Setup.md §6.10, D13): the patient's phone shows a
+  // one-time code for ten minutes, and whoever scans it gives a name and is
+  // in, on that phone, with no passkey yet: a clinician with no credential,
+  // whose device's request key (this call is signed by it) becomes their
+  // invited client instance, and this browser is signed in as them. That
+  // device signs them in again later (claim); a passkey can be saved at any
+  // time (register-options, above).
+  app.post('/gnap/invite/:token/join', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const key = provenKey(req);
+      if (key.error) return res.status(400).json({ success: false, error: key.error });
+      const name = cleanName(req.body?.name);
+      if (!name) return res.status(400).json({ success: false, error: 'NAME_NEEDED' });
+      const found = await invitationOf(req.params.token);
+      if (!found) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      if (!found.inPerson) return res.status(409).json({ success: false, error: 'PASSKEY_NEEDED' });
+      const state = invitationState(found, now());
+      if (state !== 'open') return res.status(409).json({ success: false, error: state === 'redeemed' ? 'ALREADY_USED' : state.toUpperCase() });
+      const email = found.askEmail ? inviteEmailOf(req, found) : null;
+      if (found.askEmail && !email) return res.status(403).json({ success: false, error: 'EMAIL_NEEDED' });
+      const clinicianId = newClinicianId();
+      const inv = await updateDoc(cloudant, found._id, (d) => {
+        if (d.redeemedAt || d.withdrawnAt || Date.parse(d.expiresAt) < now()) return false;
+        Object.assign(d, { redeemedAt: iso(now()), clinicianId, subject: newSubject(), redeemerName: name, ...(email ? { redeemerEmail: email } : {}) });
+        delete d.token;
+        return true;
+      });
+      if (!inv || inv.clinicianId !== clinicianId || inv.withdrawnAt) return res.status(409).json({ success: false, error: 'ALREADY_USED' });
+      const userDoc = await getUser(inv.userId);
+      if (!userDoc?.asId) return res.status(409).json({ success: false, error: 'NOT_AVAILABLE' });
+      const clin = {
+        _id: `clin_${clinicianId}`, type: 'gnap_clinician', name, ...(email ? { email } : {}), createdAt: inv.redeemedAt,
+        credentials: [], inPerson: true, patients: [{ userId: inv.userId, invitationId: inv._id, since: inv.redeemedAt }]
+      };
+      await saveNew(clin);
+      if (inv.anything) await addAnythingRule(inv, name);
+      const instanceId = await invitedInstance(inv, clin, userDoc, key);
+      req.session.clinicianId = clinicianId;
+      log('gnap_invitation_joined', { userId: inv.userId, invitation: inv._id, clinician: clinicianId });
+      res.json({ success: true, asId: userDoc.asId, instanceId, displayName: name, patientName: patientNameOf(userDoc) });
+    } catch (e) {
+      console.error('[invitations] join failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to use the invitation' });
+    }
+  });
+
+  // The email an invitation asks for (D12, or D11 in person), verified on
+  // this browser before it is used: kept in this browser's session for that
+  // invitation only.
+  app.post('/gnap/invite/:token/email', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const found = await invitationOf(req.params.token);
+      if (!found || invitationState(found, now()) !== 'open' || !found.askEmail) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      const email = String(req.body?.email || '').trim();
+      if (emailVerification.bypassesVerification(email)) {
+        const v = emailVerification.issueVerified(email);
+        req.session.inviteCode = { invitationId: found._id, token: v.token };
+        return res.json({ success: true, autoVerified: true });
+      }
+      const prior = req.session.inviteCode?.invitationId === found._id ? req.session.inviteCode.token : undefined;
+      const r = emailVerification.issueCode(email, prior);
+      if (r.error) return res.status(r.error === 'RATE_LIMITED' ? 429 : 400).json({ success: false, error: r.error });
+      req.session.inviteCode = { invitationId: found._id, token: r.token };
+      const sent = await sendEmail(r.email, 'Your MAIA verification code',
+        `Your MAIA email verification code is ${r.code}. It expires in 10 minutes.\n\nIf you didn't request this, you can ignore this message.`);
+      res.json({ success: true, sent: !!sent, ...(sent ? {} : { devCode: r.code }) });
+    } catch (e) {
+      res.status(500).json({ success: false, error: 'SEND_FAILED' });
+    }
+  });
+  app.post('/gnap/invite/:token/email/verify', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const found = await invitationOf(req.params.token);
+      if (!found || invitationState(found, now()) !== 'open' || !found.askEmail) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      const code = req.session.inviteCode?.invitationId === found._id ? req.session.inviteCode.token : null;
+      if (!code) return res.status(400).json({ success: false, error: 'NO_PENDING' });
+      let email = null;
+      const status = emailVerification.statusOf(code);
+      if (status.verified) email = status.email;
+      else {
+        const r = emailVerification.checkCode(code, req.body?.code);
+        if (r.error) return res.status(r.error === 'TOO_MANY_ATTEMPTS' ? 429 : 400).json({ success: false, error: r.error });
+        email = r.email;
+      }
+      delete req.session.inviteCode;
+      req.session.inviteEmail = { invitationId: found._id, email };
+      res.json({ success: true, email });
+    } catch (e) {
+      res.status(500).json({ success: false, error: 'VERIFY_FAILED' });
     }
   });
 
@@ -607,7 +781,8 @@ export default function setupInvitationRoutes(app, {
       if (!usable) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
       if (!signedBy(req, inst.clientKey).ok) return res.status(400).json({ success: false, error: 'BAD_SIGNATURE' });
       const inv = await getDoc(cloudant, inst.invited.invitationId);
-      if (!inv || inv.type !== 'gnap_invitation' || !inv.redeemedAt || inv.withdrawnAt || !inv.letIn || !inv.clinicianId) {
+      // Let in (§6.6) or in person (§6.10): the two ways in with no passkey first.
+      if (!inv || inv.type !== 'gnap_invitation' || !inv.redeemedAt || inv.withdrawnAt || !(inv.letIn || inv.inPerson) || !inv.clinicianId) {
         return res.status(404).json({ success: false, error: 'NOT_INVITED' });
       }
       const clin = await getDoc(cloudant, `clin_${inv.clinicianId}`);

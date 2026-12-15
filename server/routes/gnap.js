@@ -30,7 +30,7 @@ import express from 'express';
 import { isFeatureEnabled } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import * as emailVerification from '../emailVerification.js';
-import { verifyGnapRequest, createNonceCache } from '../gnap/httpsig.js';
+import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk } from '../gnap/httpsig.js';
 import {
   GnapError, parseGrantRequest, toPolicyRequest, decideGrant, artifactFor, mayStillRead,
   newHandle, newTokenValue, hashToken, nextWait, interactionHash, isAddAccess, uploadVerdict,
@@ -46,9 +46,9 @@ import {
   capExceeded, createMemoryHoldStore, KIND_WORDS
 } from '../gnap/documents.js';
 import { GNAP_DB, getDoc, updateDoc, addPatientEntry, entryClosed, recordPatientDecision } from '../gnap/store.js';
-import { issueInstance, resolveInstance } from '../gnap/instances.js';
+import { issueInstance, resolveInstance, registerInstance } from '../gnap/instances.js';
 import { publishChange, streamChanges } from '../gnap/events.js';
-import { invitationStands } from '../gnap/invitations.js';
+import { invitationStands, clinicianOfSession, clinicianStanding } from '../gnap/invitations.js';
 import { attachPayment, settleGrantPayment, creditsFor, GNAP_PAYMENTS } from '../gnap/payments.js';
 import { verifyAttestation, bodySha256, COPY_SENDER_PREFIX } from '../gnap/group.js';
 import { sealTo, isX25519PublicJwk } from '../utils/sealed-box.js';
@@ -279,7 +279,9 @@ export default function setupGnapRoutes(app, {
         name: grant.displayName || null, nameVerified: false,
         email: grant.requester?.email || null, emailVerified: !!grant.requester?.emailVerified,
         // Someone the patient invited, signed in with a passkey (invitations.js).
-        ...(grant.invited ? { invited: true } : {})
+        ...(grant.invited ? { invited: true } : {}),
+        // Says they're with the patient (Phone_First_Setup.md §6.10).
+        ...(grant.withPatient ? { withPatient: true } : {})
       },
       // Their identifier at this MAIA: their own phone lists the requests that carry it.
       ...(grant.invited ? { invitee: grant.invited.subject } : {}),
@@ -590,7 +592,9 @@ export default function setupGnapRoutes(app, {
     maia_access_types_supported: [ACCESS_TYPE, ACCESS_TYPE_V2],
     maia_answers_questions: canAnswer(),
     // Where a requester's own words are turned into a request to send here.
-    maia_draft_endpoint: `${base()}/gnap/as/${asId}/draft`
+    maia_draft_endpoint: `${base()}/gnap/as/${asId}/draft`,
+    // Where a client verifies an email before its first request (Phone_First_Setup.md §6.10).
+    maia_identify_endpoint: `${base()}/gnap/as/${asId}/identify`
   });
   /**
    * The grant endpoint, as a Link header on the request page. No link
@@ -618,9 +622,116 @@ export default function setupGnapRoutes(app, {
     res.set('Link', grantLink(req.params.asId));
     res.json(discovery(req.params.asId));
   });
-  app.get('/r/:asId', (req, res, next) => {
-    if (on() && /^[0-9a-f]{32}$/.test(String(req.params.asId || ''))) res.set('Link', grantLink(req.params.asId));
-    next();
+  app.get('/r/:asId', async (req, res, next) => {
+    if (!on() || !/^[0-9a-f]{32}$/.test(String(req.params.asId || ''))) return next();
+    res.set('Link', grantLink(req.params.asId));
+    res.vary('Accept');
+    // Software that asks for JSON gets the discovery document; a browser, the page (§6.10).
+    if (req.accepts(['html', 'json']) !== 'json') return next();
+    cors(res);
+    if (!(await liveAs(req.params.asId))) return res.status(404).json({ error: { code: 'invalid_request', description: 'Unknown address' } });
+    res.json(discovery(req.params.asId));
+  });
+
+  // Who opened the request address (Phone_First_Setup.md §6.10). The page
+  // asks before it shows anything: is the patient signed in on this browser;
+  // is the MAIA ID this browser remembers this patient's (it sends the one it
+  // remembers and learns only yes or no); is one of the patient's guests
+  // signed in here; and does the patient want an email from someone with
+  // them. Nothing else about the patient is in the answer.
+  app.post('/gnap/as/:asId/visitor', async (req, res, next) => {
+    if (!on()) return next();
+    try {
+      const as = await liveAs(req.params.asId);
+      if (!as) return next();
+      const remembered = String(req.body?.remembered || '').slice(0, 64);
+      const clin = await clinicianOfSession(cloudant, req).catch(() => null);
+      const guest = clin ? !!(await clinicianStanding(cloudant, clin, req.params.asId).catch(() => null)) : false;
+      const userDoc = await cloudant.getDocument(USERS_DB, as.userId).catch(() => null);
+      res.set('Cache-Control', 'no-store');
+      return res.json({
+        success: true,
+        patient: !!req.session?.userId && req.session.userId === as.userId,
+        owner: !!remembered && remembered === as.userId,
+        guest,
+        emailInPerson: userDoc?.visitorEmailInPerson === true
+      });
+    } catch (e) {
+      return res.status(500).json({ success: false, error: 'FAILED' });
+    }
+  });
+
+  // The visitor's email, before anything is sent (Phone_First_Setup.md
+  // §6.10, V3). The browser's request key, proved by a signature on the call
+  // that names it, is given a client instance with the verified email, as
+  // the email step after a request gives one (instances.js): its first
+  // request is then from a verified email with no interaction, and the
+  // patient's answer can't overtake the check (issue 109 of the test log).
+  const IDENTIFY_TTL_MS = 15 * 60 * 1000;
+  const identifying = new Map(); // `${asId} ${thumbprint}` → { token, name, expiresAt }
+  const provenKeyOf = (req) => {
+    const jwk = req.body?.key;
+    if (!isAcceptableClientKey(jwk)) throw new GnapError('invalid_client', 'The request key is needed', 400);
+    const key = publicJwk(jwk);
+    return { key, thumbprint: checkSignature(req, key).thumbprint };
+  };
+  app.post('/gnap/as/:asId/identify', async (req, res, next) => {
+    if (!on()) return next();
+    cors(res);
+    try {
+      const as = await liveAs(req.params.asId);
+      if (!as) return next();
+      if (rateLimited(req.ip || 'unknown')) throw new GnapError('too_many_attempts', 'Too many requests', 429);
+      const { thumbprint } = provenKeyOf(req);
+      const name = String(req.body?.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const email = String(req.body?.email || '').trim();
+      for (const [k, v] of identifying) if (v.expiresAt < now()) identifying.delete(k);
+      const slot = `${req.params.asId} ${thumbprint}`;
+      if (emailVerification.bypassesVerification(email)) {
+        const v = emailVerification.issueVerified(email);
+        identifying.set(slot, { token: v.token, name, expiresAt: now() + IDENTIFY_TTL_MS });
+        return res.json({ success: true, autoVerified: true });
+      }
+      const r = emailVerification.issueCode(email, identifying.get(slot)?.token);
+      if (r.error) return res.status(r.error === 'RATE_LIMITED' ? 429 : 400).json({ success: false, error: r.error });
+      identifying.set(slot, { token: r.token, name, expiresAt: now() + IDENTIFY_TTL_MS });
+      // As at the email step: false only when delivery is off (local development).
+      const sent = await sendEmail(r.email, 'Your MAIA verification code',
+        `Your MAIA email verification code is ${r.code}. It expires in 10 minutes.\n\nIf you didn't request this, you can ignore this message.`);
+      return res.json({ success: true, sent: !!sent, ...(sent ? {} : { devCode: r.code }) });
+    } catch (e) {
+      if (e instanceof GnapError) return fail(res, e);
+      return res.status(500).json({ success: false, error: 'SEND_FAILED' });
+    }
+  });
+  app.post('/gnap/as/:asId/identify/verify', async (req, res, next) => {
+    if (!on()) return next();
+    cors(res);
+    try {
+      const as = await liveAs(req.params.asId);
+      if (!as) return next();
+      const { key, thumbprint } = provenKeyOf(req);
+      const slot = `${req.params.asId} ${thumbprint}`;
+      const entry = identifying.get(slot);
+      if (!entry || entry.expiresAt < now()) return res.status(400).json({ success: false, error: 'NO_PENDING' });
+      let email = null;
+      const status = emailVerification.statusOf(entry.token);
+      if (status.verified) email = status.email;
+      else {
+        const r = emailVerification.checkCode(entry.token, req.body?.code);
+        if (r.error) return res.status(r.error === 'TOO_MANY_ATTEMPTS' ? 429 : 400).json({ success: false, error: r.error });
+        email = r.email;
+      }
+      identifying.delete(slot);
+      const id = await registerInstance(cloudant, {
+        userId: as.userId, asId: req.params.asId, clientKey: key, keyThumbprint: thumbprint, email, displayName: entry.name
+      }, now());
+      log('gnap_visitor_identified', { userId: as.userId, instance: id });
+      return res.json({ success: true, instance_id: id, displayName: entry.name });
+    } catch (e) {
+      if (e instanceof GnapError) return fail(res, e);
+      return res.status(500).json({ success: false, error: 'VERIFY_FAILED' });
+    }
   });
 
   // A requester's own words → the request they could send (spec §3.2.2).
@@ -686,6 +797,8 @@ export default function setupGnapRoutes(app, {
         message: parsed.message, access: parsed.access, origin: parsed.origin,
         ...(parsed.thread ? { thread: parsed.thread } : {}),
         ...(parsed.spoken ? { spoken: parsed.spoken } : {}),
+        // "I'm with the patient" (§6.10, V2): their own word, which only the patient's Let them in checks.
+        ...(parsed.withPatient && !invited ? { withPatient: true } : {}),
         policyRequest: toPolicyRequest(parsed.access, { verifiedEmail: !!inst && !invited, thumbprint: sig.thumbprint, invitee: invited?.subject || null }),
         requester: invited ? { email: null, emailVerified: false, invited: true }
           : inst ? { email: inst.email, emailVerified: true } : { email: null, emailVerified: false },
@@ -801,17 +914,28 @@ export default function setupGnapRoutes(app, {
 
   // ── Interaction: the requester verifies an email ───────────────────────
 
-  const loadInteraction = async (ix) => {
+  /**
+   * The interaction and its grant while it can still be used: pending; or,
+   * for the email step itself (`answered`), also once the patient has
+   * answered. Verifying then still records who asked and recognizes them
+   * next time; the answer stays as the patient gave it (issue 109 of the
+   * test log, Phone_First_Setup.md §6.10). `closed` is a grant that exists
+   * but was declined, withdrawn or expired.
+   */
+  const loadInteraction = async (ix, { answered = false } = {}) => {
     const link = await getDoc(cloudant, `ix_${ix}`);
     const grant = link ? await getDoc(cloudant, `gr_${link.grant}`) : null;
-    if (!grant || grant.interact?.ix !== ix || grant.state !== 'pending' || Date.parse(grant.expiresAt) < now()) return null;
-    return { link, grant };
+    if (!grant || grant.interact?.ix !== ix) return null;
+    const usable = Date.parse(grant.expiresAt) >= now() && (grant.state === 'pending' || (answered && grant.state === 'approved'));
+    return usable ? { link, grant } : { closed: true, grant };
   };
+  const CLOSED_TEXT = CLOSED_PAGE_TEXT;
 
   app.get('/gnap/interact/:ix', async (req, res, next) => {
     if (!on()) return next();
-    const found = await loadInteraction(req.params.ix);
+    const found = await loadInteraction(req.params.ix, { answered: true });
     if (!found) return next();
+    if (found.closed) return res.set('Cache-Control', 'no-store').type('html').send(closedInteractionPage(CLOSED_TEXT));
     const { grant } = found;
     const adding = isAddAccess(grant.access);
     const what = adding ? (KIND_WORDS[grant.access.document?.kind] || 'a document')
@@ -824,8 +948,9 @@ export default function setupGnapRoutes(app, {
   app.post('/gnap/interact/:ix/code', async (req, res, next) => {
     if (!on()) return next();
     try {
-      const found = await loadInteraction(req.params.ix);
+      const found = await loadInteraction(req.params.ix, { answered: true });
       if (!found) return next();
+      if (found.closed) return res.status(409).json({ success: false, error: 'CLOSED' });
       const email = String(req.body?.email || '').trim();
       if (emailVerification.bypassesVerification(email)) {
         const v = emailVerification.issueVerified(email);
@@ -873,8 +998,10 @@ export default function setupGnapRoutes(app, {
   app.post('/gnap/interact/:ix/verify', async (req, res, next) => {
     if (!on()) return next();
     try {
-      const found = await loadInteraction(req.params.ix);
+      const found = await loadInteraction(req.params.ix, { answered: true });
       if (!found) return next();
+      if (found.closed) return res.status(409).json({ success: false, error: 'CLOSED' });
+      const answered = found.grant.state !== 'pending';
       const token = found.link.emailToken;
       let email = null;
       const status = emailVerification.statusOf(token);
@@ -892,6 +1019,12 @@ export default function setupGnapRoutes(app, {
       });
       // Recognized next time, without a code (§10.6).
       await issueInstance(cloudant, grant, now());
+      if (answered) {
+        // Already answered: the patient's list shows who asked, and the answer stands.
+        const row = grant.asRequestId ? await cloudant.getDocument(AS_REQUESTS_DB, grant.asRequestId).catch(() => null) : null;
+        if (row?.status) await recordRequest(grant, row.status);
+        return res.json(await finishInteraction(grant._id));
+      }
       if (grant.asRequestId) await recordRequest(grant, 'pending');
       // Credits held here for this email may go with the request.
       const credits = await creditsFor(cloudant, email);
@@ -905,7 +1038,7 @@ export default function setupGnapRoutes(app, {
   app.get('/gnap/interact/:ix/credits', async (req, res, next) => {
     if (!on()) return next();
     const found = await loadInteraction(req.params.ix);
-    if (!found) return next();
+    if (!found || found.closed) return next();
     const r = found.grant.requester;
     if (!r?.emailVerified) return res.status(403).json({ success: false, error: 'EMAIL_NOT_VERIFIED' });
     res.set('Cache-Control', 'no-store');
@@ -916,7 +1049,7 @@ export default function setupGnapRoutes(app, {
     if (!on()) return next();
     try {
       const found = await loadInteraction(req.params.ix);
-      if (!found) return next();
+      if (!found || found.closed) return next();
       if (!found.grant.requester?.emailVerified) return res.status(403).json({ success: false, error: 'EMAIL_NOT_VERIFIED' });
       const payment = typeof req.body?.payment === 'string' && req.body.payment ? req.body.payment : null;
       if (payment) {
@@ -1495,6 +1628,18 @@ export default function setupGnapRoutes(app, {
 // requesting app. Everything shown is data from the request (no PHI).
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const CLOSED_PAGE_TEXT = 'This request is closed: the person declined it, or it was withdrawn or expired. Go back to the page you asked from to ask again.';
+
+/** The email step's address once its request is closed: says so, instead of a form that can't work. */
+export function closedInteractionPage(text = CLOSED_PAGE_TEXT) {
+  const safe = String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAIA — request closed</title>
+<style>body { font-family: -apple-system, system-ui, sans-serif; max-width: 460px; margin: 48px auto; padding: 0 16px; color: #222; } h1 { font-size: 20px; } p { line-height: 1.45; }</style>
+</head><body><h1>This request is closed</h1><p>${safe}</p></body></html>`;
+}
+
 export function interactionPage({ what, purpose, verified, audience = 'a MAIA', adding = false }) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1541,6 +1686,7 @@ export function interactionPage({ what, purpose, verified, audience = 'a MAIA', 
     const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     return { ok: r.ok, data: await r.json().catch(() => ({})) };
   };
+  const CLOSED = ${JSON.stringify(CLOSED_PAGE_TEXT)};
   const LABELS = {
     'spam-deposit': 'A spam deposit',
     'notification-deposit': 'An evaluation fee',
@@ -1570,14 +1716,14 @@ export function interactionPage({ what, purpose, verified, audience = 'a MAIA', 
   };
   const verify = async () => {
     const { ok, data } = await post('/verify', { code: $('code').value.trim() });
-    if (!ok) { $('err').textContent = data.error === 'BAD_CODE' ? 'That code is not right.' : 'Could not verify. Try again.'; return; }
+    if (!ok) { $('err').textContent = data.error === 'BAD_CODE' ? 'That code is not right.' : data.error === 'CLOSED' ? CLOSED : data.error === 'CODE_EXPIRED' || data.error === 'NO_PENDING' ? 'That code expired. Send a new one.' : 'Could not verify. Try again.'; return; }
     if (data.credits) return showCredits(data.credits);
     done(data);
   };
   $('send').onclick = async () => {
     $('err').textContent = '';
     const { ok, data } = await post('/code', { email: $('email').value.trim() });
-    if (!ok) { $('err').textContent = data.error === 'INVALID_EMAIL' ? 'Enter a valid email.' : 'Could not send a code. Try again.'; return; }
+    if (!ok) { $('err').textContent = data.error === 'INVALID_EMAIL' ? 'Enter a valid email.' : data.error === 'CLOSED' ? CLOSED : 'Could not send a code. Try again.'; return; }
     if (data.autoVerified) return verify();
     $('step-email').hidden = true; $('step-code').hidden = false;
     if (data.devCode) $('dev').textContent = '(Email delivery is off here. Code: ' + data.devCode + ')';

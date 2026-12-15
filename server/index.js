@@ -1737,7 +1737,7 @@ Object.assign(gnapHooks, setupGnapRoutes(app, {
   privateAsk: createPrivateAsk({ cloudant, doClient, log: (m) => console.warn(m) })
 }));
 // One-time invitations to a clinician, their passkey on this host, and their own phone (spec Steps 1–3).
-setupInvitationRoutes(app, { cloudant, gnapHooks, auditLog });
+setupInvitationRoutes(app, { cloudant, gnapHooks, auditLog, sendEmail: sendPlainEmail });
 // Me and my MAIA (Phone_First_Setup.md §6.9): the patient's own conversation with their twin, the first page of their phone.
 setupMyMaiaRoutes(app, { cloudant, auditLog, gnapHooks });
 // Listening in an encounter (spec §4.4): AssemblyAI tokens for the listening phone, the transcript, and requests drafted from the physician's words.

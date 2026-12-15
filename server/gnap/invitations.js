@@ -55,6 +55,11 @@ export const invitationSummary = (inv, now = Date.now()) => ({
   withdrawnAt: inv.withdrawnAt || null,
   // Let in from a request they made in person (Phone_First_Setup.md §6.6), not by a link.
   letIn: !!inv.letIn,
+  // Shown on the patient's phone for ten minutes, used with a name only (§6.10); and whether it asks for an email.
+  inPerson: !!inv.inPerson,
+  askEmail: !!inv.askEmail,
+  // The email they verified, when one was asked for or they were let in with one.
+  redeemerEmail: inv.redeemerEmail || inv.letIn?.email || null,
   // The link, while it can still be used.
   ...(invitationState(inv, now) === 'open' && inv.token ? { token: inv.token } : {})
 });

@@ -34,6 +34,37 @@
         </div>
       </template>
 
+      <!-- In person (Phone_First_Setup.md §6.10, D13): a name, and they're in -->
+      <template v-else-if="stage === 'here'">
+        <h1 class="iv__title">Join this patient's MAIA</h1>
+        <p class="iv__text">
+          You're with the patient. Give your name as they should see it, and you're in: ask their MAIA about their health record from this phone.
+        </p>
+        <q-input v-model="name" outlined dense label="Your name, e.g. Dr. Lee Park" maxlength="60" autocomplete="name" :disable="busy" @keydown.enter="join" />
+        <div class="iv__actions">
+          <q-btn unelevated no-caps color="primary" label="Continue" :disable="!name.trim()" :loading="busy && how === 'join'" @click="join" />
+        </div>
+        <p class="iv__muted">No passkey needed now: this phone keeps you in. You can save one later, to come back from another device. This code works once, for ten minutes.</p>
+        <q-btn flat no-caps color="primary" label="I have a MAIA clinician passkey on this site" :loading="busy && how === 'login'" :disable="busy" @click="login" />
+      </template>
+
+      <!-- The email the patient asked for with this invitation (D11, D12) -->
+      <template v-else-if="stage === 'email'">
+        <h1 class="iv__title">Your email</h1>
+        <p class="iv__text">The patient asks for your email with this invitation, and sees it. Hide My Email works: they then see the relay address.</p>
+        <q-input v-if="!em.sent" v-model="em.email" outlined dense type="email" label="Your email" autocomplete="email" maxlength="200" :disable="busy" @keydown.enter="sendCode" />
+        <template v-else>
+          <p class="iv__muted">We sent a code to {{ em.email }}. It expires in 10 minutes.</p>
+          <q-input v-model="em.code" outlined dense inputmode="numeric" autocomplete="one-time-code" label="The code" maxlength="6" :disable="busy" @keydown.enter="checkCode" />
+          <p v-if="em.devCode" class="iv__muted">Email delivery is off here. The code is {{ em.devCode }}.</p>
+        </template>
+        <div class="iv__actions">
+          <q-btn unelevated no-caps color="primary" :label="em.sent ? 'Verify' : 'Send the code'" :loading="busy"
+                 :disable="em.sent ? em.code.trim().length < 6 : !em.email.trim()" @click="em.sent ? checkCode() : sendCode()" />
+          <q-btn v-if="em.sent" flat no-caps color="primary" label="Use another email" :disable="busy" @click="em.sent = false; em.code = ''" />
+        </div>
+      </template>
+
       <template v-else-if="stage === 'later'">
         <h1 class="iv__title">The link is still unused</h1>
         <p class="iv__text">Nothing has changed. You can open it again later, on this device or another, or forward it to the person who should use it.</p>
@@ -81,9 +112,10 @@
  */
 import { ref, computed, onMounted } from 'vue';
 import { startRegistration, startAuthentication } from '@simplewebauthn/browser';
-import { bindInvitedDevice } from '../gnap/client';
+import { bindInvitedDevice, joinInPerson } from '../gnap/client';
 
-type Stage = 'loading' | 'closed' | 'mine' | 'open' | 'later' | 'confirm' | 'who';
+// here: an in-person code, used with a name only; email: the email the patient asked for (Phone_First_Setup.md §6.10).
+type Stage = 'loading' | 'closed' | 'mine' | 'open' | 'later' | 'confirm' | 'who' | 'here' | 'email';
 const token = window.location.pathname.split('/')[2] || '';
 const link = `${window.location.origin}/i/${token}`;
 const stage = ref<Stage>('loading');
@@ -93,7 +125,13 @@ const patientName = ref('the patient');
 const mineAsId = ref('');
 const name = ref('');
 const busy = ref(false);
-const how = ref<'register' | 'login' | ''>('');
+const how = ref<'register' | 'login' | 'join' | ''>('');
+/** What kind of invitation this is (POST …/state). */
+const kind = ref({ inPerson: false, askEmail: false, emailVerified: false });
+const em = ref({ email: '', code: '', sent: false, devCode: '' });
+/** Where an open invitation starts, once any email it asks for is verified. */
+const firstStage = (): Stage => (kind.value.askEmail && !kind.value.emailVerified ? 'email'
+  : kind.value.inPerson ? (me.value.signedIn ? 'confirm' : 'here') : 'open');
 const error = ref('');
 const copied = ref(false);
 const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
@@ -118,7 +156,8 @@ const refresh = async () => {
     me.value = m;
     state.value = s.d.state || 'unknown';
     if (s.d.mine) { patientName.value = s.d.patientName || 'the patient'; mineAsId.value = s.d.asId || ''; stage.value = 'mine'; return; }
-    stage.value = state.value === 'open' ? 'open' : 'closed';
+    kind.value = { inPerson: !!s.d.inPerson, askEmail: !!s.d.askEmail, emailVerified: !!s.d.emailVerified };
+    stage.value = state.value === 'open' ? firstStage() : 'closed';
   } catch {
     error.value = "This page couldn't reach MAIA. Check the connection and reload.";
     stage.value = 'closed';
@@ -133,7 +172,53 @@ const failed = (e: unknown, fallback: string) => {
 const REDEEM_ERRORS: Record<string, string> = {
   ALREADY_USED: 'Someone has already accepted this invitation. An invitation works once.',
   EXPIRED: 'This invitation has expired.', WITHDRAWN: 'The patient withdrew this invitation.',
-  SIGN_IN: 'Your sign-in ended. Continue with your passkey again.'
+  SIGN_IN: 'Your sign-in ended. Continue with your passkey again.',
+  EMAIL_NEEDED: 'Verify your email first: the patient asks for it with this invitation.'
+};
+/** What a refused redeem or join means for the page. */
+const refused = (e: unknown) => {
+  const code = (e as { code?: string })?.code || '';
+  error.value = REDEEM_ERRORS[code] || failed(e, "The invitation couldn't be accepted. Try again.");
+  if (code === 'ALREADY_USED' || code === 'EXPIRED' || code === 'WITHDRAWN') { state.value = code === 'ALREADY_USED' ? 'redeemed' : code.toLowerCase(); stage.value = 'closed'; }
+  if (code === 'EMAIL_NEEDED') { kind.value.emailVerified = false; stage.value = 'email'; }
+  return code;
+};
+/** In person: their name, and they're in on this phone (no passkey yet). */
+const join = async () => {
+  if (!name.value.trim() || busy.value) return;
+  busy.value = true; how.value = 'join'; error.value = '';
+  try {
+    const d = await joinInPerson(token, name.value.trim());
+    window.location.href = `/c/${d.asId}`;
+  } catch (e) {
+    refused(e);
+  } finally { busy.value = false; how.value = ''; }
+};
+const CODE_ERRORS: Record<string, string> = {
+  INVALID_EMAIL: 'Enter a valid email.', RATE_LIMITED: 'Too many codes. Wait a few minutes.',
+  BAD_CODE: 'That code is not right.', CODE_EXPIRED: 'That code expired. Send a new one.', NO_PENDING: 'That code expired. Send a new one.',
+  TOO_MANY_ATTEMPTS: 'Too many wrong codes. Send a new one.'
+};
+const sendCode = async () => {
+  if (!em.value.email.trim() || busy.value) return;
+  busy.value = true; error.value = '';
+  try {
+    const r = await post(`/gnap/invite/${encodeURIComponent(token)}/email`, { email: em.value.email.trim() });
+    if (!r.ok) { error.value = CODE_ERRORS[r.d.error] || "The code couldn't be sent. Try again."; return; }
+    if (r.d.autoVerified) { busy.value = false; await checkCode(); return; }
+    em.value.sent = true;
+    em.value.devCode = r.d.devCode || '';
+  } finally { busy.value = false; }
+};
+const checkCode = async () => {
+  if (busy.value) return;
+  busy.value = true; error.value = '';
+  try {
+    const r = await post(`/gnap/invite/${encodeURIComponent(token)}/email/verify`, { code: em.value.code.trim() });
+    if (!r.ok) { error.value = CODE_ERRORS[r.d.error] || "Your email couldn't be verified. Try again."; return; }
+    kind.value.emailVerified = true;
+    stage.value = firstStage();
+  } finally { busy.value = false; }
 };
 const redeem = async () => {
   busy.value = true;
@@ -142,10 +227,7 @@ const redeem = async () => {
     const d = await bindInvitedDevice({ token });
     window.location.href = `/c/${d.asId}`;
   } catch (e) {
-    const code = (e as { code?: string })?.code || '';
-    error.value = REDEEM_ERRORS[code] || failed(e, "The invitation couldn't be accepted. Try again.");
-    if (code === 'ALREADY_USED' || code === 'EXPIRED' || code === 'WITHDRAWN') { state.value = code === 'ALREADY_USED' ? 'redeemed' : code.toLowerCase(); stage.value = 'closed'; }
-    if (code === 'SIGN_IN') { me.value = { signedIn: false }; stage.value = 'who'; }
+    if (refused(e) === 'SIGN_IN') { me.value = { signedIn: false }; stage.value = kind.value.inPerson ? 'here' : 'who'; }
   } finally { busy.value = false; }
 };
 const register = async () => {
@@ -187,7 +269,7 @@ const login = async () => {
 const signOut = async () => {
   await post('/gnap/clinician/logout').catch(() => null);
   me.value = { signedIn: false };
-  stage.value = 'who';
+  stage.value = kind.value.inPerson ? 'here' : 'who';
 };
 const openPatient = () => { if (mineAsId.value) window.location.href = `/c/${mineAsId.value}`; };
 const copy = async () => {

@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.11 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9) and C (the QR code and *Let them in*, §6.6) built (§7); decisions D1–D10 made (§8); D (the doctor's record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.13 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D13 made (§8); D (the doctor's record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -89,8 +89,8 @@ from.
 | S5 Upload | Upload your records | Choose the PDF you saved to Files. | — | **Upload the file** | — |
 | S6 Setting up | Setting up your MAIA | You can lock your phone. MAIA keeps working and opens here when it's ready. | four rows: Uploaded · Lists · Indexed · Summary, each ✓ or a spinner with minutes elapsed | (none while working) | — |
 | S7 Summary | Your Patient Summary | The summary, opened at **Current Medications**, which is highlighted. | — | **Verify** | Something's wrong |
-| S8 Ready | Your MAIA is ready | Show your doctor your QR code, so they can ask your MAIA. | — | **Invite a doctor** | Later |
-| S9 QR | Show this to your doctor | A large QR code, with the patient's name (as their Patient Summary gives it) and MAIA ID under it. **Save image**, and on an iPhone: "To keep it in Wallet: tap Save image, then open it in Photos, swipe up and tap Add Pass to Wallet." (v0.11) | — | (none: S10 appears when they ask) | Done |
+| S8 Ready | Your MAIA is ready | Show your doctor your QR code, so they can ask your MAIA. | — | **Invite a doctor** (since v0.13, the + sheet: someone here now, an invitation link, or the MAIA card, §6.10) | Later |
+| S9 QR | Your MAIA card (v0.13; was *Show this to your doctor*) | A large QR code, with the patient's name (as their Patient Summary gives it) and MAIA ID under it. On an iPhone **Add to Photos and Wallet** and "Choose Save Image, which puts it in Photos. Then in Photos, swipe up on it and tap Add Pass to Wallet."; elsewhere **Save image**. The switch *Ask for an email in person too* (§6.10) | — | (none: S10 appears when they ask) | Done |
 | S10 Let in | *Dr. Lee Park* is asking | *lpark@clinic.example*, verified: "What medications is she on?" Let them in to make them your doctor: real names, they may read your records and ask your MAIA anything, and they keep a record of what you share. | — | **Let them in** | Decide this request only |
 | S11 My MAIA | My MAIA | Only you see this. Ask about your records, for example "What are my current medications?" | the entry box: "Ask your MAIA" | (Send) | — |
 | C1 Folder (computer) | Keep a copy on this computer | Choose a folder. Your records, lists and summary are copied into it, and you can add more files. | — | **Choose a folder** | Not now |
@@ -127,9 +127,11 @@ Notes:
   waiting-request card the patient's phone already shows, with **Let them
   in** added; it is offered only for a request whose sender verified an
   email (decision D2). *Decide this request only* opens today's choices
-  (share once, a rule, not now).
+  (share once, a rule, not now). Phase C2 also offers it to a visitor who
+  says they're with the patient, with no email (D11, §6.10).
 - **D1–D2** are today's request page at `/r/<asId>` and its email check,
-  which comes after the request is sent.
+  which comes after the request is sent. Phase C2 replaces them with the
+  visitor's screens V1–V5, where the email comes first (§6.10).
 - **D3** also appears by itself after an hour with nothing new (§6.7).
 
 ### Menus (☰)
@@ -240,6 +242,17 @@ one-time invitation link stays unnamed. MAIA signs no pass, so it needs no Apple
 Developer membership or Pass Type ID. What a pass of MAIA's own would have
 added (any iPhone, the card filled in for the patient, the card in the
 new-account email) waits. The design below is kept for then.
+
+**What Wallet made of it** (an iPhone, v0.11): a *Membership* pass, titled
+"Membership", with the patient's name as "Member Name", the MAIA ID as
+"Member Number", Wallet's own icon in the corner, and the QR code. MAIA
+appears nowhere. Apple's pages say the patient can edit the name, change the
+colour or use a photo as the background, and add or remove fields; they
+don't say the title, the labels or the icon can be changed, or how Wallet
+picks them. The only thing MAIA controls is the saved image, so phase C2
+tries "MAIA" as a heading in it, to see whether Wallet uses it (open issue
+20). The button is renamed **Add to Photos and Wallet** (§6.10), because the
+share sheet's *Save Image* doesn't say where the image goes.
 
 A generic pass, signed on the server with a Pass Type ID certificate:
 front: "MAIA" and the MAIA ID; a QR code for the request address
@@ -493,6 +506,133 @@ answering), `POST /api/user-groups/my-maia/ask` `{ text }` (one exchange),
 `DELETE /api/user-groups/my-maia/:entryId` and `DELETE /api/user-groups/my-maia`.
 The spec describes it in §3.2.4 (v0.18).
 
+### 6.10 Visitors, in person and remote (phase C2)
+Seen on an iPhone with phase C (v0.11):
+- Everyone who scans the patient's QR code is treated as remote and asked
+  for an email, which many doctors won't give.
+- Once their request is sent, the visitor's page hardly changes. The only
+  way on is the public welcome page, whose **Get Started** is for patients.
+- A doctor who redeems an invitation sees an empty conversation with no
+  explanation, and the patient's phone shows nothing: it stays on the
+  previous guest's page.
+- The header's QR and **+** buttons each guess what the patient wants.
+- The email check comes after the request is sent, so it fails if the
+  patient answers first.
+
+**Three ways in.** Which one is used says whether the visitor is in the
+room.
+
+| Way in | Made by | For | Email | Passkey | Then |
+|---|---|---|---|---|---|
+| **In-person QR** | the patient's phone, when asked; one use, 10 minutes | someone in the room | not asked, unless the patient's rules ask (D11) | offered once they've asked or written something (D13) | in at once: showing it is the invitation |
+| **Invitation link** | the invitation form; one use, for as long as the patient picks | someone not in the room; it can be passed on, put in a patient portal or a Zoom chat | not asked by default; the form has *Ask for their email* (D12) | first, as today | in once redeemed |
+| **MAIA card** (the request address, in Wallet) | always there | anyone | asked, unless they say they're with the patient (D11); Hide My Email works, and the patient then sees the relay address | none | the patient's rules decide, or the patient's *Let them in* |
+
+The in-person QR and the invitation link are both one-time invitations
+(`server/gnap/invitations.js`). They differ in how long they last, whether a
+passkey comes first, and whether they're shown or sent. "May ask anything",
+ticked by default, holds for both. The MAIA card stays a request address:
+it makes no one a guest until the patient lets them in.
+
+**The patient's + sheet.** One **+** in the header, on every page, replaces
+the QR and + buttons, and S8's *Invite a doctor* opens it too. It opens a
+sheet of its own, opaque, like an iPhone menu:
+- **New topic** (on *My MAIA*, D8, once something was asked), or **New
+  conversation with Dr. Lee**, for the guest on screen when the patient can
+  write to them.
+- **Your guests**, newest first: everyone invited or let in. A tap starts a
+  new conversation with them, or opens their latest.
+- **Someone here now**: the in-person QR, filling the card, with the minutes
+  left and **Done**. When it's used, it closes and the new guest's
+  conversation opens.
+- **Send an invitation link**: today's form, with *Ask for their email*
+  unticked, and **Share**.
+- **Your MAIA card**: the labelled request address (S9), "Anyone can scan
+  this. They verify an email unless they're with you", with **Add to Photos
+  and Wallet**. After it: "Choose Save Image, which puts it in Photos. Then
+  in Photos, swipe up on it and tap Add Pass to Wallet." A switch under it,
+  *Ask for an email in person too*, is the patient's rule for D11 (off by
+  default).
+
+**A guest arrives.** When an invitation is redeemed, or someone is let in,
+the patient's phone hears of it (the live events, §6.6) and adds a page for
+them, moves to it and says so above the entry box: "Dr. Lee joined with the
+code on your phone. They may ask anything, and see real names." The header
+names them, with how they came in (*Joined in person*, *You let them in ·
+in person*, *You invited them*, and the email when there is one), and
+they're in *Your guests*. Their first question or message replaces that
+page with their conversation. The doctor's first screen isn't empty
+either: "You're connected to <patient>'s MAIA. Ask about their records;
+<patient> sees what you ask and what MAIA answers", with three example
+questions, as on *My MAIA*.
+
+**The request address in a browser** (`/r/<asId>`). The page first works out
+who is there, without asking:
+1. The patient, signed in on this browser: their phone screen (`/m`).
+2. A browser that remembers this patient's MAIA (`maia_last_user_id`): *This
+   is your MAIA* and **Sign in as <MAIA ID>**. The page sends the MAIA ID
+   the browser remembers and learns only whether it is this patient's
+   (`POST /gnap/as/<asId>/visitor`), so it never shows the MAIA ID to
+   anyone else.
+3. A guest of this patient: a clinician signed in, or this browser's
+   request key bound to an invited client instance. Their conversation
+   (`/c/<asId>`) opens.
+4. Requests sent before from this browser: the latest, with where it
+   stands, as before C2.
+
+Anyone else gets the visitor's screens, one question each, one button,
+with two small links under them: *I'm the patient: sign in* (any passkey)
+and *What is MAIA?* (the welcome page, the only place **Get Started**
+appears).
+
+| Screen | Title | Field | Button | Small link |
+|---|---|---|---|---|
+| V1 Who | Who's asking? | Your name; organization (optional) | **Continue** | — |
+| V2 Where | Are you with <the patient> now? | — | **Yes, I'm with them** | No |
+| V3 Email | Your email | Email, then the code | **Verify** | — |
+| V4 Ask | What do you want to know? | Your question, then the drafted request, as today | **Send** | No question yet: let them know I'm here |
+| V5 Waiting | Waiting for <the patient> | — | **Ask something else** | Withdraw |
+
+- **V2** "Yes" skips V3, unless the patient's rules ask for an email in
+  person. The request then shows on the patient's phone as "Says they're
+  with you · no email", and only the patient's tap lets them in (D11). A
+  remote visitor who says yes only waits.
+- **V3** comes before anything is sent, so the email is checked whatever the
+  patient does meanwhile (issue 109 of the test log). It is
+  `POST /gnap/as/<asId>/identify` and `…/identify/verify`, signed by the
+  browser's request key, which is then given a client instance with the
+  verified email, as the email step after a request gives one (§10.6 of
+  `group_requests.md`): its request arrives from a verified email, with no
+  interaction. An agent's request that still uses `interact` can verify
+  after the patient answered: the answer stays as decided, and a request
+  that was declined, withdrawn or expired says so instead of "Try again".
+- **V4**'s small link sends a request that asks for nothing (`notify`), so
+  a doctor in the room can just be let in. A visitor with the patient sends
+  `maia_with_patient: true` in the grant request.
+- **V5** shows how long it has waited and follows the request live; the
+  answer appears on it, and *Let them in* opens the conversation: a visitor
+  let in with no email has their device made theirs at that tap, and learns
+  it with the answer. It never sends the visitor to the welcome page.
+
+**Agents** use the same address. `GET /r/<asId>` with
+`Accept: application/json` returns the discovery document, as `OPTIONS`
+does since phase C (with `maia_identify_endpoint` for the email first);
+browsers get the page. Saying `maia_with_patient` only puts a request on the
+patient's phone with *Let them in*, which the patient taps for someone in
+front of them; otherwise it waits like any request with no email.
+
+**As built** (v0.13). The routes are `POST /gnap/as/:asId/visitor`,
+`…/identify`, `…/identify/verify`, `POST /api/invitations/settings`
+(`visitorEmailInPerson` on the patient's account), and for invitations
+`POST /gnap/invite/:token/join` (in person: a name and this browser's
+request key, signed by it), `…/email` and `…/email/verify` (the email an
+invitation asks for, kept in that browser's session for that invitation).
+An in-person guest is a clinician with no passkey yet (`inPerson`); their
+phone signs them in again by `…/claim`, as one let in does, and the
+clinician passkey routes add their first passkey to who they already are.
+The patient's phone checks its invitations on every change event to see
+who arrived.
+
 ## 7. Plan
 
 | Phase | What | Depends on |
@@ -501,6 +641,7 @@ The spec describes it in §3.2.4 (v0.18).
 | B ✓ | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
 | B2 ✓ | S11, *Me and my MAIA* (§6.9): the patient's own conversation with their twin, the first page of the encounter screen | B |
 | C ✓ | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
+| C2 ✓ | Visitors in person and remote (§6.10), built as one PR: the patient's side (the + sheet, *Your guests*, *Someone here now*, a guest's arrival on both phones, *Ask for their email* on the form, **Add to Photos and Wallet**) and the visitor's (the request address page, V1–V5, email before sending, the JSON answer for agents) | C |
 | D | Set aside (v0.11). The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
 | E | Set aside (v0.11): Wallet makes the pass from S9's saved image (§6.3). S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
 | F | C1: the computer, copy into an empty folder, folder key from PRF or by QR | A, B |
@@ -564,7 +705,8 @@ Decided 2026-12-14:
   passkey (Apple Passwords, Chrome, another manager). The Apple Wallet card
   is S3.
 - **D2 Let them in only after a verified email.** The patient sees the
-  address, and the doctor's record needs it.
+  address, and the doctor's record needs it. Since v0.12, not for a visitor
+  who says they're with the patient (D11).
 - **D3 The Apple Developer membership is the maintainer's, as an
   individual.** It can make the Pass Type ID and sign the card; what the card
   shows is its own `organizationName` (for example "MAIA"), not the account's
@@ -591,6 +733,20 @@ Decided 2026-12-15 (*Me and my MAIA*, §6.9):
   patient asks again in that doctor's conversation, where **Share** exists.
 - **D10 Kept until the patient deletes it,** the latest 200 exchanges; the full
   MAIA's chat stays separate for now.
+
+Decided 2026-12-15 (visitors, §6.10):
+
+- **D11 The MAIA card asks for an email unless the visitor is with the
+  patient.** A visitor who says they're with the patient gives no email,
+  and the patient's *Let them in* tap is the in-person check. The patient's
+  rules can ask for an email in person too. Anyone else verifies one (Hide
+  My Email works).
+- **D12 An invitation link asks for no email by default.** The patient can
+  tick *Ask for their email* when making it.
+- **D13 The in-person QR asks only for a name.** The conversation opens at
+  once on that phone; a passkey is offered once they've asked or written
+  something (v0.13; designed as "after the first answer"), to come back
+  later or from another device.
 
 ## 9. Open issues
 
@@ -644,8 +800,41 @@ Decided 2026-12-15 (*Me and my MAIA*, §6.9):
     image shows the same QR code (a scan of it opens the request page), and
     what an iPhone without Apple Intelligence offers. Its manual route
     scans the code with the camera, so the code must be on another screen.
+    (v0.12: Wallet made a pass from it; what it shows is in §6.3.)
+18. The in-person QR could be photographed and used by someone else within
+    its 10 minutes. It works once, and the patient's phone says who joined;
+    the patient withdraws them if it's wrong.
+19. "With the patient" is the visitor's own word. Only the patient's tap
+    checks it, so a remote visitor who claims it just waits. Requests with
+    no email are limited per request address, as today.
+20. Wallet's *Membership* template: its title, labels and icon are Wallet's.
+    Since v0.13 the saved image has "MAIA" and "Scan to ask my MAIA" over
+    the code; whether Wallet uses them is untried on an iPhone.
+21. A guest without a passkey (let in, or in person before saving one) can
+    come back only from the browser they used (as issue 14). Someone with
+    several such browsers becomes several guests.
+22. *Your guests* with many entries: their order, and removing one (today,
+    withdrawing their invitation).
+23. The visitor's check (`…/visitor`) says whether a remembered MAIA ID is
+    this patient's. Someone who already knows the ID learns only that it is
+    the one on this card, which the card itself shows.
+24. A + sheet that grows: on a small phone it scrolls. Not yet seen with
+    many guests on a real iPhone.
 
 ## Change log
+- v0.13 (2026-12-15): phase C2 built (§6.10, as built): the routes, the
+  request address telling its page who opened it, the email first, a
+  with-patient visitor let in with no email, the in-person guest with a
+  passkey later (offered once they've asked or written, D13 amended), the
+  + sheet as a menu of its own, the guest's arrival page giving way to their
+  first message, "MAIA" over the saved image's code; open issues 20
+  amended, 23–24.
+- v0.12 (2026-12-15): phase C2 designed (§6.10): three ways in (the
+  in-person QR, the invitation link, the MAIA card), the patient's + sheet,
+  a guest's arrival on both phones, the request address working out who is
+  there, the visitor's screens V1–V5 with the email first, JSON for agents;
+  what Wallet made of the saved image (§6.3); decisions D11–D13, D2
+  amended; open issues 18–22.
 - v0.11 (2026-12-15): phases D and E set aside (§6.3, §6.7, §7): Wallet
   makes the pass itself from S9's new **Save image**, which saves the code
   with the patient's name and MAIA ID under it, as S9 shows it; open

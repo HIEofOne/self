@@ -115,6 +115,8 @@ export interface SavedRequest {
   store?: string;
   /** The conversation it was sent in (`maia_thread`). */
   thread?: string;
+  /** Sent by someone who said they're with the patient (Phone_First_Setup.md §6.10). */
+  withPatient?: boolean;
   /** When this device read the answer (the Mobile Preview reads each one once). */
   collectedAt?: number;
   /** The patient's row for this request, where the Mobile Preview had to work it out (a rule answered at once). */
@@ -194,6 +196,43 @@ export async function claimLetInDevice(asId: string): Promise<InvitedDevice | nu
   await kvSet(instanceKey(d.asId), { id: d.instanceId, displayName: d.displayName, invited: true });
   return d;
 }
+/**
+ * In person (Phone_First_Setup.md §6.10, D13): an invitation shown on the
+ * patient's phone, used with a name only. Signed with this browser's request
+ * key, which becomes the invited client instance; this browser is then
+ * signed in as that person, until they save a passkey.
+ */
+export async function joinInPerson(token: string, name: string): Promise<InvitedDevice> {
+  const key = await getClientKey();
+  const res = await signedCall(key, 'POST', `${location.origin}/gnap/invite/${encodeURIComponent(token)}/join`, { body: { key: key.jwk, name }, withSession: true });
+  if (res.status !== 200 || !res.body?.success) throw Object.assign(new Error(res.body?.error || `HTTP ${res.status}`), { code: res.body?.error || '' });
+  const d: InvitedDevice = { asId: res.body.asId, instanceId: res.body.instanceId, displayName: res.body.displayName, patientName: res.body.patientName };
+  await kvSet(instanceKey(d.asId), { id: d.instanceId, displayName: d.displayName, invited: true });
+  return d;
+}
+
+// ── The visitor's email, before a request (Phone_First_Setup.md §6.10, V3) ──
+
+/** An error code from either kind of answer: MAIA's `{ error: 'X' }` or GNAP's `{ error: { code } }`. */
+const codeOf = (b: any) => (typeof b?.error === 'string' ? b.error : b?.error?.code || '');
+export interface IdentifyStart { autoVerified?: boolean; devCode?: string; sent?: boolean }
+/** Send a code to the visitor's email, for this browser's request key at this address. */
+export async function startIdentify(asId: string, name: string, email: string): Promise<IdentifyStart> {
+  const key = await getClientKey();
+  const res = await signedCall(key, 'POST', `${location.origin}/gnap/as/${encodeURIComponent(asId)}/identify`, { body: { key: key.jwk, name, email } });
+  if (res.status !== 200 || !res.body?.success) throw Object.assign(new Error(codeOf(res.body) || `HTTP ${res.status}`), { code: codeOf(res.body) });
+  return res.body;
+}
+/** Check the code: this browser is then recognized at this address, with that email, before it asks anything. */
+export async function finishIdentify(asId: string, code: string): Promise<SavedInstance> {
+  const key = await getClientKey();
+  const res = await signedCall(key, 'POST', `${location.origin}/gnap/as/${encodeURIComponent(asId)}/identify/verify`, { body: { key: key.jwk, code } });
+  if (res.status !== 200 || !res.body?.instance_id) throw Object.assign(new Error(codeOf(res.body) || `HTTP ${res.status}`), { code: codeOf(res.body) });
+  const inst: SavedInstance = { id: res.body.instance_id, displayName: res.body.displayName || '' };
+  await kvSet(instanceKey(asId), inst);
+  return inst;
+}
+
 export const loadRequests = async (asId: string, store?: string) => (await kvGet<SavedRequest[]>(requestsKey(asId, store))) || [];
 export async function saveRequest(r: SavedRequest) {
   // A plain copy: the page hands in Vue-reactive objects, which IndexedDB
@@ -249,7 +288,7 @@ export interface RequestForm {
  *  (the Mobile Preview, where there is no page to leave). */
 export async function startRequest(
   asId: string, form: RequestForm, returnUrl: string,
-  { withCredits = false, verify = true, store = undefined as string | undefined, thread = undefined as string | undefined, spoken = undefined as string | undefined } = {}
+  { withCredits = false, verify = true, store = undefined as string | undefined, thread = undefined as string | undefined, spoken = undefined as string | undefined, withPatient = false } = {}
 ): Promise<SavedRequest> {
   const key = await getClientKey();
   const grantEndpoint = `${location.origin}/gnap/as/${asId}`;
@@ -274,7 +313,9 @@ export async function startRequest(
       // The conversation this request belongs to (spec §3.2.3).
       ...(thread ? { maia_thread: thread } : {}),
       // Drafted from what the clinician said there (spec §4.4): that statement.
-      ...(thread && spoken ? { maia_spoken: spoken } : {})
+      ...(thread && spoken ? { maia_spoken: spoken } : {}),
+      // They say they're with the patient (Phone_First_Setup.md §6.10): the patient's tap lets them in.
+      ...(withPatient ? { maia_with_patient: true } : {})
     }
   });
   // No longer recognized (the patient chose Forget, or changed the link):
@@ -284,7 +325,7 @@ export async function startRequest(
     // Someone invited doesn't quietly become a stranger: their invitation was withdrawn.
     if (known.invited) throw new Error('The patient withdrew your invitation, so this was not sent.');
     const named = form.name.trim() ? form : { ...form, name: known.displayName, organization: '' };
-    return startRequest(asId, named, returnUrl, { verify, store, thread, spoken });
+    return startRequest(asId, named, returnUrl, { verify, store, thread, spoken, withPatient });
   }
   if (res.status >= 400 && res.body?.error?.code !== 'request_denied') {
     throw new Error(res.body?.error?.description || `The request failed (HTTP ${res.status})`);
@@ -295,6 +336,7 @@ export async function startRequest(
     ...(d ? { draft: d } : {}),
     ...(store ? { store } : {}),
     ...(thread ? { thread } : {}),
+    ...(withPatient ? { withPatient: true } : {}),
     ...(res.body?.interact?.redirect
       ? { interact: { redirect: res.body.interact.redirect, clientNonce, serverNonce: res.body.interact.finish } }
       : {})
