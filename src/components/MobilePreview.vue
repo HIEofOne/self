@@ -37,7 +37,7 @@
                     <span>{{ at[side] + 1 }} of {{ pagesOf(side).length }}</span>
                     <button type="button" class="mp__nav" :disabled="at[side] >= pagesOf(side).length - 1" aria-label="Later conversation" @click="goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
                   </template>
-                  <button v-if="canListen(side)" type="button" class="mp__nav mp__plus" :class="{ 'mp__mic--on': hearing(side) }" :disabled="hear.starting"
+                  <button v-if="canListen(side) && (hearing(side) || !onMe(side))" type="button" class="mp__nav mp__plus" :class="{ 'mp__mic--on': hearing(side) }" :disabled="hear.starting"
                     :aria-label="hearing(side) ? 'Stop listening' : 'Listen to the visit'" :aria-pressed="hearing(side)" @click="onMic(side)">
                     <q-icon :name="hearing(side) ? 'mic' : 'mic_none'" size="21px" />
                     <q-tooltip>{{ hearing(side) ? 'Stop listening' : 'Listen to the visit' }}</q-tooltip>
@@ -45,7 +45,11 @@
                   <button v-if="side === 'patient'" type="button" class="mp__nav mp__plus" aria-label="Invite a physician" @click="openInvite">
                     <q-icon name="person_add" size="21px" />
                   </button>
-                  <button type="button" class="mp__nav mp__plus" :disabled="!canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
+                  <button v-if="onMe(side)" type="button" class="mp__nav mp__plus" :disabled="!canNewTopic" aria-label="Start a new topic" @click="newTopic">
+                    <q-icon name="add" size="22px" />
+                    <q-tooltip>{{ canNewTopic ? 'New topic: your MAIA forgets what came before' : 'A new topic starts after you ask something' }}</q-tooltip>
+                  </button>
+                  <button v-else type="button" class="mp__nav mp__plus" :disabled="!canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
                     <q-icon name="add" size="22px" />
                     <q-tooltip v-if="!canStart(side) && !live">{{ side === 'patient' ? 'A new conversation needs a physician who can still read what you send.' : 'Asking needs your request link (Requests tab).' }}</q-tooltip>
                   </button>
@@ -87,6 +91,14 @@
                 </div>
                 <div :ref="trackRef[side]" class="mp__track" @scroll.passive="onScroll(side)" @pointerdown="onDown(side, $event)" @click="onPageLink">
                   <section v-for="c in pagesOf(side)" :key="c.id" class="mp__page">
+                    <div v-if="c.me && me.loaded && !me.entries.length" class="mp__blank">
+                      <q-icon name="smart_toy" size="36px" color="grey-5" />
+                      <div>Ask your MAIA about your records</div>
+                      <div class="mp__n">Only you see this. Asking for records gets the records themselves. Other questions are answered by your private AI from your whole record.</div>
+                      <div class="mp__examples">
+                        <button v-for="x in ME_EXAMPLES" :key="x" type="button" class="mp__chip" :disabled="say.busy || me.busy" @click="askMe(x)">{{ x }}</button>
+                      </div>
+                    </div>
                     <div v-if="c.blank" class="mp__blank">
                       <q-icon name="add_comment" size="36px" color="grey-5" />
                       <div>New conversation</div>
@@ -168,6 +180,22 @@
                         <div class="mp__n mp__n--plain"><span>What was said is kept with this conversation on your MAIA. <button type="button" class="mp__link" @click="deleteSaid(it.saidEnd)">Delete it</button></span></div>
                       </div>
 
+                      <!-- My MAIA (Phone_First_Setup.md §6.9): a topic line, what is under each exchange, and the end of the page -->
+                      <div v-else-if="it.topic" class="mp__topic" role="separator"><span>New topic · {{ timeOf(it.topic.at) }}</span></div>
+                      <div v-else-if="it.me" class="mp__notes mp__notes--me">
+                        <div v-if="it.me.status === 'pending'" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Your twin is answering · {{ elapsed(it.me.at) }}</span></div>
+                        <template v-else>
+                          <div v-if="it.me.status === 'error'" class="mp__n mp__n--error mp__n--tight"><span>{{ meErrorWords(it.me.error) }}</span></div>
+                          <div class="mp__n mp__n--plain mp__me-acts">
+                            <button v-if="it.me.status === 'error'" type="button" class="mp__link" :disabled="say.busy || me.busy || meBusyId === it.me.id" @click="retryMe(it.me)">Try again</button>
+                            <button type="button" class="mp__link" :disabled="meBusyId === it.me.id" @click="deleteMe(it.me.id)">Delete</button>
+                          </div>
+                        </template>
+                      </div>
+                      <div v-else-if="it.meEnd" class="mp__notes">
+                        <div class="mp__n mp__n--plain"><span>Only you see this conversation. It's kept on your MAIA until you delete it. <button type="button" class="mp__link" :disabled="me.busy" @click="clearMe">Delete all of it</button></span></div>
+                      </div>
+
                       <!-- What happened to a request, and what the patient can do: right below it -->
                       <template v-else-if="it.row">
                         <div v-if="notesOf(it.row, side).length" class="mp__notes">
@@ -246,12 +274,12 @@
                 <template v-else>
                   <div v-if="say.busy && say.asking" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Your twin is writing the answer · {{ elapsed(say.since) }}</span></div>
                   <div v-if="say.error" class="mp__n mp__n--error">{{ say.error }}</div>
-                  <div v-if="!patientChannel && pagesOf('patient').length" class="mp__n mp__n--plain">{{ noChannelWords }}</div>
+                  <div v-if="!patientChannel && !onMe('patient') && pagesOf('patient').length" class="mp__n mp__n--plain">{{ noChannelWords }}</div>
                   <div class="mp__entry">
-                    <textarea v-model="say.text" class="mp__input" :rows="rowsFor(say.text)" maxlength="1000" :disabled="!patientChannel" :readonly="say.busy"
-                              :placeholder="patientPlaceholder" aria-label="Write to the physician or ask your MAIA twin"
+                    <textarea v-model="say.text" class="mp__input" :rows="rowsFor(say.text)" maxlength="1000" :disabled="!patientChannel && !onMe('patient')" :readonly="say.busy"
+                              :placeholder="patientPlaceholder" :aria-label="onMe('patient') ? 'Ask your MAIA' : 'Write to the physician or ask your MAIA twin'"
                               @keydown.enter.exact="onEnter($event, () => onSend('patient'))"></textarea>
-                    <button type="button" class="mp__send" :disabled="!say.text.trim() || say.busy || !patientChannel" aria-label="Send" @click="onSend('patient')">
+                    <button type="button" class="mp__send" :disabled="!say.text.trim() || say.busy || (onMe('patient') ? me.busy : !patientChannel)" aria-label="Send" @click="onSend('patient')">
                       <q-spinner v-if="say.busy" size="18px" color="white" />
                       <q-icon v-else name="arrow_upward" size="20px" />
                     </button>
@@ -460,7 +488,13 @@ interface RequesterView {
   };
 }
 /** One conversation: its requests, what the patient sent into it (from any request of theirs), and what they asked their twin in it. */
-interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; asks: Array<{ row: Row; a: TwinAsk }>; start: number; blank?: boolean; physician?: string; spoken?: boolean }
+interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; asks: Array<{ row: Row; a: TwinAsk }>; start: number; blank?: boolean; physician?: string; spoken?: boolean; me?: boolean }
+/** Me and my MAIA (Phone_First_Setup.md §6.9; server/gnap/my-maia.js): one exchange with the twin, or a topic line. */
+interface MeEntry {
+  id: string; kind: 'ask' | 'topic'; at: string; question?: string; status?: 'pending' | 'done' | 'error'; error?: string; answeredAt?: string;
+  /** Written by the patient's private AI (`generated`), or the records themselves, read under their own policy (spec §3.2.4). */
+  generated?: boolean; answer?: string; model?: string | null; records?: RecordPart[]; unavailable?: string[];
+}
 /** One message on a phone: who wrote it, to whom, and whether a person or the twin did. */
 interface Bubble {
   mine: boolean; model: boolean; icon: string; label: string; tag?: string; at?: string | null;
@@ -469,7 +503,7 @@ interface Bubble {
 /** A status line, alert or prompt: small. `since` adds a running time. */
 interface Note { text: string; tone: 'plain' | 'wait' | 'ok' | 'warn' | 'off'; icon?: string; spin?: boolean; since?: string | null }
 /** A page is these, in time order. `ask` is the Share-or-keep prompt under a twin's private answer. */
-interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note; ask?: { row: Row; a: TwinAsk }; said?: { c: Conv; s: Statement; naming: Naming }; saidEnd?: Conv }
+interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note; ask?: { row: Row; a: TwinAsk }; said?: { c: Conv; s: Statement; naming: Naming }; saidEnd?: Conv; me?: MeEntry; topic?: MeEntry; meEnd?: boolean }
 /** How a statement nobody has named is named here: its whole voice (the listening phone, once per voice), just it, or not here. */
 type Naming = 'voice' | 'one' | null;
 
@@ -542,10 +576,20 @@ const physicianOf = (c: Conv | null) => (!c ? '' : c.rows[0] ? nameOf(c.rows[0])
 
 /** A conversation + just started on one phone: empty until something is sent in it. */
 const blank = reactive<Record<Side, { id: string; physician?: string } | null>>({ patient: null, physician: null });
+// The patient's phone always starts with their own conversation with their twin (Phone_First_Setup.md §6.9).
+const ME = '~my-maia';
+const ME_CONV: Conv = { id: ME, rows: [], entries: [], asks: [], start: -Infinity, me: true };
+const ME_EXAMPLES = ['What are my current medications?', 'When was my last A1c?', 'Show me my allergies'];
+const hasMe = computed(() => !live.value && !!props.userId);
+/** What an event says when My MAIA changed (server/gnap/events.js MY_MAIA_EVENT). */
+const ME_EVENT = 'my-maia';
+const me = reactive({ entries: [] as MeEntry[], busy: false, loaded: false });
+const meBusyId = ref('');
 const pagesOf = (side: Side): Conv[] => {
   const b = blank[side];
   // What the patient asked their twin privately is not on the physician's phone, nor a conversation that holds only that.
-  const list = side === 'physician' ? convs.value.filter((c) => c.rows.length || c.entries.length || c.spoken) : convs.value;
+  const list = side === 'physician' ? convs.value.filter((c) => c.rows.length || c.entries.length || c.spoken)
+    : hasMe.value ? [ME_CONV, ...convs.value] : convs.value;
   return b && !convs.value.some((c) => c.id === b.id)
     ? [...list, { id: b.id, rows: [], entries: [], asks: [], start: Infinity, blank: true, physician: b.physician }]
     : list;
@@ -561,6 +605,8 @@ const trackRef: Record<Side, (el: Element | ComponentPublicInstance | null) => v
   physician: (el) => { tracks.physician = el as HTMLElement | null; }
 };
 const shown = (side: Side): Conv | null => pagesOf(side)[at[side]] || null;
+/** Is this phone on My MAIA? */
+const onMe = (side: Side) => side === 'patient' && !!shown('patient')?.me;
 const place = (side: Side, i: number, smooth = true) => {
   const count = pagesOf(side).length;
   const n = Math.min(Math.max(0, i), Math.max(0, count - 1));
@@ -795,6 +841,34 @@ const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number)
   }
   return out;
 };
+/** My MAIA, in the order it was asked: each question, then the records or a model's answer, then what can be done with it. */
+const meItems = (): Item[] => {
+  const out: Item[] = [];
+  me.entries.forEach((e, seq) => {
+    const t = ms(e.at);
+    if (e.kind === 'topic') { out.push({ key: `me:${e.id}`, t, rank: RANK.request, seq, topic: e }); return; }
+    out.push({ key: `me:${e.id}:q`, t, rank: RANK.entry, seq, bubble: { mine: true, model: false, icon: 'person', label: 'You', tag: 'to your MAIA', at: e.at, text: e.question || '' } });
+    if (e.status === 'done') {
+      const at = e.answeredAt || e.at;
+      out.push({
+        key: `me:${e.id}:a`, t, rank: RANK.twin, seq,
+        bubble: e.records
+          // A read: the records themselves, copied under the patient's own policy; no model wrote them.
+          ? {
+            mine: false, model: true, icon: 'folder_shared', label: 'MAIA twin', tag: 'from your records', at, records: e.records,
+            caption: `Copied from your records, not written by AI${e.unavailable?.length ? ` · Nothing on file for ${e.unavailable.length === 1 ? 'one of them' : `${e.unavailable.length} of them`}` : ''}`
+          }
+          : {
+            mine: false, model: true, icon: 'smart_toy', label: 'MAIA twin', tag: 'written by AI', at, html: richText(e.answer || ''),
+            caption: `Written by AI from your whole record${e.model ? ` · ${e.model}` : ''}`
+          }
+      });
+    }
+    out.push({ key: `me:${e.id}:n`, t, rank: RANK.prompt, seq, me: e });
+  });
+  if (me.entries.some((e) => e.kind === 'ask')) out.push({ key: 'me:end', t: Infinity, rank: RANK.prompt, seq: me.entries.length, meEnd: true });
+  return out;
+};
 /**
  * A question the patient asked their twin, on their own phone: the answer only they see, then Share or Keep private.
  * Said aloud, the statement shows the question, and the answer goes right under it (`from`).
@@ -822,6 +896,7 @@ const askItems = (r: Row, a: TwinAsk, seq: number, from: Statement | null = null
   ];
 };
 const itemsOf = (c: Conv, side: Side): Item[] => {
+  if (c.me) return meItems();
   const out: Item[] = [];
   c.rows.forEach((r, seq) => {
     const tr = ms(r.receivedAt);
@@ -944,11 +1019,12 @@ const notesOf = (r: Row, side: Side): Note[] => {
 /** A waiting request the patient decides with buttons: a message is answered by writing back. */
 const decidable = (r: Row) => r.status === 'pending' && !!r.route && !r.document && !isMessage(r);
 
-const titleOf = (side: Side) => (side === 'physician' ? (patientName.value || 'Patient') : physicianOf(shown('patient')) || 'MAIA');
+const titleOf = (side: Side) => (side === 'physician' ? (patientName.value || 'Patient') : onMe('patient') ? 'My MAIA' : physicianOf(shown('patient')) || 'MAIA');
 const subtitleOf = (side: Side) => {
   if (side === 'physician') return 'Patient, with their MAIA twin';
   const c = shown('patient');
   if (!c) return 'Your digital twin';
+  if (c.me) return 'Only you see this';
   if (c.blank) return 'New conversation';
   const r = c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
   if (!r) return c.spoken ? 'What was said in your visit' : '';
@@ -981,6 +1057,7 @@ const load = async () => {
   if (!props.userId && !live.value) return;
   lastLoadAt = Date.now();
   void loadEncounters();
+  void loadMe();
   try {
     const res = live.value
       ? await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/conversations`, { credentials: 'include', cache: 'no-store' })
@@ -1206,7 +1283,8 @@ const onSend = (side: Side) => {
     if (!ask.text.trim() || ask.busy || !asId.value) return;
     // A drafted request being checked: this tap sends it.
     if (ask.stage === 'review') { void sendAsk(); return; }
-  } else if (!say.text.trim() || say.busy || !patientChannel.value) return;
+  } else if (onMe('patient')) { void askMe(); return; }
+  else if (!say.text.trim() || say.busy || !patientChannel.value) return;
   sheet[side] = true;
 };
 const choose = (side: Side, key: SheetOption['key']) => {
@@ -1237,7 +1315,8 @@ const open = (r: Row) => r.route === 'gnap-direct' && !r.document && (r.replies?
 // anyone else only within the hour their token lasts.
 const readable = (r: Row) => r.status === 'accepted' && (!!r.requester?.invited || now.value - ms(r.decidedAt || r.receivedAt) < READ_MS);
 const channelFor = (c: Conv | null): Channel | null => {
-  if (!c) return null;
+  // My MAIA sends to nobody: it asks the twin (askMe).
+  if (!c || c.me) return null;
   const last = (list: Row[]) => list[list.length - 1];
   const pick = (r: Row | undefined, decides: boolean): Channel | null => (r ? { row: r, decides, thread: convOf(r) === c.id ? null : c.id || null, to: nameOf(r) } : null);
   const here = c.rows.filter(open);
@@ -1257,6 +1336,7 @@ const noChannelWords = computed(() => {
   return `${who} can't get anything new in this conversation: it was closed, or their hour to read has passed. They can write again.`;
 });
 const patientPlaceholder = computed(() => {
+  if (onMe('patient')) return 'Ask your MAIA';
   const ch = patientChannel.value;
   return ch ? `Write to ${ch.to} or ask your twin` : 'Nobody to send to here';
 });
@@ -1311,6 +1391,82 @@ const askTwin = async () => {
     say.error = sentError('');
   } finally { say.busy = false; say.asking = false; }
 };
+// ── My MAIA: the patient's own conversation with their twin (Phone_First_Setup.md §6.9) ──
+const meUrl = (path = '') => `/api/user-groups/my-maia${path}?${q()}`;
+const takeMe = (d: { entries?: unknown; busy?: unknown }) => {
+  me.entries = Array.isArray(d.entries) ? (d.entries as MeEntry[]) : [];
+  me.busy = !!d.busy;
+  me.loaded = true;
+};
+const loadMe = async () => {
+  if (!hasMe.value) return;
+  try {
+    const res = await fetch(meUrl(), { credentials: 'include', cache: 'no-store' });
+    if (res.status === 401) { signedOut.value = true; return; }
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.success) takeMe(d);
+  } catch { /* the next refresh tries again */ }
+};
+const canNewTopic = computed(() => !me.busy && me.entries.length > 0 && me.entries[me.entries.length - 1].kind !== 'topic');
+const meErrorWords = (code?: string) => (
+  code === 'NO_AGENT' ? "Your private AI isn't ready yet, so your twin can't answer questions. Asking for your records works now."
+    : code === 'NO_ANSWERS' ? "Your twin can't answer questions on this server right now. Asking for your records still works."
+      : code === 'STALLED' ? "This wasn't finished. Try again."
+        : code === 'TIMEOUT' ? 'Your twin took too long to answer. Try again.'
+          : code === 'BUSY' ? 'Your twin is still answering your last question.'
+            : "Your twin couldn't answer. Try again.");
+/** Ask the twin from My MAIA: the box's words, or an example's. Shown at once as waiting; the server's copy replaces it. */
+const askMe = async (words?: string) => {
+  const fromBox = words === undefined;
+  const text = (fromBox ? say.text : words).trim();
+  if (!text || say.busy || me.busy) return;
+  say.busy = true;
+  say.error = '';
+  if (fromBox) say.text = '';
+  me.entries = [...me.entries, { id: `local-${Date.now()}`, kind: 'ask', at: new Date().toISOString(), question: text, status: 'pending' }];
+  me.busy = true;
+  try {
+    const res = await post('/api/user-groups/my-maia/ask', { text });
+    const d = await res.json().catch(() => ({}));
+    // A failed answer is kept under the question; anything else puts the words back.
+    if (!d.entry && (!res.ok || !d.success)) {
+      say.error = meErrorWords(String(d.error || ''));
+      if (fromBox && !say.text) say.text = text;
+    }
+  } catch {
+    say.error = meErrorWords('');
+    if (fromBox && !say.text) say.text = text;
+  } finally {
+    say.busy = false;
+    me.busy = false;
+    await loadMe();
+  }
+};
+const meChange = async (method: 'POST' | 'DELETE', path: string, busyId = '') => {
+  meBusyId.value = busyId;
+  say.error = '';
+  try {
+    const res = method === 'POST' ? await post(`/api/user-groups/my-maia${path}`) : await fetch(meUrl(path), { method, credentials: 'include' });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.success) takeMe(d); else await loadMe();
+    return res.ok;
+  } catch { return false; } finally { meBusyId.value = ''; }
+};
+const deleteMe = (id: string) => meChange('DELETE', `/${encodeURIComponent(id)}`, id);
+const retryMe = async (e: MeEntry) => {
+  if (await meChange('DELETE', `/${encodeURIComponent(e.id)}`, e.id)) await askMe(e.question || '');
+};
+const newTopic = () => { if (canNewTopic.value) void meChange('POST', '/topic'); };
+const clearMe = () => {
+  $q.dialog({
+    title: 'Delete all of My MAIA?',
+    message: 'Everything you asked here, and the answers, is deleted from your MAIA. Your records and your conversations with physicians stay.',
+    cancel: true, persistent: false, ok: { label: 'Delete', color: 'negative', flat: true }
+  }).onOk(async () => {
+    if (await meChange('DELETE', '')) showFlash('patient', 'My MAIA is cleared.');
+  });
+};
+
 /** Under a twin's private answer: what sharing it sends. */
 const sharePrompt = (r: Row, a?: TwinAsk) => `Share this with ${nameOf(r)}? They see your question and ${a?.records ? 'these records' : 'this answer, marked as written by AI'}${r.twinForm === 'identified' ? '' : ', with names replaced'}.${
   r.status === 'pending' && !isMessage(r) ? ' It answers their waiting request in place of what they asked for.' : ''}`;
@@ -1488,11 +1644,13 @@ let events: EventSource | null = null;
 let streamUp = false;
 let changeTimer: ReturnType<typeof setTimeout> | undefined;
 let encTimer: ReturnType<typeof setTimeout> | undefined;
+let meTimer: ReturnType<typeof setTimeout> | undefined;
 const changedIds = new Set<string>();
 const onChanged = (e: MessageEvent) => {
   let id = '';
   try { id = String(JSON.parse(String(e.data || '{}')).id || ''); } catch { /* a change without a request */ }
   if (id.startsWith('encounter:')) { clearTimeout(encTimer); encTimer = setTimeout(() => { void loadEncounters(); }, 100); return; }
+  if (id === ME_EVENT) { clearTimeout(meTimer); meTimer = setTimeout(() => { void loadMe(); }, 100); return; }
   if (id) { changedIds.add(id); nudge(id); } else for (const m of mine.value) if (m.status === 'waiting') keep({ ...m, nextPollAt: 0 });
   // Several changes at once make one reload.
   clearTimeout(changeTimer);
@@ -2096,6 +2254,12 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__qr { align-self: center; width: 180px; height: 180px; }
 .mp__inv-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; background: #f4f6f9; border-radius: 8px; padding: 8px; }
 .mp__inv-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mp__examples { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 6px; }
+.mp__topic { display: flex; align-items: center; gap: 10px; margin: 14px 4px 6px; font-size: 12px; color: #6b6b70; }
+.mp__topic::before, .mp__topic::after { content: ''; flex: 1; border-top: 1px solid #c9ccd3; }
+.mp__n--tight { margin-top: 2px; }
+.mp__notes--me { margin-top: 4px; }
+.mp__me-acts { gap: 14px; }
 .mp__chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #c9ccd3; border-radius: 16px; background: #fff; padding: 6px 12px; font: inherit; font-size: 14px; color: #1565c0; cursor: pointer; }
 .mp__inv-list { border-top: 1px solid #e3e5ea; padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .mp__inv-title { font-size: 12px; font-weight: 600; color: #6b6b72; text-transform: uppercase; letter-spacing: 0.04em; }

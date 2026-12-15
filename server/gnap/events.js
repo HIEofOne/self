@@ -20,6 +20,8 @@ export const MAX_STREAMS_PER_PATIENT = 20;
 /** A comment line this often keeps proxies from closing a quiet stream. */
 export const HEARTBEAT_MS = 20000;
 const ROW_PREFIX = 'asreq_gnap_';
+/** The id an event carries when the patient's own conversation with their twin changed (Phone_First_Setup.md §6.9). */
+export const MY_MAIA_EVENT = 'my-maia';
 const open = new Map(); // userId → number of open streams
 
 /**
@@ -49,12 +51,16 @@ export const changeOf = (dbName, doc) => {
   if (db === 'maia_gnap' && doc.type === 'gnap_encounter' && doc.thread) {
     return { userId: doc.userId, id: `encounter:${doc.thread}`, subject: doc.subject || null };
   }
+  // The patient's own conversation with their twin: their phones only (no subject, so never a clinician's).
+  if (db === 'maia_gnap' && doc.type === 'gnap_my_maia') {
+    return { userId: doc.userId, id: MY_MAIA_EVENT, subject: null };
+  }
   return null;
 };
 
 /**
- * Tell the phones after each write of a request, a grant, an invitation or
- * what was said in an encounter:
+ * Tell the phones after each write of a request, a grant, an invitation,
+ * what was said in an encounter, or the patient's own conversation:
  * wraps this client's saveDocument once (index.js and tests).
  */
 export const watchWrites = (cloudant) => {
