@@ -394,3 +394,19 @@ describe('ensureAppleHealthListsBuilt — race-safe sidecar build', () => {
     expect(mockS3.store.size).toBe(0); // nothing written
   });
 });
+
+describe('looksLikeAppleHealthExport — the text as extracted, before any cleanup', () => {
+  it('finds Apple\'s disclaimer however the PDF text runs split and space it', async () => {
+    const { looksLikeAppleHealthExport } = await import('../../server/utils/lists-builder.js');
+    const footer = 'This summary displays certain health information made available to you by your\nhealthcare  provider and may not completely represent your health record.\nHealth   Page 3 of 137';
+    expect(looksLikeAppleHealthExport(`## Page 3\n\n### Medications\n- metformin\n\n${footer}`)).toBe(true);
+    expect(looksLikeAppleHealthExport('This sum mary displays certain health in formation made available to you by your health care provider and may not com pletely')).toBe(true);
+  });
+
+  it('is false for other records', async () => {
+    const { looksLikeAppleHealthExport } = await import('../../server/utils/lists-builder.js');
+    expect(looksLikeAppleHealthExport('## Page 1\n\nDischarge summary. Health   Page 1 of 2')).toBe(false);
+    expect(looksLikeAppleHealthExport('')).toBe(false);
+    expect(looksLikeAppleHealthExport(null)).toBe(false);
+  });
+});

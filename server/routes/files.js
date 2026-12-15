@@ -10,6 +10,7 @@ import { S3Client, GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/clien
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { extractPdfWithPages, extractIndividualClinicalNotes } from '../utils/pdf-parser.js';
 import { extractAndSaveCategoryFiles } from '../utils/lists-processor.js';
+import { looksLikeAppleHealthExport } from '../utils/lists-builder.js';
 import { putObjectWithLog, deleteObjectWithLog } from '../utils/spaces-ops.js';
 import { getSpacesEndpoint, getSpacesBucketName } from '../utils/storage-config.js';
 import { getOwnerIdForDeepLinkSession } from './chat.js';
@@ -2091,7 +2092,11 @@ export default function setupFileRoutes(app, cloudant, doClient) {
       // Extract PDF with page boundaries (Step 3.1)
       const result = await extractPdfWithPages(pdfBuffer);
       let fullMarkdown = result.pages.map(p => `## Page ${p.page}\n\n${p.markdown}`).join('\n\n---\n\n');
-      
+      // Recognize an Apple Health export now: its disclaimer sits in the page
+      // footers the cleanup below removes, so checking afterwards missed real
+      // exports the browser hadn't flagged (a file uploaded from the phone).
+      const extractedLooksLikeAppleHealth = looksLikeAppleHealthExport(fullMarkdown);
+
       // Clean up page footers: Find "Health   Page nn of mm" patterns
       // Remove all lines from footer up to (but not including) next "###" line
       // Also look backward for "Continued on " lines and remove them
@@ -2268,7 +2273,7 @@ export default function setupFileRoutes(app, cloudant, doClient) {
         : null;
       const APPLE_EXPORT_FOOTER_NORM = 'this summary displays certain health information made available to you by your healthcare provider and may not completely';
       const markdownNorm = String(fullMarkdown || '').toLowerCase().replace(/\s+/g, ' ');
-      const contentLooksLikeAppleHealth = markdownNorm.includes(APPLE_EXPORT_FOOTER_NORM);
+      const contentLooksLikeAppleHealth = extractedLooksLikeAppleHealth || markdownNorm.includes(APPLE_EXPORT_FOOTER_NORM);
       const isAppleHealth = !!appleHealthSource || contentLooksLikeAppleHealth;
       // `appleHealthCategoriesBuiltAt` round-trips in the v2 backup, so
       // on Restore it is set even though the cloud (Spaces category .md

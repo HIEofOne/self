@@ -12,6 +12,11 @@ const text = (v) => String(v || '').trim();
 const hasSavedSummary = (doc) => !!text(doc?.patientSummary)
   || (Array.isArray(doc?.patientSummaries) && doc.patientSummaries.some((s) => text(s?.text)));
 const records = (doc) => (Array.isArray(doc?.files) ? doc.files : []).filter((f) => f?.bucketKey && !f.isReference);
+// The record PDFs in "File N" order, the order the summary's citations use:
+// the same filters as recordFilesForLegend (server/advisor-context.js).
+const recordPdfs = (doc) => (Array.isArray(doc?.files) ? doc.files : []).filter((f) => f?.bucketKey
+  && /\.pdf$/i.test(f.fileName || '') && !f.bucketKey.startsWith(`${doc.userId || doc._id}/References/`)
+  && f.isReference !== true);
 const agentReady = (doc) => !!(doc?.assignedAgentId && doc?.agentEndpoint);
 
 /**
@@ -56,16 +61,22 @@ export function createPhoneRecords({
   /**
    * Add a file the phone uploaded to the account's records, as
    * /api/user-file-metadata does, and make it the file the Lists are built
-   * from when there is none yet.
+   * from when there is none yet. `isAppleHealth`: the phone found Apple's
+   * export sentence on its first page, as the computer's setup checks
+   * before registering a file (the Lists build checks the text again).
    */
-  const register = (userId, { bucketKey, fileName, fileSize }) => update(userId, (doc) => {
+  const register = (userId, { bucketKey, fileName, fileSize, isAppleHealth = false }) => update(userId, (doc) => {
     const at = iso(now());
     if (!Array.isArray(doc.files)) doc.files = [];
-    if (!doc.files.some((f) => f?.bucketKey === bucketKey)) {
+    const known = doc.files.find((f) => f?.bucketKey === bucketKey);
+    if (!known) {
       doc.files.push({
         fileName, bucketKey, bucketPath: `${userId}/`, fileSize: Number(fileSize) || 0,
-        fileType: 'pdf', uploadedAt: at, addedAt: at, updatedAt: at
+        fileType: 'pdf', uploadedAt: at, addedAt: at, updatedAt: at,
+        ...(isAppleHealth ? { isAppleHealth: true } : {})
       });
+    } else if (isAppleHealth && !known.isAppleHealth) {
+      known.isAppleHealth = true;
     }
     if (!doc.initialFile?.bucketKey) {
       doc.initialFile = { fileName, bucketKey, fileSize: Number(fileSize) || 0, uploadedAt: at };
@@ -196,7 +207,7 @@ export function createPhoneRecords({
 
     const lists = listsStatus(doc);
     return {
-      files: records(doc).map((f) => ({ fileName: f.fileName || f.bucketKey.split('/').pop(), fileSize: Number(f.fileSize) || 0 })),
+      files: recordPdfs(doc).map((f) => ({ fileName: f.fileName, bucketKey: f.bucketKey, fileSize: Number(f.fileSize) || 0 })),
       stages: {
         lists: { status: lists, at: doc.listsBuild?.startedAt || null, error: lists === 'error' ? (doc.listsBuild?.error || 'stalled') : null },
         ...(st.indexed.status === 'skipped' ? {} : {

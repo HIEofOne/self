@@ -3,7 +3,8 @@
  * server's progress opens, which files the upload takes, and the line under each stage.
  */
 import { describe, it, expect } from 'vitest';
-import { elapsed, screenFor, stageLine, uploadProblem, MAX_UPLOAD_BYTES, type RecordsProgress } from '../src/utils/phoneRecords';
+import MarkdownIt from 'markdown-it';
+import { elapsed, screenFor, stageLine, summaryPartHtml, uploadProblem, MAX_UPLOAD_BYTES, type RecordsProgress } from '../src/utils/phoneRecords';
 
 const stage = (status: RecordsProgress['stages']['lists']['status'], extra = {}) => ({ status, at: null, error: null, ...extra });
 const base: RecordsProgress = {
@@ -48,5 +49,23 @@ describe('the line under a stage', () => {
     expect(stageLine('summary', stage('error', { error: 'AGENT_NOT_READY' }), base, now)).toBe("Your private AI isn't ready yet.");
     expect(stageLine('lists', stage('done'), { appleHealth: false }, now)).toMatch(/Not an Apple Health export/);
     expect(stageLine('lists', stage('done'), { appleHealth: true }, now)).toBe('');
+  });
+});
+
+describe('the summary on S7', () => {
+  const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+  const render = (text: string) => summaryPartHtml((m) => md.render(m), text);
+
+  it('shows the uploaded file\'s citations as pages that open', () => {
+    const html = render('- **Metformin** 500 mg [File 1 p.96]\n- Lisinopril [File 1 p.12, p.14]');
+    expect(html).toContain('(<a href="#" class="pr-pg" data-page="96">p.&nbsp;96</a>)');
+    expect(html).toContain('data-page="12"');
+    expect(html).toContain('data-page="14"');
+    expect(html).not.toContain('File 1');
+  });
+
+  it('leaves another file\'s citation as written, and the summary\'s own markup as text', () => {
+    expect(render('Seen in clinic [File 2 p.3]')).toContain('[File 2 p.3]');
+    expect(render('Allergy <b onclick="x()">penicillin</b>')).toContain('&lt;b onclick=&quot;x()&quot;&gt;');
   });
 });

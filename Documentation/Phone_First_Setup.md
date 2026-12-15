@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.5 (2026-12-15). Phases A and B built (§7); decisions D1–D7 made (§8); C–G proposed.**
+Status: **v0.6 (2026-12-15). Phases A and B built (§7); decisions D1–D7 made (§8); C–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -370,8 +370,9 @@ it. The rest of the copy doesn't depend on it.
 edition the landing page, on computers and phones, has **Get Started** under
 its title, which opens S1 at `/start` (back returns to the landing page). On a
 computer the folder-first form is folded under "Or set up with a folder on
-this computer" (its button now reads SET UP WITH A FOLDER); a computer that
-already knows a MAIA folder shows that MAIA's sign-in instead of Get Started.
+this computer" (its button now reads SET UP WITH A FOLDER). A computer that
+already knows a MAIA shows its card below Get Started, with *Sign in to
+another MAIA* (the passkey sheet) for one set up elsewhere, as on a phone.
 On a phone, "Open your MAIA" (sign-in with a passkey) stays below; on a
 phone that signed in before, its button also reads "Sign in as <MAIA ID>"
 and names that passkey. After the passkey, a new MAIA opens S4 (phase B).
@@ -387,7 +388,10 @@ server's chain: the Lists build, indexing when the edition has it on, and the
 Patient Summary draft once the private AI is ready (it waits up to 20 minutes
 for it). The chain runs on the server, so the phone can be locked; the next
 visit, or the next `GET /api/phone-setup/records`, picks it up where it
-stopped. S6 asks that route every 4 seconds (not the live events), and a
+stopped. While it uploads, the phone checks the file's first page for Apple's
+export sentence and says so with the file, as the computer's setup does; the
+Lists build also checks the text as extracted, before it removes the page
+footers that carry that sentence. S6 asks that route every 4 seconds (not the live events), and a
 failed stage shows **Try again** (`…/records/retry`). S7 opens at the draft's
 own **Current Medications**, highlighted; **Verify** is the existing verified
 save (`POST /api/patient-summary`), which also takes the medications from the
@@ -453,8 +457,9 @@ Decided 2026-12-14:
     it resumes at the next progress read (the phone's, every 4 seconds while
     S6 is open, or the next time a phone opens it). A MAIA left alone in
     between waits.
-11. S7's page citations (*[File 1 p.1]*) are plain text on the phone; the
-    full MAIA links them to the page.
+11. ~~S7's page citations are plain text on the phone.~~ Since v0.6 they
+    show as "(p. 12)" and open the page in the PDF viewer, as on the
+    encounter screen. A citation of another file stays as written.
 12. Only one file from the phone. More records, or a second export, are
     added in the full MAIA for now.
 13. S7 shows the draft's Current Medications, not the Lists', which a
@@ -463,6 +468,11 @@ Decided 2026-12-14:
     wrong one uses *Something's wrong* (phase G).
 
 ## Change log
+- v0.6 (2026-12-15), after the first run on an iPhone: the Lists build
+  recognizes an Apple Health export before its footer cleanup, and the phone
+  marks the file at upload (S6 said "Not an Apple Health export" before the
+  Lists appeared); S7's citations open the page (issue 11); a computer that
+  knows a MAIA keeps Get Started and offers *Sign in to another MAIA*.
 - v0.5 (2026-12-15): phase B built (§7): S4–S7, the server-run chain, the
   folder optional for a MAIA whose records came from a phone; open issues
   10–13.
