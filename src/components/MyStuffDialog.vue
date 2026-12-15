@@ -153,6 +153,19 @@
             <q-icon name="download" size="20px" />
             <span v-if="railLabeled" class="my-stuff-rail__signout-label">BACKUP</span>
           </button>
+          <!-- On a phone that chose the full MAIA: back to the phone screen (usePhoneScreen). -->
+          <button
+            v-if="phoneScreen.canReturn"
+            type="button"
+            class="my-stuff-rail__signout"
+            :class="{ 'my-stuff-rail__signout--icon': !railLabeled }"
+            @click="backToPhone"
+            aria-label="Phone screen"
+            :title="railLabeled ? 'Back to the phone screen: My MAIA and your conversations' : 'Phone screen'"
+          >
+            <q-icon name="smartphone" size="20px" />
+            <span v-if="railLabeled" class="my-stuff-rail__signout-label">PHONE SCREEN</span>
+          </button>
           <div v-if="railLabeled" class="my-stuff-rail__user-id" :title="props.userId">
             {{ props.userId || 'Guest' }}
           </div>
@@ -2294,6 +2307,7 @@ import { drugKey, joinMedsSection, sameMedList, splitMedsSection, type MedsSecti
 import SummaryMedsRows from './SummaryMedsRows.vue';
 import { logModalEvent } from '../utils/modalLog';
 import { useEdition } from '../composables/useEdition';
+import { usePhoneScreen } from '../composables/usePhoneScreen';
 import { useSetupChecklist } from '../composables/useSetupChecklist';
 
 // Local markdown-it with html: true so the <a class="page-link"> anchors
@@ -2694,6 +2708,7 @@ const TAB_FEATURES: Record<string, string> = {
   // lists: always shown; without `lists-full` it is Current Medications only
 };
 const { has, isPersonalAs, load: reloadEdition } = useEdition();
+const { state: phoneScreen, backToPhone } = usePhoneScreen();
 // Personal AS: at sign-in (§7, §10.12) — quietly, once per account — make
 // sure the folder key is in place (an account set up before P9 gets one
 // here), save documents accepted since the last visit into Received/, and

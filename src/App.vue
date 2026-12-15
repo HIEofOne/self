@@ -1176,7 +1176,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, watchEffect, nextTick } from 'vue';
 
 // Store route check interval and event listener for cleanup (must be at top level)
 const routeCheckInterval = ref<ReturnType<typeof setInterval> | null>(null);
@@ -1206,6 +1206,7 @@ import WelcomeMaps from './components/WelcomeMaps.vue';
 import GroupHostWelcome from './components/GroupHostWelcome.vue';
 import WelcomeContent from './components/WelcomeContent.vue';
 import { useEdition } from './composables/useEdition';
+import { usePhoneScreen } from './composables/usePhoneScreen';
 import SetupChecklist from './components/SetupChecklist.vue';
 import { useSetupChecklist } from './composables/useSetupChecklist';
 import EmailVerifyBox from './components/EmailVerifyBox.vue';
@@ -1552,15 +1553,16 @@ watch(() => user.value?.userId, () => { void loadEdition(true); });
 // The patient's phone screen (PatientPhone.vue, spec §3.2.3, step 4): on a
 // phone, or at /m, a MAIA with a Patient Summary opens to the patient's side
 // of the encounter, and one without opens to the records setup (phase B of
-// Phone_First_Setup.md); its Full MAIA button opens everything else, for this tab.
-const FULL_APP_KEY = 'maia_full_app';
+// Phone_First_Setup.md); its Full MAIA button opens everything else, for this tab,
+// until the Workbook's Phone screen button or the next sign-in (usePhoneScreen).
+const { state: phoneScreenState, chooseFullApp, backToPhone } = usePhoneScreen();
 const atPhonePath = ref(window.location.pathname === '/m');
-const fullAppChosen = ref((() => { try { return sessionStorage.getItem(FULL_APP_KEY) === '1'; } catch { return false; } })());
-const phoneScreen = computed(() => !!user.value?.userId && isPersonalAs.value && !isGroupOnlyHost.value
-  && !isDeepLinkUser.value && !showAdminPage.value && (atPhonePath.value || (!isChromeCapable && !fullAppChosen.value)));
+const phoneScreenFits = computed(() => !!user.value?.userId && isPersonalAs.value && !isGroupOnlyHost.value
+  && !isDeepLinkUser.value && !showAdminPage.value);
+const phoneScreen = computed(() => phoneScreenFits.value && (atPhonePath.value || (!isChromeCapable && !phoneScreenState.fullAppChosen)));
+watchEffect(() => { phoneScreenState.canReturn = phoneScreenFits.value && !isChromeCapable && phoneScreenState.fullAppChosen; });
 const openFullApp = () => {
-  try { sessionStorage.setItem(FULL_APP_KEY, '1'); } catch { /* this tab only, then */ }
-  fullAppChosen.value = true;
+  chooseFullApp();
   if (atPhonePath.value) { atPhonePath.value = false; window.history.replaceState(null, '', '/'); }
 };
 const companionWelcome = computed(() =>
@@ -2680,6 +2682,8 @@ const runPendingAccountClosure = async () => {
 };
 
 const handleAuthenticated = async (userData: any) => {
+  // A sign-in on a phone opens the phone screen, whatever this tab chose before.
+  backToPhone();
   const pending = pendingAccountAction.value;
   if (pending === 'confirm-delete-cloud') {
     setAuthenticatedUser(userData, null);

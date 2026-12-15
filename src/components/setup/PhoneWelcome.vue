@@ -93,7 +93,7 @@
  * new MAIA, S2 takes the code and makes the passkey (or signs in to the MAIA that email already
  * has), and the passkey's own secret carries the folder key made here. ☰ holds everything else.
  */
-import { onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   startAuthentication,
   startRegistration,
@@ -127,6 +127,8 @@ type Ready =
 const ready = ref<Ready | null>(null);
 
 const OPTIONS_TTL_MS = 4 * 60 * 1000;
+/** Options for any passkey older than this are fetched again before anyone taps (refreshIfOld). */
+const FRESH_MS = 3 * 60 * 1000;
 
 const post = async (url: string, body: unknown) => {
   const r = await fetch(url, {
@@ -303,7 +305,9 @@ const signInUserId = ref<string | null>(rememberedUserId());
 const signingIn = ref(false);
 let signInOptions: { userId: string | null; options: PublicKeyCredentialRequestOptionsJSON; token: string | null; at: number } | null = null;
 
-const prepareSignInSheet = async () => {
+let preparing: Promise<void> | null = null;
+const prepareSignInSheet = () => (preparing ||= fetchSignInSheet().finally(() => { preparing = null; }));
+const fetchSignInSheet = async () => {
   try {
     const remembered = signInUserId.value;
     if (remembered) {
@@ -315,7 +319,25 @@ const prepareSignInSheet = async () => {
     if (r.ok) signInOptions = { userId: null, options: await r.json(), token: r.headers.get('X-Maia-Discover-Token'), at: Date.now() };
   } catch { /* fetched again on the tap */ }
 };
-onMounted(() => { void prepareSignInSheet(); });
+// The tap must not wait on the network: Safari opens the passkey sheet only
+// straight from a tap. A named MAIA's options stay good (the server keeps its
+// challenge until a sign-in uses it), so the tap uses them however old. Options
+// for any passkey last 5 minutes on the server, so they are fetched again in
+// the background, every minute the page is shown and when the phone comes back
+// to it, once they are 3 minutes old; not while the email's own sign-in is
+// under way.
+const isStale = (o: typeof signInOptions, ms: number) => !o || (!o.userId && Date.now() - o.at > ms);
+const refreshIfOld = () => {
+  if (document.visibilityState !== 'visible' || signingIn.value || busy.value || ready.value || step.value !== 'email') return;
+  if (isStale(signInOptions, FRESH_MS)) void prepareSignInSheet();
+};
+let freshTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  void prepareSignInSheet();
+  freshTimer = setInterval(refreshIfOld, 60_000);
+  document.addEventListener('visibilitychange', refreshIfOld);
+});
+onBeforeUnmount(() => { clearInterval(freshTimer); document.removeEventListener('visibilitychange', refreshIfOld); });
 
 // From ☰: the passkey sheet opens inside this tap, as Safari requires.
 const menuSignIn = () => { menuOpen.value = false; void signIn(); };
@@ -325,7 +347,9 @@ const signIn = async () => {
   note.value = '';
   signingIn.value = true;
   try {
-    if (!signInOptions || Date.now() - signInOptions.at > OPTIONS_TTL_MS) await prepareSignInSheet();
+    // A refresh already on its way: the server keeps only its challenge.
+    if (preparing) await preparing;
+    if (isStale(signInOptions, OPTIONS_TTL_MS)) await prepareSignInSheet();
     const p = signInOptions;
     signInOptions = null;
     if (!p) throw new Error('MAIA couldn’t be reached. Check your connection and try again.');

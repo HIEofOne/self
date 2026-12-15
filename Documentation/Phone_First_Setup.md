@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.8 (2026-12-15). Phases A, B and B2 (*Me and my MAIA*, §6.9) built (§7); decisions D1–D10 made (§8); C–G proposed.**
+Status: **v0.9 (2026-12-15). Phases A, B and B2 (*Me and my MAIA*, §6.9) built (§7); decisions D1–D10 made (§8); C–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -143,6 +143,13 @@ The patient, signed in on the phone: **Conversations** (the encounter
 screen, whose first page is *My MAIA*, S11) · **Show my QR code** · **My doctors** (stop one) · **Patient
 Summary** · **Add records from a computer** (tells them step 20) · **My MAIA
 card** (add it to Wallet again) · **Full MAIA** · **Sign out**.
+
+**Full MAIA and back** (v0.9). The phone screen's grid button (*Full MAIA*)
+opens the full app for that browser tab (`sessionStorage maia_full_app`,
+kept across reloads). The full app's Workbook then shows **Phone screen**
+above *Sign out*, which goes back; a new sign-in also opens the phone screen,
+whatever the tab chose before (`src/composables/usePhoneScreen.ts`). Before
+v0.9 the choice outlived sign-out and sign-in, and only `/m` led back.
 
 The doctor, signed in (`/c`): **My patients** · **My visit records** (each
 one opens with the passkey) · **Open a record file** (for the emailed
@@ -459,6 +466,16 @@ On a phone, "Open your MAIA" (sign-in with a passkey) stays below; on a
 phone that signed in before, its button also reads "Sign in as <MAIA ID>"
 and names that passkey. After the passkey, a new MAIA opens S4 (phase B).
 
+**The tap never waits** (v0.9). Safari opens the passkey sheet only straight
+from a tap, so the sign-in buttons (`PasskeyAuth.vue`, `PhoneWelcome.vue`)
+hold their options before anyone taps. A named MAIA's options stay good
+however old (the server keeps that challenge until a sign-in uses it, or a
+newer one replaces it); options for any passkey last five minutes on the
+server, so they are fetched again in the background, every minute the page
+is shown and when the phone comes back to it, once three minutes old. Before
+v0.9 a page left open more than four minutes fetched inside the tap, and
+the first tap could fail.
+
 **Phase B as built** (`src/components/setup/PhoneRecords.vue`,
 `src/utils/phoneRecords.ts`, `server/phone-records.js`,
 `server/routes/phone-records.js`): on a phone, a MAIA without a Patient
@@ -559,6 +576,9 @@ Decided 2026-12-15 (*Me and my MAIA*, §6.9):
     wrong one uses *Something's wrong* (phase G).
 
 ## Change log
+- v0.9 (2026-12-15): *Full MAIA and back* (§4): a Phone screen button in the
+  full app's Workbook, and a sign-in opens the phone screen; *The tap never
+  waits* (§7): the sign-in buttons keep their passkey options ready.
 - v0.8 (2026-12-15): phase B2 built (§6.9 *As built*): one question at a
   time, saved as waiting first; a 3-minute limit; the routes are under
   `/api/user-groups/my-maia`.

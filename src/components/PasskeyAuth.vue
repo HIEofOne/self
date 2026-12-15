@@ -170,7 +170,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, watch, onMounted } from 'vue';
+import { ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue';
 import { startRegistration } from '@simplewebauthn/browser';
 import { startAuthentication, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { withPrf, takePrfSecret, rememberPrfSecret } from '../utils/passkeyFolderKey';
@@ -212,7 +212,9 @@ const kbName = ref<string | null>(null);
 // on an iPhone does only then; Phone_First_Setup.md §6.1).
 const namedUserId = ref<string | null>(props.signInOnly ? rememberedUserId() : null);
 let discoverOptions: { options: PublicKeyCredentialRequestOptionsJSON; token: string | null; userId: string | null; at: number } | null = null;
-const prefetchDiscover = async () => {
+let prefetching: Promise<void> | null = null;
+const prefetchDiscover = () => (prefetching ||= fetchDiscover().finally(() => { prefetching = null; }));
+const fetchDiscover = async () => {
   try {
     if (namedUserId.value) {
       const n = await fetch('/api/passkey/authenticate', {
@@ -226,13 +228,33 @@ const prefetchDiscover = async () => {
     if (r.ok) discoverOptions = { options: await r.json(), token: r.headers.get('X-Maia-Discover-Token'), userId: null, at: Date.now() };
   } catch { /* fetched again on click */ }
 };
-onMounted(() => { if (!props.prefillUserId) void prefetchDiscover(); });
+// The tap must not wait on the network: Safari opens the passkey sheet only
+// straight from a tap. A named MAIA's options stay good (the server keeps its
+// challenge until a sign-in uses it), so the tap uses them however old. Options
+// for any passkey last 5 minutes on the server, so they are fetched again in
+// the background, every minute the page is shown and when the phone comes back
+// to it, once they are 3 minutes old.
+const FRESH_MS = 3 * 60 * 1000;
+const isStale = (o: typeof discoverOptions, ms: number) => !o || (!o.userId && Date.now() - o.at > ms);
+const refreshIfOld = () => {
+  if (document.visibilityState !== 'visible' || loading.value || currentStep.value !== 'choose' || props.prefillUserId) return;
+  if (isStale(discoverOptions, FRESH_MS)) void prefetchDiscover();
+};
+let freshTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  if (!props.prefillUserId) void prefetchDiscover();
+  freshTimer = setInterval(refreshIfOld, 60_000);
+  document.addEventListener('visibilitychange', refreshIfOld);
+});
+onBeforeUnmount(() => { clearInterval(freshTimer); document.removeEventListener('visibilitychange', refreshIfOld); });
 
 const discoverSignIn = async () => {
   error.value = '';
   loading.value = true;
   try {
-    if (!discoverOptions || Date.now() - discoverOptions.at > 4 * 60 * 1000) await prefetchDiscover();
+    // A refresh already on its way: the server keeps only its challenge.
+    if (prefetching) await prefetching;
+    if (isStale(discoverOptions, 4 * 60 * 1000)) await prefetchDiscover();
     if (!discoverOptions) throw new Error('Could not start passkey sign-in. Check your connection and try again.');
     const { options, token, userId: named } = discoverOptions;
     discoverOptions = null;
