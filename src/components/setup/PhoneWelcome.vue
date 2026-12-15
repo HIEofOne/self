@@ -354,21 +354,9 @@ const signIn = async () => {
 
 </script>
 
+<style src="./phone-screens.css"></style>
+
 <style scoped>
-.pw {
-  width: 100%;
-  max-width: 440px;
-  min-height: 100vh;
-  min-height: 100dvh;
-  margin: 0 auto;
-  padding: max(12px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  align-self: stretch;
-  color: #111;
-  background: #fff;
-}
-.pw-head { display: flex; align-items: center; height: 44px; position: relative; }
 .pw-menu { margin-left: -10px; width: 44px; height: 44px; border: 0; background: none; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .pw-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.25); z-index: 10; }
 .pw-sheet {
@@ -397,11 +385,7 @@ const signIn = async () => {
   cursor: pointer;
 }
 .pw-sheet a + a, .pw-sheet a + button, .pw-sheet button + a, .pw-sheet button + button { border-top: 1px solid #eee; }
-.pw-mark { position: absolute; left: 50%; transform: translateX(-50%); font-weight: 700; letter-spacing: 0.04em; }
-.pw-body { flex: 1; display: flex; flex-direction: column; gap: 14px; padding-top: 10vh; }
-.pw-title { font-size: 30px; line-height: 1.15; font-weight: 700; margin: 0; }
 .pw-title-mark { font-size: 40px; letter-spacing: 0.04em; }
-.pw-text { font-size: 17px; line-height: 1.4; margin: 0; color: #333; }
 .pw-form { display: flex; flex-direction: column; gap: 14px; margin-top: 8px; }
 .pw-input {
   width: 100%;
@@ -416,33 +400,5 @@ const signIn = async () => {
 }
 .pw-input:focus { outline: 2px solid #111; outline-offset: 0; border-color: #111; }
 .pw-code { letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
-.pw-button {
-  width: 100%;
-  height: 54px;
-  border: 0;
-  border-radius: 14px;
-  background: #111;
-  color: #fff;
-  font-size: 18px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.pw-button:disabled { background: #9a9a9a; cursor: default; }
-.pw-links { display: flex; justify-content: center; align-items: center; gap: 8px; color: #888; }
-.pw-link {
-  align-self: center;
-  border: 0;
-  background: none;
-  color: #444;
-  font-size: 15px;
-  padding: 8px;
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.pw-link:disabled { color: #aaa; cursor: default; }
-.pw-note { font-size: 14px; color: #555; margin: 0; text-align: center; }
-.pw-error { font-size: 14px; color: #b00020; margin: 0; text-align: center; }
 .pw-dev { color: #888; font-size: 14px; }
-.pw-nowrap { white-space: nowrap; }
 </style>

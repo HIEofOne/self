@@ -41,7 +41,9 @@ export const deriveSetupStatus = (doc, { joinableGroup = null, inviteOnlyGroup =
   const steps = [
     { key: 'email', required: true, done: !!doc?.emailVerified },
     { key: 'passkey', required: true, done: !!doc?.credentialID },
-    { key: 'folder', required: true, done: !!doc?.folderConnectedAt },
+    // A MAIA whose records came from a phone (Phone_First_Setup.md, phase B)
+    // works without a folder; a computer adds one later (phase F).
+    { key: 'folder', required: !doc?.phoneRecordsAt, done: !!doc?.folderConnectedAt },
     {
       key: 'group',
       required: !!joinableGroup,

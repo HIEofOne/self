@@ -1,0 +1,47 @@
+/* The phone screens of the new setup (Phone_First_Setup.md): one column, one action. */
+.pw {
+  width: 100%;
+  max-width: 440px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: max(12px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  color: #111;
+  background: #fff;
+}
+.pw-head { display: flex; align-items: center; height: 44px; position: relative; }
+.pw-mark { position: absolute; left: 50%; transform: translateX(-50%); font-weight: 700; letter-spacing: 0.04em; }
+.pw-body { flex: 1; display: flex; flex-direction: column; gap: 14px; padding-top: 10vh; }
+.pw-title { font-size: 30px; line-height: 1.15; font-weight: 700; margin: 0; }
+.pw-text { font-size: 17px; line-height: 1.4; margin: 0; color: #333; }
+.pw-button {
+  width: 100%;
+  height: 54px;
+  border: 0;
+  border-radius: 14px;
+  background: #111;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pw-button:disabled { background: #9a9a9a; cursor: default; }
+.pw-links { display: flex; justify-content: center; align-items: center; gap: 8px; color: #888; }
+.pw-link {
+  align-self: center;
+  border: 0;
+  background: none;
+  color: #444;
+  font-size: 15px;
+  padding: 8px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pw-link:disabled { color: #aaa; cursor: default; }
+.pw-note { font-size: 14px; color: #555; margin: 0; text-align: center; }
+.pw-error { font-size: 14px; color: #b00020; margin: 0; text-align: center; }
+.pw-nowrap { white-space: nowrap; }

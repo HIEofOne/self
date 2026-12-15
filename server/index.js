@@ -70,6 +70,8 @@ import setupPolicyRoutes from './routes/policies.js';
 import setupEditionRoutes from './routes/edition.js';
 import setupSetupRoutes from './routes/setup.js';
 import setupInterviewRoutes from './routes/interview.js';
+import { setupPhoneRecordsRoutes } from './routes/phone-records.js';
+import { createPhoneRecords } from './phone-records.js';
 import { combinedSummaryReview, getEdition, isFeatureEnabled, getHostRole, isGroupOnlyHost } from './edition.js';
 import { medsFromSummary } from './utils/summary-sections.js';
 import { createFeatureGuard } from './edition-routes.js';
@@ -10768,6 +10770,17 @@ app.post('/api/pipeline/advance', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+// Phone-first setup, phase B: the phone uploads its records and the server
+// runs the stages itself (server/phone-records.js). The jobs are called
+// through arrows: runDraftGeneration is defined further down this file.
+const phoneRecords = createPhoneRecords({
+  cloudant,
+  buildLists: (args) => app.locals.runInitialFileBuild(args),
+  startIndexing: (userId) => runStartIndexing(userId),
+  draftSummary: (userId) => runDraftGeneration(userId)
+});
+setupPhoneRecordsRoutes(app, { phoneRecords });
 
 // Multer for the restore-bytes endpoint. 50 MB matches the limit used by
 // the wizard's /api/files/upload in server/routes/files.js.
