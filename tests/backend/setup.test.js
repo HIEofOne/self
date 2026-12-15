@@ -92,6 +92,13 @@ describe('deriveSetupStatus', () => {
     expect(noSummary.steps.find((x) => x.key === 'summary')).toMatchObject({ done: false, medicationsVerified: true });
   });
 
+  it('a MAIA whose records came from a phone works without a folder', () => {
+    setEditionForTests('personal-as');
+    const phone = deriveSetupStatus({ emailVerified: true, credentialID: 'cred', phoneRecordsAt: '2026-12-15T00:00:00Z' }, {});
+    expect(phone.steps.find((x) => x.key === 'folder')).toMatchObject({ required: false, done: false });
+    expect(phone.requiredDone).toBe(true);
+  });
+
   it('reports a join waiting for approval', () => {
     const s = deriveSetupStatus({ pendingGroupJoins: [{ groupId: 'g1', groupName: 'Trustee' }] }, { joinableGroup: OPEN });
     expect(s.steps.find((x) => x.key === 'group')).toMatchObject({ done: false, pending: ['Trustee'] });

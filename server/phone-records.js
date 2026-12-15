@@ -1,0 +1,216 @@
+/**
+ * Phone-first setup, phase B (Documentation/Phone_First_Setup.md §6.5): once the phone has uploaded the records, the server runs the stages itself (the Lists build, indexing when it is part of the journey, then the Patient Summary draft once the private AI is ready), so the patient can lock the phone; and what the phone's setup screens show.
+ */
+import { computeRecordsPipeline } from './records-pipeline.js';
+
+const MINUTE = 60 * 1000;
+// A Lists build still "running" after this long died with its process.
+const LISTS_STALE_MS = 15 * MINUTE;
+
+const iso = (ms) => new Date(ms).toISOString();
+const text = (v) => String(v || '').trim();
+const hasSavedSummary = (doc) => !!text(doc?.patientSummary)
+  || (Array.isArray(doc?.patientSummaries) && doc.patientSummaries.some((s) => text(s?.text)));
+const records = (doc) => (Array.isArray(doc?.files) ? doc.files : []).filter((f) => f?.bucketKey && !f.isReference);
+const agentReady = (doc) => !!(doc?.assignedAgentId && doc?.agentEndpoint);
+
+/**
+ * @param {object} deps
+ * @param {object} deps.cloudant           getDocument / saveDocument
+ * @param {Function} deps.buildLists       ({ userId, bucketKey, fileName, force }) → { httpStatus, body } (runInitialFileBuild)
+ * @param {Function} deps.startIndexing    (userId) → starts indexing (runStartIndexing)
+ * @param {Function} deps.draftSummary     (userId) → { httpStatus, body } (runDraftGeneration)
+ */
+export function createPhoneRecords({
+  cloudant,
+  buildLists,
+  startIndexing,
+  draftSummary,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  now = () => Date.now(),
+  pollMs = 15 * 1000,
+  agentWaitMs = 20 * MINUTE,
+  indexWaitMs = 90 * MINUTE,
+  log = console
+}) {
+  // Chains running in this process: userId → { stage, since }.
+  const running = new Map();
+  const getDoc = (userId) => cloudant.getDocument('maia_users', userId);
+
+  /** Change the account with up to three tries on a conflict. */
+  const update = async (userId, change) => {
+    for (let attempt = 0; ; attempt++) {
+      const doc = await getDoc(userId);
+      if (!doc) return null;
+      change(doc);
+      doc.updatedAt = iso(now());
+      try {
+        await cloudant.saveDocument('maia_users', doc);
+        return doc;
+      } catch (e) {
+        if (e?.statusCode !== 409 || attempt >= 2) throw e;
+      }
+    }
+  };
+
+  /**
+   * Add a file the phone uploaded to the account's records, as
+   * /api/user-file-metadata does, and make it the file the Lists are built
+   * from when there is none yet.
+   */
+  const register = (userId, { bucketKey, fileName, fileSize }) => update(userId, (doc) => {
+    const at = iso(now());
+    if (!Array.isArray(doc.files)) doc.files = [];
+    if (!doc.files.some((f) => f?.bucketKey === bucketKey)) {
+      doc.files.push({
+        fileName, bucketKey, bucketPath: `${userId}/`, fileSize: Number(fileSize) || 0,
+        fileType: 'pdf', uploadedAt: at, addedAt: at, updatedAt: at
+      });
+    }
+    if (!doc.initialFile?.bucketKey) {
+      doc.initialFile = { fileName, bucketKey, fileSize: Number(fileSize) || 0, uploadedAt: at };
+    }
+    const past = ['files_archived', 'indexing', 'patient_summary', 'link_stored'];
+    if (!past.includes(doc.workflowStage)) doc.workflowStage = 'files_stored';
+    // Records from a phone: a folder becomes optional (server/routes/setup.js).
+    if (!doc.phoneRecordsAt) doc.phoneRecordsAt = at;
+  });
+
+  const listsStatus = (doc) => {
+    const lb = doc?.listsBuild;
+    if (!lb) return 'pending';
+    if (lb.status === 'running') {
+      return lb.startedAt && now() - Date.parse(lb.startedAt) > LISTS_STALE_MS ? 'error' : 'running';
+    }
+    return lb.status === 'error' ? 'error' : 'done';
+  };
+
+  /** Wait while `busy(doc)` holds, up to `limitMs`; returns the last doc read. */
+  const waitWhile = async (userId, busy, limitMs) => {
+    const until = now() + limitMs;
+    let doc = await getDoc(userId);
+    while (doc && busy(doc) && now() < until) {
+      await sleep(pollMs);
+      doc = await getDoc(userId);
+    }
+    return doc;
+  };
+
+  const chain = async (userId, entry, { bucketKey, fileName, retry }) => {
+    let doc = await getDoc(userId);
+    if (!doc || hasSavedSummary(doc)) return;
+
+    // 1. The Lists, from the file just uploaded, or the account's first file.
+    const lists = listsStatus(doc);
+    if (bucketKey || lists === 'pending' || (retry && lists === 'error')) {
+      entry.stage = 'lists';
+      const out = await buildLists({ userId, bucketKey, fileName, force: !!retry });
+      // Another caller's build is already under way: wait for it to end.
+      if (out?.body?.alreadyRunning) {
+        await waitWhile(userId, (d) => listsStatus(d) === 'running', LISTS_STALE_MS);
+      }
+    } else if (lists === 'running') {
+      entry.stage = 'lists';
+      await waitWhile(userId, (d) => listsStatus(d) === 'running', LISTS_STALE_MS);
+    }
+    doc = await getDoc(userId);
+    if (!doc || listsStatus(doc) !== 'done') return; // its error shows, with Try again
+
+    // 2. Indexing, only where it is part of the journey ("Search all my
+    //    records"; off for a new MAIA in the Personal AS edition).
+    const stagesOf = (d) => computeRecordsPipeline(d, { now: now() }).stages;
+    let stages = stagesOf(doc);
+    const startIndex = stages.indexed.status === 'pending' || (retry && stages.indexed.status === 'error');
+    if (startIndex) await startIndexing(userId);
+    if (startIndex || stages.indexed.status === 'running') {
+      entry.stage = 'indexing';
+      doc = await waitWhile(userId, (d) => stagesOf(d).indexed.status === 'running', indexWaitMs);
+      stages = stagesOf(doc);
+    }
+    if (!doc || !['done', 'skipped'].includes(stages.indexed.status)) return;
+
+    // 3. The draft, once the private AI has deployed (a new MAIA's first
+    //    minutes). After the wait the draft job is asked anyway: it
+    //    provisions a missing private AI, or records why it couldn't.
+    if (text(doc.draftPatientSummary?.text) || hasSavedSummary(doc)) return;
+    if (stages.summaryDrafted.status === 'running') {
+      entry.stage = 'summary';
+      await waitWhile(userId, (d) => stagesOf(d).summaryDrafted.status === 'running', 15 * MINUTE);
+      return;
+    }
+    if (stages.summaryDrafted.status === 'error' && !retry && !bucketKey) return;
+    if (!agentReady(doc)) {
+      entry.stage = 'agent';
+      entry.waitingSince = iso(now());
+      doc = await waitWhile(userId, (d) => !agentReady(d), agentWaitMs);
+    }
+    entry.stage = 'summary';
+    await draftSummary(userId);
+  };
+
+  /** Start the chain for this account unless one is running here. */
+  const run = (userId, opts = {}) => {
+    if (running.has(userId)) return false;
+    const entry = { stage: null, since: iso(now()) };
+    running.set(userId, entry);
+    entry.done = chain(userId, entry, opts)
+      .catch((e) => log.error(`[phone-records] ${userId}: ${e?.message || e}`))
+      .finally(() => running.delete(userId));
+    return true;
+  };
+
+  /** Would the chain do something now that nothing is running? */
+  const resumable = (doc) => {
+    if (!records(doc).length || hasSavedSummary(doc) || text(doc.draftPatientSummary?.text)) return false;
+    const lists = listsStatus(doc);
+    if (lists === 'pending') return true;
+    if (lists !== 'done') return false;
+    const st = computeRecordsPipeline(doc, { now: now() }).stages;
+    if (st.indexed.status === 'pending') return true;
+    return ['done', 'skipped'].includes(st.indexed.status) && st.summaryDrafted.status === 'pending';
+  };
+
+  /**
+   * What the phone shows: the records uploaded, each stage, the draft once
+   * it is ready, and whether a Patient Summary is saved. A stage left
+   * pending (the server restarted, or the phone was away) starts again.
+   */
+  const progress = async (userId) => {
+    const doc = await getDoc(userId);
+    if (!doc) return null;
+    if (!running.has(userId) && resumable(doc)) run(userId);
+    const entry = running.get(userId) || null;
+    const pipeline = computeRecordsPipeline(doc, { now: now() });
+    const st = pipeline.stages;
+    const verified = hasSavedSummary(doc);
+    const draft = verified ? null : (text(doc.draftPatientSummary?.text) ? String(doc.draftPatientSummary.text) : null);
+
+    let summary;
+    let summaryAt = null;
+    let summaryError = null;
+    if (verified || draft) summary = 'done';
+    else if (entry?.stage === 'agent') { summary = 'waiting'; summaryAt = entry.waitingSince || null; }
+    else if (st.summaryDrafted.status === 'running') { summary = 'running'; summaryAt = st.summaryDrafted.at || null; }
+    else if (st.summaryDrafted.status === 'error') { summary = 'error'; summaryError = st.summaryDrafted.error || null; }
+    else summary = 'pending';
+
+    const lists = listsStatus(doc);
+    return {
+      files: records(doc).map((f) => ({ fileName: f.fileName || f.bucketKey.split('/').pop(), fileSize: Number(f.fileSize) || 0 })),
+      stages: {
+        lists: { status: lists, at: doc.listsBuild?.startedAt || null, error: lists === 'error' ? (doc.listsBuild?.error || 'stalled') : null },
+        ...(st.indexed.status === 'skipped' ? {} : {
+          indexed: { status: st.indexed.status, at: st.indexed.at || null, error: st.indexed.error || null }
+        }),
+        summary: { status: summary, at: summaryAt, error: summaryError }
+      },
+      appleHealth: pipeline.hasAppleFile,
+      agent: agentReady(doc) ? 'ready' : 'deploying',
+      draft,
+      verified,
+      running: !!entry
+    };
+  };
+
+  return { register, run, progress, running: (userId) => running.get(userId) || null };
+}

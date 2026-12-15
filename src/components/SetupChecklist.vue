@@ -27,6 +27,7 @@
               <div class="setup-row__title">
                 <span :class="{ 'text-grey-7': row.done }">{{ row.title }}</span>
                 <span v-if="row.key === 'summary' && !row.done" class="text-caption text-grey-7">(recommended)</span>
+                <span v-if="row.key === 'folder' && !row.required && !row.done" class="text-caption text-grey-7">(optional)</span>
                 <q-icon name="info_outline" size="18px" color="grey-7" class="setup-row__info" tabindex="0" :aria-label="`About: ${row.title}`">
                   <q-tooltip max-width="300px">{{ row.info }}</q-tooltip>
                 </q-icon>

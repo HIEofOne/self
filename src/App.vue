@@ -1549,7 +1549,8 @@ watch(() => user.value?.userId, () => { void loadEdition(true); });
 // starts in Chrome on a computer, where its records folder is.
 // The patient's phone screen (PatientPhone.vue, spec §3.2.3, step 4): on a
 // phone, or at /m, a MAIA with a Patient Summary opens to the patient's side
-// of the encounter; its Full MAIA button opens everything else, for this tab.
+// of the encounter, and one without opens to the records setup (phase B of
+// Phone_First_Setup.md); its Full MAIA button opens everything else, for this tab.
 const FULL_APP_KEY = 'maia_full_app';
 const atPhonePath = ref(window.location.pathname === '/m');
 const fullAppChosen = ref((() => { try { return sessionStorage.getItem(FULL_APP_KEY) === '1'; } catch { return false; } })());

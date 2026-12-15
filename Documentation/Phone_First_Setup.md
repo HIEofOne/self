@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.4 (2026-12-14). Phase A built (§7); decisions D1–D7 made (§8); B–G proposed.**
+Status: **v0.5 (2026-12-15). Phases A and B built (§7); decisions D1–D7 made (§8); C–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -358,7 +358,7 @@ it. The rest of the copy doesn't depend on it.
 | Phase | What | Depends on |
 |---|---|---|
 | A ✓ | **Get Started** on the landing page, S1, S2, the patient's passkey with PRF, folder key at sign-up, ☰, remembered MAIA ID, *Use my email instead* | — |
-| B | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
+| B ✓ | S4–S7: upload, the server-chained pipeline, the progress screen, one-tap **Verify** | A |
 | C | S8–S10 and D1–D2: the QR code, **Let them in**, discovery at the request address | A |
 | D | The doctor's record (§6.7): D3–D4, the record key, sealing, signing, the email, *Open a record file* | C |
 | E | S3 and the new-account email: `.pkpass` signing, Add to Wallet | the Apple Developer membership |
@@ -374,9 +374,27 @@ this computer" (its button now reads SET UP WITH A FOLDER); a computer that
 already knows a MAIA folder shows that MAIA's sign-in instead of Get Started.
 On a phone, "Open your MAIA" (sign-in with a passkey) stays below; on a
 phone that signed in before, its button also reads "Sign in as <MAIA ID>"
-and names that passkey. After the
-passkey a new MAIA opens the full MAIA's setup list, as before, until phase B
-adds S4–S7.
+and names that passkey. After the passkey, a new MAIA opens S4 (phase B).
+
+**Phase B as built** (`src/components/setup/PhoneRecords.vue`,
+`src/utils/phoneRecords.ts`, `server/phone-records.js`,
+`server/routes/phone-records.js`): on a phone, a MAIA without a Patient
+Summary opens S4–S7 in place of the full MAIA (`PatientPhone.vue`), and with
+one, the patient's side of the encounter, as before. S5 uploads one PDF to
+`/api/files/upload`, with the progress on its button, then
+`POST /api/phone-setup/records` adds it to the account and starts the
+server's chain: the Lists build, indexing when the edition has it on, and the
+Patient Summary draft once the private AI is ready (it waits up to 20 minutes
+for it). The chain runs on the server, so the phone can be locked; the next
+visit, or the next `GET /api/phone-setup/records`, picks it up where it
+stopped. S6 asks that route every 4 seconds (not the live events), and a
+failed stage shows **Try again** (`…/records/retry`). S7 opens at the draft's
+own **Current Medications**, highlighted; **Verify** is the existing verified
+save (`POST /api/patient-summary`), which also takes the medications from the
+summary, verifies them and makes the privacy-filtered copy, so no new call
+was needed. A MAIA whose records came from a phone no longer needs a folder
+to close the full MAIA's setup list: the folder row says *(optional)*, and
+the summary PDFs wait for a computer (the folder catch-up note).
 
 A, B, C and D make the whole demo on two phones, with the QR code on screen;
 E can be built alongside once the certificate exists. Each phase is its own
@@ -431,7 +449,23 @@ Decided 2026-12-14:
    it still makes a new key and replaces the phone's, as for any lost key
    today. Phase F should ask for the passkey, or a QR from the phone, first.
 
+10. The chain runs in the server's process: a deploy or restart stops it, and
+    it resumes at the next progress read (the phone's, every 4 seconds while
+    S6 is open, or the next time a phone opens it). A MAIA left alone in
+    between waits.
+11. S7's page citations (*[File 1 p.1]*) are plain text on the phone; the
+    full MAIA links them to the page.
+12. Only one file from the phone. More records, or a second export, are
+    added in the full MAIA for now.
+13. S7 shows the draft's Current Medications, not the Lists', which a
+    folder MAIA's meds step uses. In this edition the draft is written from
+    the records' full text, so the two should agree; a patient who sees a
+    wrong one uses *Something's wrong* (phase G).
+
 ## Change log
+- v0.5 (2026-12-15): phase B built (§7): S4–S7, the server-run chain, the
+  folder optional for a MAIA whose records came from a phone; open issues
+  10–13.
 - v0.4 (2026-12-14): decisions D1–D7 (§8); the landing page stays, with
   **Get Started** opening S1 (D5).
 - v0.3 (2026-12-14): phase A built; §6.1 says what a verified email opens and

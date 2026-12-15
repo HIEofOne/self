@@ -1,0 +1,259 @@
+<template>
+  <div class="pw" :class="{ 'pr-long': screen === 'summary' }">
+    <header class="pw-head"><div class="pw-mark">MAIA</div></header>
+
+    <main class="pw-body">
+      <div v-if="!progress && !loadError" class="pr-center"><q-spinner size="2em" color="grey-8" /></div>
+      <template v-else-if="!progress">
+        <p class="pw-error">{{ loadError }}</p>
+        <button class="pw-button" type="button" @click="load">Try again</button>
+      </template>
+
+      <!-- S4 Records -->
+      <template v-else-if="screen === 'records'">
+        <h1 class="pw-title">Get your health records</h1>
+        <p class="pw-text">
+          In the Health app:
+          <template v-for="(step, i) in HEALTH_EXPORT_STEPS" :key="step">
+            <strong class="pw-nowrap">{{ step }}</strong><span v-if="i < HEALTH_EXPORT_STEPS.length - 1"> › </span>
+          </template>.
+        </p>
+        <button class="pw-button" type="button" @click="continued = true">Continue</button>
+        <a v-if="onIos" class="pw-link" href="x-apple-health://">Open Health</a>
+      </template>
+
+      <!-- S5 Upload -->
+      <template v-else-if="screen === 'upload'">
+        <h1 class="pw-title">Upload your records</h1>
+        <p class="pw-text">Choose the PDF you saved to Files.</p>
+        <input ref="fileInput" class="pr-file" type="file" accept="application/pdf,.pdf" @change="onFile" />
+        <button class="pw-button pr-upload" type="button" :disabled="uploading" :style="uploadStyle" @click="fileInput?.click()">
+          {{ uploading ? `Uploading ${percent}%` : 'Upload the file' }}
+        </button>
+        <p v-if="uploadError" class="pw-error">{{ uploadError }}</p>
+      </template>
+
+      <!-- S6 Setting up -->
+      <template v-else-if="screen === 'setting-up'">
+        <h1 class="pw-title">Setting up your MAIA</h1>
+        <p class="pw-text">You can lock your phone. MAIA keeps working and opens here when it's ready.</p>
+        <ul class="pr-stages">
+          <li v-for="row in rows" :key="row.key" class="pr-stage">
+            <span class="pr-mark" :class="`pr-mark--${row.status}`" aria-hidden="true">
+              <q-spinner v-if="row.status === 'running' || row.status === 'waiting'" size="18px" color="grey-8" />
+              <template v-else-if="row.status === 'done'">✓</template>
+              <template v-else-if="row.status === 'error'">!</template>
+            </span>
+            <span class="pr-stage-text">
+              <span class="pr-stage-name">{{ row.name }}</span>
+              <span v-if="row.line" class="pr-stage-line">{{ row.line }}</span>
+            </span>
+          </li>
+        </ul>
+        <button v-if="failed" class="pw-button" type="button" :disabled="retrying" @click="retry">
+          {{ retrying ? 'Starting…' : 'Try again' }}
+        </button>
+      </template>
+
+      <!-- S7 Summary -->
+      <template v-else-if="screen === 'summary'">
+        <h1 class="pw-title">Your Patient Summary</h1>
+        <p class="pw-text">Check your current medications first, then the rest.</p>
+        <!-- eslint-disable vue/no-v-html -- markdown-it with html off -->
+        <article class="pr-summary">
+          <div v-html="summaryHtml.before" />
+          <section v-if="summaryHtml.meds" ref="medsRef" class="pr-meds" v-html="summaryHtml.meds" />
+          <div v-html="summaryHtml.after" />
+        </article>
+        <!-- eslint-enable vue/no-v-html -->
+        <div class="pr-actions">
+          <button class="pw-button" type="button" :disabled="verifying" @click="verify">
+            {{ verifying ? 'Verifying…' : 'Verify' }}
+          </button>
+          <p v-if="verifyError" class="pw-error">{{ verifyError }}</p>
+          <button class="pw-link" type="button" @click="wrong = !wrong">Something's wrong</button>
+          <p v-if="wrong" class="pw-note">
+            Changing the summary from your phone comes later. You can verify it now and fix it later in the full
+            MAIA, or <button class="pr-inline" type="button" @click="emit('full-app')">open the full MAIA</button> now.
+          </p>
+        </div>
+      </template>
+    </main>
+  </div>
+</template>
+
+<script setup lang="ts">
+/**
+ * The phone's records setup, S4–S7 (Documentation/Phone_First_Setup.md, phase B): how to export from Health, the upload, the server's stages while they run, and the drafted Patient Summary opened at Current Medications with one Verify.
+ */
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import MarkdownIt from 'markdown-it';
+import { splitMedsSection } from '../../utils/summaryMeds';
+import { noteFolderCatchUp } from '../../utils/folderCatchUp';
+import {
+  HEALTH_EXPORT_STEPS, screenFor, stageLine, uploadProblem, uploadRecords, type RecordsProgress, type StageStatus
+} from '../../utils/phoneRecords';
+
+const props = defineProps<{ userId: string }>();
+const emit = defineEmits<{ verified: []; 'full-app': [] }>();
+
+const progress = ref<RecordsProgress | null>(null);
+const loadError = ref('');
+const continued = ref(false);
+const screen = computed(() => (progress.value ? screenFor(progress.value, continued.value) : null));
+const onIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const now = ref(Date.now());
+
+const load = async () => {
+  loadError.value = '';
+  try {
+    const res = await fetch('/api/phone-setup/records', { credentials: 'include' });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.success) throw new Error();
+    progress.value = d as RecordsProgress;
+    now.value = Date.now();
+  } catch {
+    if (!progress.value) loadError.value = "MAIA couldn't be reached. Check your connection.";
+  }
+};
+
+// S6 asks again every few seconds; S7 follows when the draft is ready.
+let timer: ReturnType<typeof setInterval> | null = null;
+watch(screen, (s) => {
+  if (s === 'setting-up' && !timer) timer = setInterval(load, 4000);
+  if (s !== 'setting-up' && timer) { clearInterval(timer); timer = null; }
+  if (s === 'verified') emit('verified');
+  if (s === 'summary') void nextTick(() => medsRef.value?.scrollIntoView({ block: 'start' }));
+});
+onMounted(load);
+onUnmounted(() => { if (timer) clearInterval(timer); });
+
+// ── S5 ──
+const fileInput = ref<HTMLInputElement | null>(null);
+const uploading = ref(false);
+const percent = ref(0);
+const uploadError = ref('');
+const uploadStyle = computed(() => (uploading.value
+  ? { background: `linear-gradient(90deg, #111 ${percent.value}%, #6d6d6d ${percent.value}%)` }
+  : {}));
+const onFile = async (e: Event) => {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  uploadError.value = uploadProblem(file) || '';
+  if (uploadError.value) return;
+  uploading.value = true;
+  percent.value = 0;
+  try {
+    progress.value = await uploadRecords(file, (f) => { percent.value = Math.round(f * 100); });
+    now.value = Date.now();
+  } catch (err) {
+    uploadError.value = err instanceof Error ? err.message : 'The upload failed. Try again.';
+  } finally {
+    uploading.value = false;
+  }
+};
+
+// ── S6 ──
+const NAMES = { lists: 'Lists', indexed: 'Indexed', summary: 'Summary' } as const;
+const rows = computed(() => {
+  const p = progress.value;
+  if (!p) return [];
+  const out: { key: string; name: string; status: StageStatus; line: string }[] = [
+    { key: 'uploaded', name: 'Uploaded', status: 'done', line: p.files.map((f) => f.fileName).join(', ') }
+  ];
+  // While the server works through them, the first stage not yet started is the one it's on.
+  let next = p.running;
+  for (const key of ['lists', 'indexed', 'summary'] as const) {
+    const s = p.stages[key];
+    if (!s) continue;
+    const status: StageStatus = next && s.status === 'pending' ? 'running' : s.status;
+    if (s.status !== 'done' && s.status !== 'skipped') next = false;
+    out.push({ key, name: NAMES[key], status, line: stageLine(key, { ...s, status }, p, now.value) });
+  }
+  return out;
+});
+const failed = computed(() => rows.value.some((r) => r.status === 'error'));
+const retrying = ref(false);
+const retry = async () => {
+  retrying.value = true;
+  try {
+    const res = await fetch('/api/phone-setup/records/retry', { method: 'POST', credentials: 'include' });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.success) progress.value = d as RecordsProgress;
+  } finally {
+    retrying.value = false;
+  }
+};
+
+// ── S7 ──
+const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+const medsRef = ref<HTMLElement | null>(null);
+const summaryHtml = computed(() => {
+  const text = progress.value?.draft || '';
+  const parts = splitMedsSection(text);
+  if (!parts.found) return { before: md.render(text), meds: '', after: '' };
+  const body = parts.rows.length ? parts.rows.map((r) => `- ${r}`).join('\n') : (parts.note || 'None');
+  return { before: md.render(parts.before), meds: md.render(`${parts.heading}\n\n${body}`), after: md.render(parts.after) };
+});
+const wrong = ref(false);
+const verifying = ref(false);
+const verifyError = ref('');
+const verify = async () => {
+  const summary = progress.value?.draft;
+  if (!summary) return;
+  verifying.value = true;
+  verifyError.value = '';
+  try {
+    // A verified save: it also verifies the medications in it and makes the
+    // privacy-filtered copy requesters read (server/index.js).
+    const res = await fetch('/api/patient-summary', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: props.userId, summary, verified: true })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.success) throw new Error();
+    // The folder's summary PDFs catch up when a computer has the folder.
+    await noteFolderCatchUp(props.userId, 'summary', 'no-folder');
+    emit('verified');
+  } catch {
+    verifyError.value = "Your summary couldn't be saved. Try again.";
+  } finally {
+    verifying.value = false;
+  }
+};
+</script>
+
+<style src="./phone-screens.css"></style>
+
+<style scoped>
+.pr-center { display: flex; justify-content: center; padding-top: 20vh; }
+.pr-file { display: none; }
+.pr-upload { transition: background 0.2s; }
+.pr-stages { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 16px; }
+.pr-stage { display: flex; gap: 14px; align-items: flex-start; }
+.pr-mark {
+  flex: 0 0 26px; height: 26px; border-radius: 50%; border: 2px solid #c8c8c8;
+  display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; color: #fff;
+}
+.pr-mark--running, .pr-mark--waiting { border-color: transparent; }
+.pr-mark--done { background: #111; border-color: #111; }
+.pr-mark--error { background: #b00020; border-color: #b00020; }
+.pr-mark--skipped { border-style: dashed; }
+.pr-stage-text { display: flex; flex-direction: column; padding-top: 2px; }
+.pr-stage-name { font-size: 17px; color: #111; }
+.pr-stage-line { font-size: 14px; color: #666; overflow-wrap: anywhere; }
+.pr-long .pw-body { padding-top: 2vh; }
+.pr-summary { font-size: 16px; line-height: 1.45; color: #222; overflow-wrap: anywhere; }
+.pr-summary :deep(p) { margin: 0 0 10px; }
+.pr-summary :deep(ul) { margin: 0 0 10px; padding-left: 20px; }
+.pr-meds { background: #fff6cc; border-radius: 12px; padding: 12px 14px 2px; margin: 4px -6px 12px; scroll-margin-top: 16px; }
+.pr-actions {
+  position: sticky; bottom: 0; background: #fff; display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 0 max(8px, env(safe-area-inset-bottom));
+}
+.pr-inline { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+</style>
