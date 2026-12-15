@@ -13,7 +13,7 @@ import { serve } from '../helpers/serve.js';
 import setupGnapRoutes from '../../server/routes/gnap.js';
 import {
   checkDraft, draftAccess, draftWords, draftByKeywords, periodFromWords, buildDraftMessages, replyObject, createDrafter,
-  DATATYPE_HINTS, MAX_WORDS
+  afterWake, wholePictureDraft, DATATYPE_HINTS, MAX_WORDS
 } from '../../server/gnap/draft.js';
 import { DO_INFERENCE_URL } from '../../server/gnap/answers.js';
 import { DEFAULT_PRIMARY_MODEL_ID } from '../../server/utils/primary-models.js';
@@ -166,6 +166,32 @@ describe('with a model', () => {
   });
 });
 
+describe('words put to MAIA (v0.21)', () => {
+  it('start with MAIA\'s name as a speech service writes it, and go on after it', () => {
+    expect(afterWake('MAIA, what else should I be asking about?')).toBe('what else should I be asking about?');
+    expect(afterWake('Hey Maya. Her allergies?')).toBe('Her allergies?');
+    expect(afterWake('Maia what was her A1c')).toBe('what was her A1c');
+    expect(afterWake('Maya.')).toBe('');
+    for (const s of ["Maya's labs from June", 'Mayan ruins', 'Mia, come here', 'What else should I ask?', 'Ask MAIA about it']) expect(afterWake(s)).toBeNull();
+  });
+
+  it('are a question of the whole picture when they name no category', async () => {
+    expect(wholePictureDraft('What else should I be asking about?', { today: TODAY })).toEqual({ action: 'ask', datatypes: ['patient-summary'], question: 'What else should I be asking about?' });
+    const draft = createDrafter({ getKey: () => 'k', fetchImpl: async () => reply('{"request": false}'), now: () => NOW });
+    // Not put to MAIA: the model's reading stands.
+    expect(await draft({ text: 'What else should I be asking about?' })).toMatchObject({ ok: false, reason: 'not-a-request' });
+    // Put to MAIA: never "not a request". MAIA's name itself is not part of the question.
+    expect(await draft({ text: 'MAIA, what else should I be asking about?', toMaia: true })).toEqual({
+      ok: true, by: 'whole-picture', words: 'an answer from Patient Summary',
+      draft: { action: 'ask', datatypes: ['patient-summary'], question: 'what else should I be asking about?' }
+    });
+    // A category it names still decides.
+    const keywords = createDrafter({ now: () => NOW });
+    expect(await keywords({ text: 'Maya, her last TSH?', toMaia: true })).toMatchObject({ by: 'keywords', draft: { datatypes: ['lab-results'], question: 'her last TSH?' } });
+    expect(await keywords({ text: 'Maya.', toMaia: true })).toEqual({ ok: false, reason: 'unclear' });
+  });
+});
+
 describe('how soon a waiting requester asks again', () => {
   it('every 5 seconds for two minutes, every 15 for three more, then a minute doubling to an hour', () => {
     expect([0, 1, 23].map(nextWait)).toEqual([5, 5, 5]);
@@ -240,6 +266,13 @@ describe.each(EDITIONS)('the drafting endpoint, edition "%s"', (edition) => {
 
   it('says so when the words ask for nothing it can name', async () => {
     expect((await post({ text: 'Nice to see you again.' })).body).toEqual({ draft: null, reason: 'unclear' });
+  });
+
+  it('asks the whole picture when the requester chose Ask MAIA (v0.21)', async () => {
+    const r = await post({ text: 'What else should I be asking about?', toMaia: true });
+    expect(r.body).toEqual({ draft: { action: 'ask', datatypes: ['patient-summary'], question: 'What else should I be asking about?' }, words: 'an answer from Patient Summary', by: 'whole-picture' });
+    expect(drafted.at(-1)).toEqual({ text: 'What else should I be asking about?', toMaia: true });
+    expect((await post({ text: 'What else should I be asking about?', toMaia: 'yes' })).body.draft).toBeNull();
   });
 
   it('refuses no words, too many words, and an address that is not a current one', async () => {

@@ -17,7 +17,7 @@ import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE_V2 } from '../../server/gnap/grants.js';
 import {
   newEncounter, startListening, stopListening, beat, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion,
-  encounterView, listeningOf, encounterIdFor, LISTEN_STALE_MS, SESSIONS_PER_DAY
+  encounterView, listeningOf, encounterIdFor, claimStatement, markSent, LISTEN_STALE_MS, SESSIONS_PER_DAY, WAKE_MS, CLAIM_MS
 } from '../../server/gnap/encounters.js';
 import { createSpeech, streamUrl, SPEECH_MODEL } from '../../server/speech.js';
 import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
@@ -117,6 +117,42 @@ describe('a conversation\'s statements', () => {
     expect(forPatient.statements.map((s) => Object.keys(s).sort())).toEqual(example.statements.map(() => ['at', 'by', 'id', 'speaker', 'text', 'voice']));
   });
 
+  it('know what was put to MAIA by name, and let one of the physician\'s phones take it to send (v0.21)', () => {
+    const e = enc();
+    const session = 'sess-aaaa1';
+    startListening(e, { by: 'physician', session, now: T0 });
+    const say = (text, voice, dt) => addStatements(e, [{ text, voice }], { session, now: T0 + dt });
+    say('How do you feel today?', 'A', 1000);
+    say('MAIA, what else should I be asking about?', 'A', 2000);
+    say('Maya.', 'A', 3000);
+    say('I feel fine.', 'B', 4000);
+    say('Allergies?', 'A', 6000); // the same voice, just after MAIA's name alone
+    say('Maya.', 'A', 10000);
+    say('Thanks.', 'A', 10000 + WAKE_MS + 1); // too long after
+    expect(e.statements.map((s) => [s.id, !!s.toMaia])).toEqual([
+      ['s1', false], ['s2', true], ['s3', false], ['s4', false], ['s5', true], ['s6', false], ['s7', false]
+    ]);
+    nameVoice(e, { session, voice: 'A', speaker: 'physician' });
+    // One word is drafted when it was put to MAIA; MAIA's name alone is not.
+    expect(e.statements.map((s) => needsDraft(s))).toEqual([true, true, false, false, true, false, false]);
+    expect(claimStatement(e, { id: 's2', by: 'phone-1', now: T0 + 20000 })).toEqual({ error: 'NOT_FOUND' }); // nothing drafted yet
+    setSuggestion(e, 's2', { ok: true, draft: { action: 'ask', datatypes: ['patient-summary'], question: 'what else should I be asking about?' }, words: 'an answer from Patient Summary', by: 'whole-picture' });
+    setSuggestion(e, 's1', { ok: false, reason: 'not-a-request' });
+    const view = encounterView(e, { side: 'physician', now: T0 + 20000 });
+    expect(view.statements[1]).toMatchObject({ toMaia: true, suggestion: { toMaia: true, datatypes: ['patient-summary'] } });
+    expect(encounterView(e, { side: 'patient', now: T0 + 20000 }).statements[1]).toMatchObject({ toMaia: true });
+    expect(encounterView(e, { side: 'patient', now: T0 + 20000 }).statements[1].suggestion).toBeUndefined();
+    // Only statements put to MAIA are taken, by one phone at a time, until it is sent.
+    expect(claimStatement(e, { id: 's1', by: 'phone-1', now: T0 + 20000 })).toEqual({ error: 'NOT_FOUND' });
+    expect(claimStatement(e, { id: 's2', by: 'phone-1', now: T0 + 20000 })).toEqual({ ok: true });
+    expect(claimStatement(e, { id: 's2', by: 'phone-2', now: T0 + 21000 })).toEqual({ error: 'CLAIMED' });
+    expect(claimStatement(e, { id: 's2', by: 'phone-1', now: T0 + 22000 })).toEqual({ ok: true });
+    expect(claimStatement(e, { id: 's2', by: 'phone-2', now: T0 + 22000 + CLAIM_MS })).toEqual({ ok: true });
+    markSent(e, 's2', 'asreq_gnap_x');
+    expect(claimStatement(e, { id: 's2', by: 'phone-2', now: T0 + 23000 + CLAIM_MS })).toEqual({ error: 'SENT' });
+    expect(claimStatement(e, { id: 's2', by: '', now: T0 })).toEqual({ error: 'SENT' });
+  });
+
   it('tell the phones which conversation changed', () => {
     const e = enc();
     expect(changeOf('maia_gnap', e)).toEqual({ userId: 'pat01', id: `encounter:${THREAD}`, subject: 'subj' });
@@ -139,7 +175,8 @@ describe('the speech service', () => {
     const u = new URL(s.url);
     expect(u.origin + u.pathname).toBe('wss://streaming.assemblyai.com/v3/ws');
     expect(Object.fromEntries(u.searchParams)).toMatchObject({
-      token: 'tok123', speech_model: SPEECH_MODEL, encoding: 'pcm_s16le', sample_rate: '16000', domain: 'medical-v1', speaker_labels: 'true'
+      token: 'tok123', speech_model: SPEECH_MODEL, encoding: 'pcm_s16le', sample_rate: '16000', domain: 'medical-v1', speaker_labels: 'true',
+      keyterms_prompt: '["MAIA"]'
     });
     expect(s.url).not.toContain('secret-key');
     expect(streamUrl('x')).toContain('inactivity_timeout=600');
@@ -162,7 +199,7 @@ describe('the speech service', () => {
 describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) => {
   const live = edition === 'personal-as';
   const AS_ID = 'e'.repeat(32);
-  let server, cloudant, clock, baseUrl, sessions, configured, drafted, routes;
+  let server, cloudant, clock, baseUrl, sessions, configured, drafted, toMaiaDrafts, routes;
   const patient = () => cloudant.db('maia_users').get('pat01');
 
   const webauthn = {
@@ -178,6 +215,7 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
     sessions = new Map();
     configured = true;
     drafted = [];
+    toMaiaDrafts = [];
     cloudant = watchWrites(new FakeCloudant());
     await cloudant.saveDocument('maia_users', {
       _id: 'pat01', userId: 'pat01', email: 'pat@example.com', emailVerified: true, asState: 'active', asId: AS_ID,
@@ -203,10 +241,12 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
     routes = setupEncounterRoutes(app, {
       cloudant,
       speech: { configured: () => configured, session: async () => ({ url: 'wss://streaming.assemblyai.com/v3/ws?token=t', sampleRate: 16000, maxSeconds: 3600, provider: 'AssemblyAI' }) },
-      drafter: async ({ text }) => {
+      drafter: async ({ text, toMaia }) => {
         drafted.push(text);
-        return /A1c|potassium/i.test(text)
-          ? { ok: true, draft: { action: 'ask', datatypes: ['lab-results'], question: text }, words: 'Lab Results', by: 'model' }
+        if (toMaia) toMaiaDrafts.push(text);
+        if (/A1c|potassium/i.test(text)) return { ok: true, draft: { action: 'ask', datatypes: ['lab-results'], question: text }, words: 'Lab Results', by: 'model' };
+        return toMaia
+          ? { ok: true, draft: { action: 'ask', datatypes: ['patient-summary'], question: text.replace(/^MAIA,\s*/, '') }, words: 'an answer from Patient Summary', by: 'whole-picture' }
           : { ok: false, reason: 'not-a-request' };
       },
       log: () => {}
@@ -364,6 +404,29 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
       await asPatient(request(server).post(`/api/invitations/${invitationId}/withdraw`)).send({ userId: 'pat01' });
       expect((await theirs('lee', THREAD, 'beat', { session })).status).toBe(404);
       expect((await request(server).get(`/gnap/clinician/patients/${AS_ID}/encounters`).set('x-test-session', 'lee')).status).toBe(404);
+    });
+
+    it('sends what they said to MAIA by name from one of their phones, without a tap (v0.21)', async () => {
+      await turnOn();
+      const { phone, instanceId } = await invited();
+      const { session } = (await theirs('lee', THREAD, 'listen')).body;
+      await theirs('lee', THREAD, 'said', { session, items: [{ text: 'MAIA, what else should I be asking about?', voice: 'A' }, { text: 'How do you feel today?', voice: 'A' }] });
+      await theirs('lee', THREAD, 'voice', { session, voice: 'A', speaker: 'physician' });
+      await routes.settled();
+      expect(toMaiaDrafts).toEqual(['MAIA, what else should I be asking about?']);
+      const [s1, s2] = (await theirList('lee')).encounters[0].statements;
+      expect(s1).toMatchObject({ toMaia: true, suggestion: { toMaia: true, datatypes: ['patient-summary'], by: 'whole-picture' } });
+      expect(s2.toMaia).toBeUndefined();
+      // Two of their phones see it: the first takes it, the second is told it is taken.
+      expect((await theirs('lee', THREAD, 'claim', { statement: 's1', by: 'phone-a' })).body).toEqual({ success: true });
+      expect((await theirs('lee', THREAD, 'claim', { statement: 's1', by: 'phone-b' })).body.error).toBe('CLAIMED');
+      expect((await theirs('lee', THREAD, 'claim', { statement: 's2', by: 'phone-a' })).status).toBe(404);
+      const access = { type: ACCESS_TYPE_V2, actions: ['ask'], datatypes: ['patient-summary'], purpose: 'clinical', question: 'what else should I be asking about?' };
+      const sent = await signed(phone, null, 'POST', `/gnap/as/${AS_ID}`, { access_token: { access: [access] }, client: instanceId, maia_thread: THREAD, maia_spoken: 's1' });
+      expect(sent.status).toBe(200);
+      expect((await theirs('lee', THREAD, 'claim', { statement: 's1', by: 'phone-b' })).body.error).toBe('SENT');
+      // The patient's phone shows it was said to MAIA.
+      expect((await list()).encounters[0].statements[0]).toMatchObject({ toMaia: true, sent: expect.stringMatching(/^asreq_gnap_/) });
     });
 
     it('listens only where the patient turned listening on', async () => {

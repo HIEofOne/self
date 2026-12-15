@@ -52,6 +52,18 @@ describe('evaluator: confirmed cards and the AS state', () => {
     });
   }
 
+  it('with preferUnfiltered, a rule that shares real names decides over an earlier filtered one; without it, the first allow (v0.21)', () => {
+    const filtered = card('f1', 'allow', { confirmedAt: CONFIRMED });
+    const real = card('r1', 'allow', { confirmedAt: CONFIRMED, elements: { ...filtered.elements, filtered: false } });
+    expect(evaluatePolicies([filtered, real], REQ).decidedBy.id).toBe('f1');
+    expect(evaluatePolicies([filtered, real], REQ, { preferUnfiltered: true }).decidedBy.id).toBe('r1');
+    // A deny still decides first, and a real-names rule that doesn't match doesn't.
+    const deny = card('d2', 'deny', { confirmedAt: CONFIRMED });
+    expect(evaluatePolicies([deny, filtered, real], REQ, { preferUnfiltered: true }).outcome).toBe('deny');
+    const other = card('r2', 'allow', { confirmedAt: CONFIRMED, elements: { ...filtered.elements, filtered: false, purpose: 'research' } });
+    expect(evaluatePolicies([filtered, other], REQ, { preferUnfiltered: true }).decidedBy.id).toBe('f1');
+  });
+
   it('reports why nothing was decided when sharing is off', () => {
     expect(evaluatePolicies([allowConfirmed], REQ, { asState: 'paused' }).reason).toBe('sharing-off');
     expect(evaluate([allowConfirmed], REQ, { asState: 'setup' }).reason).toBe('sharing-off');
@@ -59,10 +71,10 @@ describe('evaluator: confirmed cards and the AS state', () => {
 
   it('evaluationOptionsFor: full keeps today; personal-as needs confirmation and starts in setup', () => {
     setEditionForTests('full');
-    expect(evaluationOptionsFor({})).toEqual({ requireConfirmed: false, asState: 'active' });
+    expect(evaluationOptionsFor({})).toEqual({ requireConfirmed: false, preferUnfiltered: false, asState: 'active' });
     expect(evaluationOptionsFor({ asState: 'paused' }).asState).toBe('active');
     setEditionForTests('personal-as');
-    expect(evaluationOptionsFor({})).toEqual({ requireConfirmed: true, asState: 'setup' });
+    expect(evaluationOptionsFor({})).toEqual({ requireConfirmed: true, preferUnfiltered: true, asState: 'setup' });
     expect(asStateOf({ asState: 'paused' })).toBe('paused');
     expect(asStateOf({ asState: 'bogus' })).toBe('setup');
   });

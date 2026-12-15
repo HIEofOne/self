@@ -27,13 +27,17 @@ const LEGACY_TOKEN_URL = 'https://streaming.assemblyai.com/v3/token';
 
 export const speechKey = () => String(process.env.ASSEMBLYAI_API_KEY || '').trim();
 
-/** The address a phone opens with its token: PCM at 16 kHz, medical vocabulary, voices told apart. */
+/** Words the speech service should expect: MAIA's name, so "MAIA, …" is written as said (spec §4.4, v0.21). */
+export const KEYTERMS = Object.freeze(['MAIA']);
+
+/** The address a phone opens with its token: PCM at 16 kHz, medical vocabulary, MAIA's name, voices told apart. */
 export const streamUrl = (token) => {
   const p = new URLSearchParams({
     speech_model: SPEECH_MODEL,
     encoding: 'pcm_s16le',
     sample_rate: String(SAMPLE_RATE),
     domain: 'medical-v1',
+    keyterms_prompt: JSON.stringify(KEYTERMS),
     speaker_labels: 'true',
     max_speakers: String(MAX_SPEAKERS),
     inactivity_timeout: String(QUIET_SECONDS),

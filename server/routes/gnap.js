@@ -748,7 +748,8 @@ export default function setupGnapRoutes(app, {
       if (draftLimited(req.ip || 'unknown')) throw new GnapError('too_many_attempts', 'Too many requests', 429);
       const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
       if (!text || text.length > MAX_WORDS) throw new GnapError('invalid_request', `text must be 1 to ${MAX_WORDS} characters`);
-      const d = await drafter({ text });
+      // toMaia: the requester chose Ask MAIA, so a question that names no category is asked of the whole picture (draft.js).
+      const d = await drafter({ text, toMaia: req.body?.toMaia === true });
       log('gnap_draft', { drafted: !!d.ok, by: d.by || null, model: d.model || null });
       res.set('Cache-Control', 'no-store');
       return res.json(d.ok ? { draft: d.draft, words: d.words, by: d.by } : { draft: null, reason: d.reason });

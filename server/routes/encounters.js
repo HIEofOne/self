@@ -2,7 +2,7 @@
  * Listening in an encounter (Documentation/Blinded_Notary_Spec.md §4.4): the patient's phone or their invited physician's phone streams the room's audio to the speech service with a token from here, sends back each finished statement, and has each voice named once; what the physician says is drafted into a request they can send with one tap.
  *
  *   GET    /api/user-groups/encounters                        the patient's phone (and the Mobile Preview's two)
- *   POST   /api/user-groups/encounters/:thread/:op            listen | beat | said | voice | stop
+ *   POST   /api/user-groups/encounters/:thread/:op            listen | beat | said | voice | stop | claim
  *   DELETE /api/user-groups/encounters/:thread                the patient deletes what was said
  *   GET    /gnap/clinician/patients/:asId/encounters          the invited physician's phone: their own conversations only
  *   POST   /gnap/clinician/patients/:asId/encounters/:thread/:op
@@ -19,14 +19,14 @@ import { clinicianOfSession, clinicianStanding } from '../gnap/invitations.js';
 import {
   BEAT_MS, SESSIONS_PER_DAY,
   newEncounter, loadEncounter, changeEncounter, listEncounters, deleteEncounter, encounterView,
-  startListening, beat, stopListening, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion
+  startListening, beat, stopListening, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion, claimStatement
 } from '../gnap/encounters.js';
 import { SPEECH_PROVIDER } from '../speech.js';
 
 const USERS_DB = 'maia_users';
 const AS_REQUESTS_DB = 'maia_as_requests';
 export const FEATURE = 'encounter-listening';
-const OPS = new Set(['listen', 'beat', 'said', 'voice', 'stop']);
+const OPS = new Set(['listen', 'beat', 'said', 'voice', 'stop', 'claim']);
 
 export default function setupEncounterRoutes(app, { cloudant, speech, drafter = null, log = (m) => console.warn(m) }) {
   const getUser = (userId) => cloudant.getDocument(USERS_DB, userId).catch(() => null);
@@ -47,7 +47,8 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
     for (const s of statements.filter(needsDraft)) {
       const job = (chains.get(key) || Promise.resolve()).then(async () => {
         try {
-          const result = await drafter({ text: s.text });
+          // Put to MAIA (its name first): a question that names no category is asked of the whole picture (draft.js).
+          const result = await drafter({ text: s.text, toMaia: !!s.toMaia });
           await changeEncounter(cloudant, userId, thread, (d) => setSuggestion(d, s.id, result));
         } catch (e) { log(`[encounters] draft failed: ${e?.message || e}`); }
       });
@@ -69,7 +70,7 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
     if (!isThreadId(thread) || !OPS.has(op)) return fail(res, 400, 'INVALID_REQUEST');
     const existing = await loadEncounter(cloudant, userId, thread);
     if (existing && !who.mayUse(existing)) return fail(res, 404, 'NOT_FOUND');
-    if (op !== 'stop' && !isFeatureEnabled(FEATURE, userDoc)) return fail(res, 403, 'LISTENING_OFF');
+    if (op !== 'stop' && op !== 'claim' && !isFeatureEnabled(FEATURE, userDoc)) return fail(res, 403, 'LISTENING_OFF');
 
     if (op === 'listen') {
       if (!speech?.configured?.()) return fail(res, 503, 'SPEECH_NOT_CONFIGURED');
@@ -96,6 +97,8 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
       if (op === 'beat') return beat(d, { session, now });
       if (op === 'stop') return stopListening(d, { session, now });
       if (op === 'said') return addStatements(d, body.items, { session, now });
+      // claim: the physician's phone takes a statement put to MAIA, to send it once (any of their phones, not only the listening one)
+      if (op === 'claim') return claimStatement(d, { id: String(body.statement || ''), by: body.by, now });
       // voice: a whole voice from the listening phone, or one statement from either phone
       return body.statement ? nameStatement(d, { id: String(body.statement), speaker: body.speaker, now })
         : nameVoice(d, { session, voice: body.voice, speaker: body.speaker, now });
@@ -103,6 +106,7 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
     if (out?.error === 'NOT_LISTENING') return fail(res, 409, out.error);
     if (out?.error === 'NOT_FOUND') return fail(res, 404, out.error);
     if (out?.error === 'FULL') return fail(res, 413, out.error);
+    if (out?.error === 'CLAIMED' || out?.error === 'SENT') return fail(res, 409, out.error);
     if (out?.error) return fail(res, 400, out.error);
     const changed = op === 'said' ? out.added : op === 'voice' ? out.changed : [];
     draftFrom(userId, thread, changed);

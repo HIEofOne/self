@@ -226,6 +226,17 @@ describe('real names or made-up ones', () => {
     expect(answerForm(patientDoc({ sharingPolicies: [unfiltered(invited)], asState: 'paused' }), grant(invited))).toBe('identified');
   });
 
+  it('an invited guest\'s real-names rule decides over an older privacy-filtered rule for anyone (v0.21)', () => {
+    setEditionForTests('personal-as');
+    const invited = 'verified-by-me';
+    const older = card('old', 'allow', { categories: ['conditions', 'lab-results'] });
+    const theirs = card('theirs', 'allow', { filtered: false, signature: invited, categories: ['conditions', 'lab-results'] });
+    const doc = patientDoc({ sharingPolicies: [older, theirs], asState: 'active' });
+    expect(answerForm(doc, grant(invited))).toBe('identified');
+    // Anyone else still gets made-up names under the older rule.
+    expect(answerForm(doc, grant('verified-email'))).toBe('pseudonymized');
+  });
+
   it('an older request is always made-up names', () => {
     const v1 = { type: ACCESS_TYPE, actions: ['read'], datatypes: ['patient-summary'], purpose: 'clinical' };
     expect(answerForm(patientDoc(), grant('verified-by-me', v1, { by: 'patient' }))).toBe('pseudonymized');
