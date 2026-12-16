@@ -549,7 +549,7 @@
           </q-banner>
           <AdminUsers v-if="showAdminPage" />
           <!-- A phone (or /m): the patient's side of the encounter at full screen (step 4). -->
-          <PatientPhone v-else-if="phoneScreen && user" :user-id="user.userId" @full-app="openFullApp" />
+          <PatientPhone v-else-if="phoneScreen && user" :user-id="user.userId" @full-app="openFullApp" @sign-out="handleSignOut()" />
           <ChatInterface
             v-else
             ref="chatInterfaceRef"

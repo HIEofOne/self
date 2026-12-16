@@ -88,6 +88,16 @@ export const draftWords = (draft) => requestWords({ datatypes: draft.datatypes, 
  * "Mia" is left out: it is a common name, and said differently.
  */
 export const WAKE_RE = /^\s*(?:(?:hey|hi|ok|okay|so)[\s,]+)?(?:maia|maya|maiya|mya|myah|mayah)\b(?!['’])[\s,.!?:;—-]*/i;
+// How the speech service spells MAIA's name, even when told the word (speech.js KEYTERMS).
+const NAME_SPELLINGS = '(?:maia|maya|maiya|mya|myah|mayah)';
+const LEAD_NAME = new RegExp(`^(\\s*(?:(?:hey|hi|ok|okay|so)[\\s,]+)?)${NAME_SPELLINGS}\\b(?!['’])`, 'i');
+const ASKED_NAME = new RegExp(`\\b((?:ask|asking|asked|tell|thanks|thank you)[\\s,]+)${NAME_SPELLINGS}\\b(?!['’])`, 'gi');
+/**
+ * MAIA's name as MAIA writes it: "Maya, what was my last blood pressure?"
+ * is kept as "MAIA, what was…". Only where the words are put to MAIA (at
+ * the start, or after "ask"/"tell"), so a person called Maya keeps her name.
+ */
+export const spellMaia = (text) => String(text || '').replace(LEAD_NAME, '$1MAIA').replace(ASKED_NAME, '$1MAIA');
 /** The words after MAIA's name, or null when they don't start with it. "" when the name is all there is. */
 export const afterWake = (text) => {
   const s = String(text || '');

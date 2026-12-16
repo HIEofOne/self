@@ -214,6 +214,18 @@ const onPageLink = (e: MouseEvent) => {
 const wrong = ref(false);
 const verifying = ref(false);
 const verifyError = ref('');
+/** Sharing on, through the same switch as the full MAIA's (POST /api/as-state, audited); a failure leaves it off and says nothing. */
+const turnSharingOn = async () => {
+  for (let i = 0; i < 2; i += 1) {
+    try {
+      const r = await fetch(`/api/as-state?userId=${encodeURIComponent(props.userId)}`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: props.userId, state: 'active' })
+      });
+      if (r.ok) return;
+    } catch { /* tried once more */ }
+  }
+};
 const verify = async () => {
   const summary = progress.value?.draft;
   if (!summary) return;
@@ -230,6 +242,10 @@ const verify = async () => {
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.success) throw new Error();
+    // Verify turns sharing on (Phone_First_Setup.md §6.5, D14): the rules the
+    // patient makes from the phone then decide requests without a tap. A new
+    // MAIA has no rules yet, so nothing is shared until they make one.
+    await turnSharingOn();
     // The folder's summary PDFs catch up when a computer has the folder.
     await noteFolderCatchUp(props.userId, 'summary', 'no-folder');
     emit('verified');

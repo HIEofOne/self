@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.14 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D13 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.15 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -287,6 +287,9 @@ meds step does, scrolled to and highlighted. **Verify** is one new call that
 does both of today's steps: verifies those medications, saves the draft as
 the Patient Summary and verifies it, which also makes the privacy-filtered
 copy that requesters without real names read (and so avoids issue 84).
+**Verify** also turns sharing on (D14, v0.15): before, a MAIA set up on a
+phone never did, so even a guest who may ask anything waited for the
+patient on every request.
 
 ### 6.6 The QR code is the request address
 The QR code, on S9 and on the card, is `https://<host>/r/<asId>`, the
@@ -561,6 +564,9 @@ sheet of its own, opaque, like an iPhone menu:
   conversation opens.
 - **Send an invitation link**: today's form, with *Ask for their email*
   unticked, and **Share**.
+- The in-person QR, the link and the card each open over a blank screen
+  (v0.15), not over the conversation on screen, which may be another
+  guest's.
 - **Your MAIA card**: the labelled request address (S9), "Anyone can scan
   this. They verify an email unless they're with you", with **Add to Photos
   and Wallet**. After it: "Choose Save Image, which puts it in Photos. Then
@@ -575,7 +581,13 @@ code on your phone. They may ask anything, and see real names." The header
 names them, with how they came in (*Joined in person*, *You let them in ·
 in person*, *You invited them*, and the email when there is one), and
 they're in *Your guests*. Their first question or message replaces that
-page with their conversation. The doctor's first screen isn't empty
+page with their conversation. (v0.15) When the guest came in person (the
+in-person QR, or *Let them in*), a box over it asks **Activate listening**;
+the patient's tap opens the microphone there, and turns listening on first
+if it isn't yet, naming where the audio goes (spec §4.4). The guest's phone
+follows that conversation from the start, before either has written: the
+invitation names them. A link may be used from anywhere, so it isn't
+offered then. The doctor's first screen isn't empty
 either: "You're connected to <patient>'s MAIA. Ask about their records;
 <patient> sees what you ask and what MAIA answers", with three example
 questions, as on *My MAIA*.
@@ -762,6 +774,11 @@ Decided 2026-12-15 (visitors, §6.10):
   something (v0.13; designed as "after the first answer"), to come back
   later or from another device.
 
+Decided 2026-12-15 (after trying 2.1.9):
+
+- **D14 Verify turns sharing on** for a MAIA set up on a phone (§6.5), so
+  the patient's rules, and a guest's "may ask anything", apply at once.
+
 ## 9. Open issues
 
 1. The exact Health app path to Export PDF on the iOS versions we support.
@@ -836,6 +853,12 @@ Decided 2026-12-15 (visitors, §6.10):
     many guests on a real iPhone.
 
 ## Change log
+- v0.15 (2026-12-15): D14, sharing on at Verify (§6.5); the in-person QR,
+  the link and the card over a blank screen, and **Activate listening**
+  when a guest comes in person (§6.10). In an encounter (spec v0.22): only
+  the patient's phone listens; both phones name each new voice, and its
+  words wait until then; MAIA spelled as MAIA; four spoken commands,
+  confirmed on the speaker's phone.
 - v0.14 (2026-12-15): the doctor's record, part built (§6.7): **+** on the
   doctor's phone saves a PDF of their conversations with the patient and
   the pages cited to them, to Files on an iPhone.

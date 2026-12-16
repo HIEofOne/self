@@ -3,7 +3,7 @@
     <div v-if="stage === 'loading'" class="cp__center"><q-spinner size="28px" color="primary" /></div>
 
     <!-- One patient: the physician's phone, full screen -->
-    <MobilePreview v-else-if="stage === 'patient'" :clinician-as-id="asId" />
+    <MobilePreview v-else-if="stage === 'patient'" :clinician-as-id="asId" @sign-out="signOut" />
 
     <div v-else class="cp__page">
       <div class="cp__card">

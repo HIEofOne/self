@@ -16,10 +16,11 @@ import { isFeatureEnabled } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { isThreadId } from '../gnap/grants.js';
 import { clinicianOfSession, clinicianStanding } from '../gnap/invitations.js';
+import { getDoc } from '../gnap/store.js';
 import {
   BEAT_MS, SESSIONS_PER_DAY,
   newEncounter, loadEncounter, changeEncounter, listEncounters, deleteEncounter, encounterView,
-  startListening, beat, stopListening, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion, claimStatement
+  startListening, beat, stopListening, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion, claimStatement, stopByCommand
 } from '../gnap/encounters.js';
 import { SPEECH_PROVIDER } from '../speech.js';
 
@@ -95,11 +96,12 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
     const session = String(body.session || '');
     const { out } = await changeEncounter(cloudant, userId, thread, (d) => {
       if (op === 'beat') return beat(d, { session, now });
-      if (op === 'stop') return stopListening(d, { session, now });
+      // stop: the listening phone stops itself, or the other phone confirms "stop listening" that its person said
+      if (op === 'stop') return body.statement ? stopByCommand(d, { id: String(body.statement), side, now }) : stopListening(d, { session, now });
       if (op === 'said') return addStatements(d, body.items, { session, now });
-      // claim: the physician's phone takes a statement put to MAIA, to send it once (any of their phones, not only the listening one)
-      if (op === 'claim') return claimStatement(d, { id: String(body.statement || ''), by: body.by, now });
-      // voice: a whole voice from the listening phone, or one statement from either phone
+      // claim: a phone takes its own person's statement put to MAIA, to send or ask it once (any of their phones, not only the listening one)
+      if (op === 'claim') return claimStatement(d, { id: String(body.statement || ''), by: body.by, side, now });
+      // voice: one of a voice's statements names the whole voice, from either phone (or, from the listening phone, the voice itself)
       return body.statement ? nameStatement(d, { id: String(body.statement), speaker: body.speaker, now })
         : nameVoice(d, { session, voice: body.voice, speaker: body.speaker, now });
     });
@@ -141,14 +143,21 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
     try {
       const userDoc = await getUser(userId);
       if (!userDoc) return fail(res, 404, 'NOT_FOUND');
-      // The patient may listen in any of their conversations; the physician's name comes from the request it is with.
+      // The patient may listen in any of their conversations; the physician's name comes from the request it is with,
+      // or, for a guest who just arrived and hasn't written yet, from their invitation (Activate listening, v0.22).
       const who = {
         mayUse: () => true,
         create: async (thread) => {
           const rowId = String(req.body?.row || '');
           const row = rowId.startsWith('asreq_') ? await cloudant.getDocument(AS_REQUESTS_DB, rowId).catch(() => null) : null;
           const mine = row && row.type === 'as_request' && row.userId === userId ? row : null;
-          return newEncounter({ userId, thread, subject: mine?.invitee || null, physicianName: mine?.requester?.name || '' });
+          const invId = String(req.body?.invitation || '');
+          const inv = !mine && invId.startsWith('inv_') ? await getDoc(cloudant, invId) : null;
+          const guest = inv && inv.type === 'gnap_invitation' && inv.userId === userId && inv.subject && !inv.withdrawnAt ? inv : null;
+          return newEncounter({
+            userId, thread, subject: mine?.invitee || guest?.subject || null,
+            physicianName: mine?.requester?.name || guest?.redeemerName || guest?.name || ''
+          });
         }
       };
       await step(req, res, { userId, userDoc, side: 'patient', thread: req.params.thread, op: req.params.op, who });
