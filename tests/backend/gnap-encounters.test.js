@@ -17,7 +17,8 @@ import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE_V2 } from '../../server/gnap/grants.js';
 import {
   newEncounter, startListening, stopListening, beat, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion,
-  encounterView, listeningOf, encounterIdFor, claimStatement, markSent, LISTEN_STALE_MS, SESSIONS_PER_DAY, WAKE_MS, CLAIM_MS
+  encounterView, listeningOf, encounterIdFor, claimStatement, markSent, LISTEN_STALE_MS, SESSIONS_PER_DAY, WAKE_MS, CLAIM_MS,
+  commandOf, stopByCommand
 } from '../../server/gnap/encounters.js';
 import { createSpeech, streamUrl, SPEECH_MODEL } from '../../server/speech.js';
 import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
@@ -151,6 +152,71 @@ describe('a conversation\'s statements', () => {
     markSent(e, 's2', 'asreq_gnap_x');
     expect(claimStatement(e, { id: 's2', by: 'phone-2', now: T0 + 23000 + CLAIM_MS })).toEqual({ error: 'SENT' });
     expect(claimStatement(e, { id: 's2', by: '', now: T0 })).toEqual({ error: 'SENT' });
+  });
+
+  it('wait for a name, which either phone gives from any of the voice\'s statements (v0.22)', () => {
+    const e = enc();
+    const session = 'sess-aaaa1';
+    startListening(e, { by: 'patient', session, now: T0 });
+    addStatements(e, [{ text: 'How have you been?', voice: 'A' }, { text: 'Better, thanks.', voice: 'B' }, { text: 'Any dizziness?', voice: 'A' }, { text: 'Hm.', voice: 'UNKNOWN' }], { session, now: T0 + 1 });
+    const before = encounterView(e, { side: 'physician', now: T0 + 2 });
+    expect(before.statements.map((s) => [s.id, !!s.nameMe, s.more ?? null, !!s.held])).toEqual([
+      ['s1', true, 1, false], ['s2', true, 0, false], ['s3', false, null, true], ['s4', true, null, false]
+    ]);
+    // The patient's phone is asked the same: either phone may answer.
+    expect(encounterView(e, { side: 'patient', now: T0 + 2 }).statements.map((s) => !!s.nameMe)).toEqual([true, true, false, true]);
+    // Named from one statement, as the phone not listening does: the whole voice, and what it says next.
+    expect(nameStatement(e, { id: 's1', speaker: 'physician' }).changed.map((s) => s.id)).toEqual(['s1', 's3']);
+    expect(addStatements(e, [{ text: 'And your sleep?', voice: 'A' }], { session, now: T0 + 3 }).added[0].speaker).toBe('physician');
+    expect(needsDraft(e.statements[0])).toBe(true);
+    expect(encounterView(e, { side: 'physician', now: T0 + 4 }).statements.filter((s) => s.nameMe || s.held).map((s) => s.id)).toEqual(['s2', 's4']);
+    // A voice from a session that ended is still named from its statements; nothing is remembered for later.
+    stopListening(e, { session });
+    expect(nameStatement(e, { id: 's2', speaker: 'patient' }).changed.map((s) => s.id)).toEqual(['s2']);
+    expect(e.voices).toEqual({});
+  });
+
+  it('write MAIA\'s name as MAIA, and take a short command for a command, never for words to MAIA (v0.22)', () => {
+    const e = enc();
+    const session = 'sess-aaaa1';
+    startListening(e, { by: 'patient', session, now: T0 });
+    const { added } = addStatements(e, [
+      { text: 'Maya, what was my last blood pressure?', voice: 'A' },
+      { text: 'My daughter Maya drove me.', voice: 'A' },
+      { text: 'Maya, sign out.', voice: 'B' },
+      { text: 'Stop listening.', voice: 'A' },
+      { text: 'I need to sign out of the portal later.', voice: 'B' }
+    ], { session, now: T0 + 1 });
+    expect(added.map((s) => [s.text, !!s.toMaia, s.command || null])).toEqual([
+      ['MAIA, what was my last blood pressure?', true, null],
+      ['My daughter Maya drove me.', false, null],
+      ['MAIA, sign out.', false, 'sign-out'],
+      ['Stop listening.', false, 'stop-listening'],
+      ['I need to sign out of the portal later.', false, null]
+    ]);
+    nameVoice(e, { session, voice: 'B', speaker: 'physician' });
+    expect(needsDraft(e.statements[2])).toBe(false); // a command is never drafted
+    expect(encounterView(e, { side: 'patient', now: T0 + 2 }).statements[2]).toMatchObject({ command: 'sign-out' });
+    expect(['Log me out please', 'OK, new conversation.', 'MAIA, save the patient record to my files', 'Pause the recording', 'What was her last A1c?', 'Save the date for the colonoscopy']
+      .map(commandOf)).toEqual(['sign-out', 'new-conversation', 'save-record', 'stop-listening', null, null]);
+  });
+
+  it('let the patient\'s own phone take what they put to MAIA, and stop the listening phone when the other person says so (v0.22)', () => {
+    const e = enc();
+    const session = 'sess-aaaa1';
+    startListening(e, { by: 'patient', session, now: T0 });
+    addStatements(e, [{ text: 'MAIA, what was my last blood pressure?', voice: 'A' }, { text: 'Stop listening.', voice: 'B' }], { session, now: T0 + 1 });
+    nameVoice(e, { session, voice: 'A', speaker: 'patient' });
+    nameVoice(e, { session, voice: 'B', speaker: 'physician' });
+    expect(claimStatement(e, { id: 's1', by: 'phone-1', side: 'physician', now: T0 + 2 })).toEqual({ error: 'NOT_FOUND' });
+    expect(claimStatement(e, { id: 's1', by: 'phone-1', side: 'patient', now: T0 + 2 })).toEqual({ ok: true });
+    expect(claimStatement(e, { id: 's1', by: 'phone-2', side: 'patient', now: T0 + 3 })).toEqual({ error: 'CLAIMED' });
+    // Only the person who said "stop listening" confirms it, from their own phone.
+    expect(stopByCommand(e, { id: 's2', side: 'patient' })).toEqual({ error: 'NOT_FOUND' });
+    expect(stopByCommand(e, { id: 's1', side: 'patient' })).toEqual({ error: 'NOT_FOUND' });
+    expect(stopByCommand(e, { id: 's2', side: 'physician' })).toEqual({ ok: true });
+    expect(e.listening).toBeNull();
+    expect(e.voices).toEqual({});
   });
 
   it('tell the phones which conversation changed', () => {
@@ -427,6 +493,47 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
       expect((await theirs('lee', THREAD, 'claim', { statement: 's1', by: 'phone-b' })).body.error).toBe('SENT');
       // The patient's phone shows it was said to MAIA.
       expect((await list()).encounters[0].statements[0]).toMatchObject({ toMaia: true, sent: expect.stringMatching(/^asreq_gnap_/) });
+    });
+
+    it('names a voice from their phone while the patient\'s listens, and stops it when they say so (v0.22)', async () => {
+      await turnOn();
+      await invited();
+      // Their conversation; the patient's phone listens in it.
+      const first = (await theirs('lee', THREAD, 'listen')).body.session;
+      await theirs('lee', THREAD, 'stop', { session: first });
+      const { session } = (await step(THREAD, 'listen')).body;
+      await step(THREAD, 'said', { session, items: [{ text: 'What was her last A1c?', voice: 'A' }, { text: 'June, I think.', voice: 'B' }, { text: 'And her potassium?', voice: 'A' }] });
+      await routes.settled();
+      expect(drafted).toEqual([]); // nobody named yet: nothing is drafted
+      expect((await theirList('lee')).encounters[0].statements.map((s) => [s.id, !!s.nameMe, !!s.held])).toEqual([['s1', true, false], ['s2', true, false], ['s3', false, true]]);
+      // Their phone isn't listening, and names the voice from its first statement.
+      expect((await theirs('lee', THREAD, 'voice', { statement: 's1', speaker: 'physician' })).body).toEqual({ success: true });
+      await routes.settled();
+      expect(drafted).toEqual(['What was her last A1c?', 'And her potassium?']);
+      expect((await list()).encounters[0].statements.map((s) => s.speaker)).toEqual(['physician', null, 'physician']);
+      // They say "stop listening" and confirm it on their phone: the patient's phone is told to stop.
+      await step(THREAD, 'said', { session, items: [{ text: 'Stop listening, please.', voice: 'A' }] });
+      expect((await theirList('lee')).encounters[0].statements[3]).toMatchObject({ speaker: 'physician', command: 'stop-listening' });
+      expect((await theirs('lee', THREAD, 'stop', { statement: 's2' })).status).toBe(404); // not their command
+      expect((await theirs('lee', THREAD, 'stop', { statement: 's4' })).body).toEqual({ success: true });
+      expect((await list()).encounters[0].listening).toBeNull();
+      expect((await step(THREAD, 'beat', { session })).status).toBe(409);
+    });
+
+    it('is followed by a guest who just arrived, before either has written: their invitation names them (v0.22)', async () => {
+      await turnOn();
+      const { invitationId } = await invited();
+      await invited('kim', 'Dr. Kim Ito');
+      const ARRIVAL = 'arrival-0002-abcdef';
+      const { session } = (await step(ARRIVAL, 'listen', { invitation: invitationId })).body;
+      await step(ARRIVAL, 'said', { session, items: [{ text: 'Good to meet you.', voice: 'A' }] });
+      const theirsNow = (await theirList('lee')).encounters;
+      expect(theirsNow.map((e) => [e.thread, e.physicianName, e.listening?.by])).toEqual([[ARRIVAL, 'Dr. Lee Park', 'patient']]);
+      expect((await theirList('kim')).encounters).toEqual([]);
+      // An id that isn't one of this patient's invitations names nobody.
+      const OTHER = 'arrival-0003-abcdef';
+      await step(OTHER, 'listen', { invitation: 'inv_nope', takeOver: true });
+      expect((await theirList('lee')).encounters.map((e) => e.thread)).toEqual([ARRIVAL]);
     });
 
     it('listens only where the patient turned listening on', async () => {

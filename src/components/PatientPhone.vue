@@ -3,7 +3,7 @@
   <PhoneRecords v-else-if="state === 'setup'" :user-id="userId" @verified="state = 'verified'" @full-app="emit('full-app')" />
   <!-- S8: just verified, show a doctor the QR code (Phone_First_Setup.md §6.6) -->
   <PhoneReady v-else-if="state === 'verified'" @invite="qrFirst = true; state = 'ready'" @later="state = 'ready'" />
-  <MobilePreview v-else :user-id="userId" patient-phone :start-with-qr="qrFirst" @full-app="emit('full-app')" />
+  <MobilePreview v-else :user-id="userId" patient-phone :start-with-qr="qrFirst" @full-app="emit('full-app')" @sign-out="emit('sign-out')" />
 </template>
 
 <script setup lang="ts">
@@ -16,7 +16,7 @@ import PhoneRecords from './setup/PhoneRecords.vue';
 import PhoneReady from './setup/PhoneReady.vue';
 
 const props = defineProps<{ userId: string }>();
-const emit = defineEmits<{ 'full-app': [] }>();
+const emit = defineEmits<{ 'full-app': []; 'sign-out': [] }>();
 const state = ref<'loading' | 'setup' | 'verified' | 'ready'>('loading');
 /** S8's Invite a doctor: the phone screen opens with the + sheet's ways to invite (§6.10). */
 const qrFirst = ref(false);

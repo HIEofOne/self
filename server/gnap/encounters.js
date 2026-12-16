@@ -6,10 +6,12 @@
  * speech service labels each voice in a session ("A", "B"); the listening
  * phone asks once who each voice is, and the labels are forgotten when that
  * session ends: no voiceprint is kept. Audio never reaches this server.
+ * Either phone names a voice, from any of its statements; until then what
+ * that voice says waits, unshown and undrafted (spec v0.22).
  */
 import { createHash } from 'crypto';
 import { GNAP_DB, getDoc, updateDoc } from './store.js';
-import { afterWake } from './draft.js';
+import { afterWake, spellMaia } from './draft.js';
 
 export const SPEAKERS = Object.freeze(['physician', 'patient', 'other']);
 export const SIDES = Object.freeze(['patient', 'physician']);
@@ -41,6 +43,29 @@ export const voiceOf = (v) => (typeof v === 'string' && /^[A-Z]{1,2}$/.test(v) ?
 
 const iso = (now) => new Date(now).toISOString();
 const wordsIn = (text) => String(text || '').trim().split(/\s+/).filter(Boolean).length;
+
+/**
+ * Something said that may be a command to the speaker's own phone (spec
+ * §4.4, v0.22). Only a short statement that is the command and nothing
+ * else, with MAIA's name before it or not; the phone asks before doing it,
+ * and takes it for ordinary words once anyone says something more.
+ */
+export const COMMANDS = Object.freeze({
+  'sign-out': /^(?:sign|log)(?:\s+me)?\s+(?:out|off)$/,
+  'stop-listening': /^(?:stop|pause|end)\s+(?:the\s+)?(?:listening|recording|transcribing|transcription)$|^stop\s+listening\s+now$/,
+  'new-conversation': /^(?:start\s+)?(?:a\s+)?new\s+(?:conversation|page|visit)$/,
+  'save-record': /^save\s+(?:the\s+|my\s+|her\s+|his\s+|their\s+)?(?:patient(?:'?s)?\s+)?(?:record|records|chart|notes?)(?:\s+(?:to|in)\s+(?:my\s+)?files)?$/
+});
+export const commandOf = (text) => {
+  const rest = afterWake(text);
+  const t = String(rest === null ? text : rest).toLowerCase().replace(/[’]/g, "'")
+    .replace(/[.!?,;:]+/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^(?:(?:ok|okay|so|now|please|alright|all right)\s+)+/, '')
+    .replace(/(?:\s+(?:please|now|thanks|thank you))+$/, '').trim();
+  if (!t || t.split(' ').length > 8) return null;
+  for (const [name, re] of Object.entries(COMMANDS)) if (re.test(t)) return name;
+  return null;
+};
 
 /**
  * Was this statement put to MAIA (spec §4.4, v0.21)? It starts with MAIA's
@@ -114,7 +139,7 @@ export function addStatements(enc, items, { session, now = Date.now() }) {
   const named = enc.voices?.[session] || {};
   const added = [];
   for (const it of items) {
-    const text = String(it?.text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
+    const text = spellMaia(String(it?.text || '').replace(/\s+/g, ' ').trim()).slice(0, MAX_TEXT);
     if (!text) continue;
     if ((enc.statements || []).length >= MAX_STATEMENTS) return { error: 'FULL', added };
     const voice = voiceOf(it.voice);
@@ -125,7 +150,10 @@ export function addStatements(enc, items, { session, now = Date.now() }) {
       text, suggestion: null, sent: null
     };
     enc.statements.push(s);
-    if (putToMaia(enc.statements, s)) s.toMaia = true;
+    // A command is never put to MAIA, even with its name first: the phone asks before doing it.
+    const command = commandOf(text);
+    if (command) s.command = command;
+    else if (putToMaia(enc.statements, s)) s.toMaia = true;
     added.push(s);
   }
   l.beat = iso(now);
@@ -149,19 +177,33 @@ export function nameVoice(enc, { session, voice, speaker, now = Date.now() }) {
   return { ok: true, changed };
 }
 
-/** One statement's speaker (one the service couldn't give a voice, or named wrongly). */
+/**
+ * Who said a statement, from either phone (spec v0.22). A statement the
+ * service gave a voice names that voice: everything it said in that
+ * session, and what it says later while that session listens. One with no
+ * voice is named alone. → the statements changed.
+ */
 export function nameStatement(enc, { id, speaker, now = Date.now() }) {
   if (!isStatementId(id) || !SPEAKERS.includes(speaker)) return { error: 'INVALID_REQUEST' };
   const s = (enc.statements || []).find((x) => x.id === id);
   if (!s) return { error: 'NOT_FOUND' };
-  s.speaker = speaker;
-  if (speaker !== 'physician' && !s.sent) s.suggestion = null;
+  const whole = !!(s.voice && s.session);
+  const changed = whole
+    ? (enc.statements || []).filter((x) => x.session === s.session && x.voice === s.voice && (x === s || x.speaker !== speaker))
+    : [s];
+  if (whole && enc.listening?.session === s.session) {
+    enc.voices = { ...(enc.voices || {}), [s.session]: { ...(enc.voices?.[s.session] || {}), [s.voice]: speaker } };
+  }
+  for (const x of changed) {
+    x.speaker = speaker;
+    if (speaker !== 'physician' && !x.sent) x.suggestion = null;
+  }
   enc.updatedAt = iso(now);
-  return { ok: true, changed: [s] };
+  return { ok: true, changed };
 }
 
 /** Is this something MAIA should try to turn into a request? Only the physician's words, once. */
-export const needsDraft = (s) => !!s && s.speaker === 'physician' && !s.suggestion && !s.sent
+export const needsDraft = (s) => !!s && s.speaker === 'physician' && !s.suggestion && !s.sent && !s.command
   && (s.toMaia ? !!afterWake(s.text) || afterWake(s.text) === null : wordsIn(s.text) >= MIN_DRAFT_WORDS);
 
 /** What the drafter made of a statement: a request the physician can send, or nothing to ask. */
@@ -176,19 +218,33 @@ export function setSuggestion(enc, id, result) {
 
 /**
  * A phone takes a statement put to MAIA to send it (spec §4.4, v0.21): the
- * physician said MAIA's name, so their phone sends it without a tap, and
- * only the first of their phones to take it does. `by` names that phone for
- * this page load; another may take it once CLAIM_MS has passed unsent.
+ * speaker said MAIA's name, so their phone sends it without a tap, and only
+ * the first of their phones to take it does: the physician's drafted
+ * request, or the patient's question to their twin (v0.22). `by` names
+ * that phone for this page load; another may take it once CLAIM_MS has
+ * passed unsent. `side` is whose phone asks: only their own words.
  */
-export function claimStatement(enc, { id, by, now = Date.now() }) {
+export function claimStatement(enc, { id, by, side = 'physician', now = Date.now() }) {
   const s = (enc.statements || []).find((x) => x.id === id);
-  if (!s || s.speaker !== 'physician' || !s.suggestion?.toMaia) return { error: 'NOT_FOUND' };
+  if (!s || s.speaker !== side) return { error: 'NOT_FOUND' };
+  if (side === 'physician' ? !s.suggestion?.toMaia : !s.toMaia) return { error: 'NOT_FOUND' };
   if (s.sent) return { error: 'SENT' };
   const who = String(by || '').slice(0, 64);
   if (!who) return { error: 'INVALID_REQUEST' };
   if (s.claim && s.claim.by !== who && now - Date.parse(s.claim.at) < CLAIM_MS) return { error: 'CLAIMED' };
   s.claim = { by: who, at: iso(now) };
   return { ok: true };
+}
+
+/**
+ * "Stop listening", said and confirmed on the speaker's phone while another
+ * phone listens (v0.22): that phone stops when it next hears from MAIA.
+ */
+export function stopByCommand(enc, { id, side, now = Date.now() }) {
+  const s = (enc.statements || []).find((x) => x.id === id);
+  if (!s || s.command !== 'stop-listening' || s.speaker !== side) return { error: 'NOT_FOUND' };
+  if (!enc.listening || enc.listening.session !== s.session) return { ok: true };
+  return stopListening(enc, { session: enc.listening.session, now });
 }
 
 /** The physician sent a request from what they said. */
@@ -207,12 +263,29 @@ export function markSent(enc, id, rowId) {
 export function encounterView(enc, { side, now = Date.now() }) {
   const l = listeningOf(enc, now);
   const listener = l && l.by === side ? l.session : null;
+  // A voice nobody has named yet: its first statement asks who it is (`nameMe`, with how many more wait), the rest wait (`held`).
+  const first = new Map();
+  const more = new Map();
+  for (const s of enc.statements || []) {
+    if (s.speaker || !s.voice || !s.session) continue;
+    const k = `${s.session}\n${s.voice}`;
+    if (!first.has(k)) first.set(k, s.id);
+    else more.set(first.get(k), (more.get(first.get(k)) || 0) + 1);
+  }
+  const naming = (s) => {
+    if (s.speaker) return {};
+    if (!s.voice || !s.session) return { nameMe: true };
+    const head = first.get(`${s.session}\n${s.voice}`);
+    return head === s.id ? { nameMe: true, more: more.get(s.id) || 0 } : { held: true };
+  };
   return {
     thread: enc.thread, physicianName: enc.physicianName || '', createdAt: enc.createdAt, updatedAt: enc.updatedAt,
     listening: l ? { by: l.by, since: l.since } : null,
     statements: (enc.statements || []).map((s) => ({
       id: s.id, at: s.at, by: s.by, speaker: s.speaker, voice: s.voice, text: s.text,
+      ...naming(s),
       ...(s.toMaia ? { toMaia: true } : {}),
+      ...(s.command ? { command: s.command } : {}),
       ...(listener && s.session === listener ? { session: s.session } : {}),
       ...(side === 'physician' && s.suggestion && !s.suggestion.none ? { suggestion: s.suggestion } : {}),
       ...(s.sent ? { sent: s.sent } : {})
