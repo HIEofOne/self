@@ -652,6 +652,9 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect(made).toMatchObject({ inPerson: true, state: 'open', expiresAt: '2026-12-12T12:10:00.000Z' });
     const token = tokenOf(made.url);
     expect((await request(server).post(`/gnap/invite/${token}/state`)).body).toEqual({ state: 'open', inPerson: true, askEmail: false });
+    // The patient's own browser, scanning their own code (a demonstration), is told it's theirs; another patient's isn't.
+    expect((await request(server).post(`/gnap/invite/${token}/state`).set('x-test-user', 'pat01')).body).toMatchObject({ state: 'open', own: true });
+    expect((await request(server).post(`/gnap/invite/${token}/state`).set('x-test-user', 'pat02')).body).not.toHaveProperty('own');
     const phone = newDevice('dr-phone');
     const join = (device, session, body) => signed(device, session, 'POST', `/gnap/invite/${token}/join`, { body: { key: device.pub, ...body } });
     expect((await join(phone, 'room', { name: '  ' })).body.error).toBe('NAME_NEEDED');

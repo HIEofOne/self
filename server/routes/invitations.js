@@ -456,7 +456,9 @@ export default function setupInvitationRoutes(app, {
     }
     // Open: how it is used (a name only, in person; an email first, if asked), and whether this browser verified that email.
     if (state === 'open') {
-      return res.json({ state, inPerson: !!d.inPerson, askEmail: !!d.askEmail, ...(d.askEmail ? { emailVerified: !!inviteEmailOf(req, d) } : {}) });
+      // The patient who made it, signed in on this browser, is told it's theirs (scanning their own code, as in a demonstration).
+      const own = !!req.session?.userId && req.session.userId === d.userId;
+      return res.json({ state, inPerson: !!d.inPerson, askEmail: !!d.askEmail, ...(d.askEmail ? { emailVerified: !!inviteEmailOf(req, d) } : {}), ...(own ? { own: true } : {}) });
     }
     res.json({ state });
   });
