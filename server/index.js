@@ -34,7 +34,7 @@ import { getOrCreateOpenSearchDatabaseId } from './utils/opensearch-config.js';
 import { getEmbeddingModelIdForKb, getEmbeddingModelNameFromNewAgent } from './utils/embedding-model-config.js';
 import { getChunkingForDataSource, getChunkingForStrategy, getRerankingModelName } from './utils/kb-config.js';
 import { getProjectIdForGenAI } from './utils/project-config.js';
-import setupAuthRoutes from './routes/auth.js';
+import setupAuthRoutes, { checkAgentSetup } from './routes/auth.js';
 import setupChatRoutes, { getOwnerIdForDeepLinkSession, getShareOwnerId } from './routes/chat.js';
 import { bareDomainRedirect } from './utils/bare-domain-redirect.js';
 import { oorLineWithName } from './utils/oor-lines.js';
@@ -10784,7 +10784,8 @@ const phoneRecords = createPhoneRecords({
   cloudant,
   buildLists: (args) => app.locals.runInitialFileBuild(args),
   startIndexing: (userId) => runStartIndexing(userId),
-  draftSummary: (userId) => runDraftGeneration(userId)
+  draftSummary: (userId) => runDraftGeneration(userId),
+  checkAgent: (userId) => checkAgentSetup(doClient, cloudant, userId)
 });
 setupPhoneRecordsRoutes(app, { phoneRecords });
 
@@ -12333,7 +12334,7 @@ function serverReplaceMedicationsInSummary(summaryText, newMedsText, markVerifie
   return [...before, heading, '', newMedsText, '', ...after].join('\n').trim();
 }
 
-async function buildPatientSummaryPromptForUser(userId, userDoc, profileKey = 'default') {
+async function buildPatientSummaryPromptForUser(userId, userDoc, profileKey = 'default', { onRecords } = {}) {
   // Personal AS edition without "Search all my records": there is no
   // knowledge base. The summary comes from the deterministic blocks alone,
   // read from EVERY registered record (un-indexed files never move into the
@@ -12739,6 +12740,7 @@ async function buildPatientSummaryPromptForUser(userId, userDoc, profileKey = 'd
       ? `${r.pages} page(s) from ${r.files} file(s), ${r.chars} chars`
       : `over the budget (${r.chars}+ chars), drafting from the extracts`}${r.unreadable.length ? `; no text in ${r.unreadable.length} file(s)` : ''}`);
     if (r.complete && r.pages > 0) records = r.text;
+    onRecords?.({ complete: r.complete, pages: r.pages, files: r.files, chars: r.chars });
   } catch (e) {
     console.warn(`[patient-summary] records text failed: ${e?.message || e}`);
   }
@@ -13020,7 +13022,7 @@ const chatWithPrimaryAgent = async (userDoc, messages) => {
 const runDraftGeneration = async (userId) => {
   const startedAt = Date.now();
   try {
-    await setDraftJob(userId, { status: 'running', startedAt: new Date().toISOString(), finishedAt: null, error: null });
+    await setDraftJob(userId, { status: 'running', startedAt: new Date().toISOString(), finishedAt: null, error: null, phase: 'starting', pages: null });
     let userDoc = await cloudant.getDocument('maia_users', userId);
     if (!userDoc) {
       await setDraftJob(userId, { status: 'error', finishedAt: new Date().toISOString(), error: 'USER_NOT_FOUND' });
@@ -13132,7 +13134,11 @@ const runDraftGeneration = async (userId) => {
     // Build the prompt via the shared helper (Layer-2 spec + currentMedications
     // + past-12mo encounters context). Used by every summary endpoint so they
     // can never drift.
-    const draftPrompt = await buildPatientSummaryPromptForUser(userId, userDoc);
+    // The phone's setup screen shows these steps (server/phone-records.js): reading the records, then writing.
+    await setDraftJob(userId, { phase: 'reading' });
+    let recordsRead = null;
+    const draftPrompt = await buildPatientSummaryPromptForUser(userId, userDoc, 'default', { onRecords: (r) => { recordsRead = r; } });
+    await setDraftJob(userId, { phase: 'writing', pages: recordsRead?.complete && recordsRead.pages > 0 ? recordsRead.pages : null });
     await appendUserProvisioningEvent(userId, {
       event: 'draft-summary-prompt-built',
       promptLength: draftPrompt.length,

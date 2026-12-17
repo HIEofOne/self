@@ -68,7 +68,7 @@ const setup = (docs = [NEW_MAIA], { agentAfterPolls = 2, listsFail = false } = {
       return { httpStatus: 200, body: { success: true } };
     }
   };
-  return { cloudant, calls, phoneRecords: createPhoneRecords(deps) };
+  return { cloudant, calls, deps, phoneRecords: createPhoneRecords(deps) };
 };
 
 const upload = async (pr) => {
@@ -158,6 +158,71 @@ describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) =>
     expect(p.stages.summary.at).toBeTruthy();
     expect(p.agent).toBe('deploying');
     expect(p.running).toBe(true);
+  });
+
+  it('asks DigitalOcean while it waits, so a phone alone moves on once the private AI runs', async () => {
+    // No computer polls the AI's status: only the chain's own checks record its address.
+    const base = setup([NEW_MAIA], { agentAfterPolls: 1e9 });
+    const checks = [];
+    let status = 'STATUS_DEPLOYING';
+    const pr = createPhoneRecords({
+      ...base.deps,
+      sleep: async (ms) => { base.deps.sleep(ms); if (checks.length >= 3) status = 'STATUS_RUNNING'; },
+      checkAgent: async (userId) => {
+        checks.push(status);
+        if (status !== 'STATUS_RUNNING') return { success: true, status, endpointReady: false };
+        base.cloudant.patch(userId, (d) => { d.agentEndpoint = 'https://agent.example'; d.agentReadyAt = d.agentReadyAt || '2026-12-15T10:01:00.000Z'; });
+        return { success: true, status, endpointReady: true };
+      }
+    });
+    await pr.register('robin42', { bucketKey: KEY, fileName: 'a.pdf', fileSize: 1 });
+    pr.run('robin42', { bucketKey: KEY, fileName: 'a.pdf' });
+    await pr.running('robin42')?.done;
+    expect(base.calls.draft).toBe(1);
+    expect(checks.slice(0, 3)).toEqual(['STATUS_DEPLOYING', 'STATUS_DEPLOYING', 'STATUS_DEPLOYING']);
+    expect(checks.at(-1)).toBe('STATUS_RUNNING');
+    expect(checks.length).toBeLessThan(10); // not the 20-minute wait
+    const p = await pr.progress('robin42');
+    expect(p.stages.ai).toMatchObject({ status: 'done', phase: 'ready', doneAt: '2026-12-15T10:01:00.000Z' });
+  });
+
+  it('shows the private AI and the summary as steps of their own', async () => {
+    const at = '2026-12-15T10:00:00.000Z';
+    const files = [{ bucketKey: KEY, fileName: 'a.pdf', fileSize: 1, uploadedAt: at }];
+    const doc = {
+      ...NEW_MAIA, files, initialFile: files[0], phoneRecordsAt: at, agentModelName: 'qwen3.8-max',
+      agentProfiles: { default: { createdAt: '2026-12-15T09:59:00.000Z', modelDisplayName: 'Qwen3.8-Max' } },
+      listsBuild: { status: 'done', startedAt: at, finishedAt: '2026-12-15T10:00:02.000Z', categories: 9, pages: 137 },
+      kbIndexingStatus: { phase: 'complete', backendCompleted: true, completedAt: at },
+      // A running draft is judged against the real clock (server/records-pipeline.js): a minute old.
+      draftJob: { status: 'running', startedAt: new Date(Date.now() - 60_000).toISOString(), phase: 'writing', pages: 137 }
+    };
+    let answer = { success: true, status: 'STATUS_DEPLOYING', endpointReady: false };
+    const base = setup([doc]);
+    const pr = createPhoneRecords({ ...base.deps, checkAgent: async () => answer });
+    // Before DigitalOcean has answered: deploying, and a check starts in the background.
+    let p = await pr.progress('robin42');
+    expect(p.startedAt).toBe(at);
+    expect(p.stages.lists).toMatchObject({ status: 'done', doneAt: '2026-12-15T10:00:02.000Z', categories: 9, pages: 137 });
+    expect(p.stages.ai).toMatchObject({ status: 'running', phase: 'deploying', at: '2026-12-15T09:59:00.000Z', model: 'Qwen3.8-Max' });
+    expect(p.stages.summary).toMatchObject({ status: 'running', phase: 'writing', pages: 137, model: 'Qwen3.8-Max' });
+    // Running, its address not recorded yet: starting.
+    answer = { success: true, status: 'STATUS_RUNNING', endpointReady: false };
+    const pr2 = createPhoneRecords({ ...base.deps, checkAgent: async () => answer });
+    await pr2.progress('robin42');
+    await new Promise((r) => setTimeout(r, 5));
+    p = await pr2.progress('robin42');
+    expect(p.stages.ai.phase).toBe('starting');
+    // The draft done: the clock stops at the draft.
+    base.cloudant.patch('robin42', (d) => {
+      d.agentEndpoint = 'https://agent.example'; d.agentReadyAt = '2026-12-15T10:03:30.000Z';
+      d.draftJob = { status: 'done', startedAt: '2026-12-15T10:04:00.000Z', finishedAt: '2026-12-15T10:04:45.000Z', phase: 'writing', pages: 137 };
+      d.draftPatientSummary = { text: 'x', draftAt: '2026-12-15T10:04:44.000Z' };
+    });
+    p = await pr2.progress('robin42');
+    expect(p.stages.ai).toMatchObject({ status: 'done', doneAt: '2026-12-15T10:03:30.000Z' });
+    expect(p.stages.summary).toMatchObject({ status: 'done', phase: 'done', startedAt: '2026-12-15T10:04:00.000Z', doneAt: '2026-12-15T10:04:45.000Z' });
+    expect(p.readyAt).toBe('2026-12-15T10:04:44.000Z');
   });
 
   it('asks for the draft anyway when the private AI never arrives', async () => {

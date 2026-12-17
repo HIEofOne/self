@@ -6,13 +6,32 @@ import { compactCitations } from '../gnap/requestForm';
 
 export type StageStatus = 'pending' | 'running' | 'waiting' | 'done' | 'skipped' | 'error';
 
-export interface Stage { status: StageStatus; at: string | null; error: string | null }
+export interface Stage {
+  status: StageStatus;
+  at: string | null;
+  error: string | null;
+  /** When it finished, for its time on S6. */
+  doneAt?: string | null;
+  /** Its step now: the private AI creating, deploying, starting, ready; the summary reading, writing, done. */
+  phase?: string | null;
+  /** When the summary's own job started (its `at` is when the wait began). */
+  startedAt?: string | null;
+  pages?: number | null;
+  categories?: number | null;
+  model?: string | null;
+}
 
 /** GET /api/phone-setup/records (server/phone-records.js). */
 export interface RecordsProgress {
+  /** When the upload started the setup: the clock on S6 counts from here. */
+  startedAt?: string | null;
+  /** When the draft was ready, where the clock stops. */
+  readyAt?: string | null;
+  /** The server's clock when it answered, to set the phone's against. */
+  serverNow?: string | null;
   /** The record PDFs in "File N" order, the order the summary cites them. */
   files: { fileName: string; bucketKey: string; fileSize: number }[];
-  stages: { lists: Stage; indexed?: Stage; summary: Stage };
+  stages: { lists: Stage; indexed?: Stage; ai?: Stage; summary: Stage };
   appleHealth: boolean;
   agent: 'ready' | 'deploying';
   draft: string | null;
@@ -44,27 +63,94 @@ export function uploadProblem(file: { name: string; type: string; size: number }
   return null;
 }
 
-/** "under a minute", "1 min", "4 min" since an ISO time. */
-export function elapsed(at: string | null, now = Date.now()): string {
-  const t = at ? Date.parse(at) : NaN;
-  if (!Number.isFinite(t)) return '';
-  const min = Math.floor(Math.max(0, now - t) / 60000);
-  return min < 1 ? 'under a minute' : `${min} min`;
+/** A running clock: "0:07", "4:15", "1:02:09". */
+export function clock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
-/** The line under a stage on S6. */
-export function stageLine(key: 'lists' | 'indexed' | 'summary', s: Stage, p: Pick<RecordsProgress, 'appleHealth'>, now = Date.now()): string {
-  const time = elapsed(s.at, now);
-  if (s.status === 'error') {
-    if (key === 'lists') return "MAIA couldn't read this file.";
-    if (s.error === 'AGENT_NOT_READY') return "Your private AI isn't ready yet.";
-    if (s.error === 'AGENT_NOT_CONFIGURED') return "Your private AI couldn't start.";
-    return "It didn't finish.";
+/** From one ISO time to another (or to now), as a clock; '' when either is missing. */
+export function span(from: string | null | undefined, to: string | null | undefined | number): string {
+  const a = from ? Date.parse(from) : NaN;
+  const b = typeof to === 'number' ? to : to ? Date.parse(to) : NaN;
+  return Number.isFinite(a) && Number.isFinite(b) ? clock(b - a) : '';
+}
+
+export interface SetupRow { key: string; name: string; status: StageStatus; line: string; time: string }
+
+const ERRORS: Record<string, string> = {
+  AGENT_NOT_READY: "Your private AI isn't ready yet.",
+  AGENT_NOT_CONFIGURED: "Your private AI couldn't start."
+};
+
+/**
+ * S6's steps: what was uploaded, the Lists, indexing where it is on, the
+ * private AI, and the Patient Summary, each with the step it is on now and
+ * its time (running: so far, done: how long it took). `now` is the phone's
+ * clock set against the server's.
+ */
+export function setupRows(p: RecordsProgress, now = Date.now()): SetupRow[] {
+  const rows: SetupRow[] = [{ key: 'uploaded', name: 'Uploaded', status: 'done', line: p.files.map((f) => f.fileName).join(', '), time: '' }];
+  const timeOf = (s: Stage, status: StageStatus, from = s.at) => (status === 'running' ? span(from, now) : status === 'done' ? span(from, s.doneAt) : '');
+  // While the server works through them, the first stage not yet started is the one it's on.
+  let next = p.running;
+  const order = (s: Stage | undefined): StageStatus | null => {
+    if (!s) return null;
+    const status: StageStatus = next && s.status === 'pending' ? 'running' : s.status;
+    if (s.status !== 'done' && s.status !== 'skipped') next = false;
+    return status;
+  };
+
+  const lists = p.stages.lists;
+  const ls = order(lists) as StageStatus;
+  rows.push({
+    key: 'lists', name: 'Lists', status: ls, time: timeOf(lists, ls),
+    line: ls === 'error' ? "MAIA couldn't read this file."
+      : ls === 'running' ? 'Reading your records'
+        : ls === 'done' && !p.appleHealth ? 'Not an Apple Health export, so no Lists'
+          : ls === 'done' && lists.categories ? `${lists.categories} lists${lists.pages ? ` from ${lists.pages} pages` : ''}` : ''
+  });
+
+  const ix = p.stages.indexed;
+  const xs = order(ix);
+  if (ix && xs) {
+    rows.push({
+      key: 'indexed', name: 'Indexed', status: xs, time: timeOf(ix, xs),
+      line: xs === 'error' ? "It didn't finish." : xs === 'running' ? 'Making your records searchable' : ''
+    });
   }
-  if (s.status === 'waiting') return `Waiting for your private AI${time ? `, ${time}` : ''}`;
-  if (s.status === 'running') return time ? `Working, ${time}` : 'Working';
-  if (s.status === 'done' && key === 'lists' && !p.appleHealth) return 'Not an Apple Health export, so no Lists';
-  return '';
+
+  // The private AI deploys from sign-up on, whatever the other steps do.
+  const ai = p.stages.ai;
+  if (ai) {
+    const model = ai.model || 'your private AI';
+    rows.push({
+      key: 'ai', name: 'Your private AI', status: ai.status, time: timeOf(ai, ai.status),
+      line: ai.status === 'error' ? ERRORS.AGENT_NOT_CONFIGURED
+        : ai.status === 'done' ? `${ai.model || 'Ready'}${ai.model ? ', ready' : ''}`
+          : ai.phase === 'creating' ? 'Creating it on DigitalOcean'
+            : ai.phase === 'starting' ? `Starting ${model}` : `Deploying ${model} on DigitalOcean`
+    });
+  }
+
+  const sum = p.stages.summary;
+  const ss = order(sum) as StageStatus;
+  const aiWaits = ai ? ai.status !== 'done' : p.agent !== 'ready';
+  const status: StageStatus = ss === 'running' && aiWaits && !sum.phase ? 'waiting' : ss;
+  rows.push({
+    key: 'summary', name: 'Patient Summary', status,
+    time: status === 'waiting' ? '' : timeOf(sum, status, sum.startedAt || sum.at),
+    line: status === 'error' ? (ERRORS[sum.error || ''] || "It didn't finish.")
+      : status === 'waiting' ? 'Starts when your private AI is ready'
+        : status === 'running'
+          ? (sum.phase === 'writing' ? `${sum.model || 'Your private AI'} is writing it${sum.pages ? ` from ${sum.pages} pages` : ''}`
+            : sum.phase === 'reading' ? 'Reading your records' : 'Starting')
+          : status === 'done' ? 'Written' : ''
+  });
+  return rows;
 }
 
 // What compactCitations leaves for File 1: "(p. 96)" or "(p. 12, p. 14)".

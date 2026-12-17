@@ -2338,6 +2338,7 @@ export default function setupFileRoutes(app, cloudant, doClient) {
         status: 'done',
         finishedAt: new Date().toISOString(),
         categories: Array.isArray(categoryFiles) ? categoryFiles.length : 0,
+        pages: Number(result?.totalPages) || null,
         error: null
       });
 

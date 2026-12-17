@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import MarkdownIt from 'markdown-it';
-import { elapsed, screenFor, stageLine, summaryPartHtml, uploadProblem, MAX_UPLOAD_BYTES, type RecordsProgress } from '../src/utils/phoneRecords';
+import { clock, screenFor, setupRows, span, summaryPartHtml, uploadProblem, MAX_UPLOAD_BYTES, type RecordsProgress } from '../src/utils/phoneRecords';
 
 const stage = (status: RecordsProgress['stages']['lists']['status'], extra = {}) => ({ status, at: null, error: null, ...extra });
 const base: RecordsProgress = {
@@ -34,21 +34,47 @@ describe('uploadProblem', () => {
   });
 });
 
-describe('the line under a stage', () => {
+describe('the steps on S6', () => {
   const now = Date.parse('2026-12-15T10:05:30Z');
   const at = '2026-12-15T10:02:00Z';
-  it('counts minutes', () => {
-    expect(elapsed(at, now)).toBe('3 min');
-    expect(elapsed('2026-12-15T10:05:00Z', now)).toBe('under a minute');
-    expect(elapsed(null, now)).toBe('');
+  const files = [{ fileName: 'Health Records.pdf', bucketKey: 'k', fileSize: 1 }];
+  const ai = (status: 'running' | 'done' | 'error', extra = {}) => stage(status, { at: '2026-12-15T10:00:00Z', model: 'Qwen3.8-Max', ...extra });
+  const lines = (p: RecordsProgress) => setupRows(p, now).map((r) => [r.name, r.status, r.line, r.time]);
+  it('keeps a running clock', () => {
+    expect(clock(7_000)).toBe('0:07');
+    expect(clock(255_000)).toBe('4:15');
+    expect(clock(3_729_000)).toBe('1:02:09');
+    expect(span(at, now)).toBe('3:30');
+    expect(span(null, now)).toBe('');
   });
-  it('says what each state means', () => {
-    expect(stageLine('lists', stage('running', { at }), base, now)).toBe('Working, 3 min');
-    expect(stageLine('summary', stage('waiting', { at }), base, now)).toBe('Waiting for your private AI, 3 min');
-    expect(stageLine('lists', stage('error', { error: 'parse' }), base, now)).toBe("MAIA couldn't read this file.");
-    expect(stageLine('summary', stage('error', { error: 'AGENT_NOT_READY' }), base, now)).toBe("Your private AI isn't ready yet.");
-    expect(stageLine('lists', stage('done'), { appleHealth: false }, now)).toMatch(/Not an Apple Health export/);
-    expect(stageLine('lists', stage('done'), { appleHealth: true }, now)).toBe('');
+  it('shows the private AI and the summary as steps of their own, each on its step', () => {
+    const p: RecordsProgress = {
+      ...base, files, appleHealth: true, running: true,
+      stages: {
+        lists: stage('done', { at, doneAt: '2026-12-15T10:02:02Z', categories: 9, pages: 137 }),
+        ai: ai('running', { phase: 'deploying' }),
+        summary: stage('pending')
+      }
+    };
+    expect(lines(p)).toEqual([
+      ['Uploaded', 'done', 'Health Records.pdf', ''],
+      ['Lists', 'done', '9 lists from 137 pages', '0:02'],
+      ['Your private AI', 'running', 'Deploying Qwen3.8-Max on DigitalOcean', '5:30'],
+      ['Patient Summary', 'waiting', 'Starts when your private AI is ready', '']
+    ]);
+    const writing = { ...p, stages: { ...p.stages, ai: ai('done', { doneAt: '2026-12-15T10:04:00Z' }), summary: stage('running', { startedAt: '2026-12-15T10:04:30Z', phase: 'writing', pages: 137, model: 'Qwen3.8-Max' }) } };
+    expect(lines(writing).slice(2)).toEqual([
+      ['Your private AI', 'done', 'Qwen3.8-Max, ready', '4:00'],
+      ['Patient Summary', 'running', 'Qwen3.8-Max is writing it from 137 pages', '1:00']
+    ]);
+    const reading = { ...writing, stages: { ...writing.stages, summary: stage('running', { startedAt: '2026-12-15T10:05:00Z', phase: 'reading' }) } };
+    expect(lines(reading)[3]).toEqual(['Patient Summary', 'running', 'Reading your records', '0:30']);
+  });
+  it('says what went wrong', () => {
+    const p: RecordsProgress = { ...base, files, stages: { lists: stage('error', { error: 'parse' }), ai: ai('error'), summary: stage('error', { error: 'AGENT_NOT_READY' }) } };
+    expect(lines(p).map((r) => r[2])).toEqual(['Health Records.pdf', "MAIA couldn't read this file.", "Your private AI couldn't start.", "Your private AI isn't ready yet."]);
+    const notApple = { ...base, files, appleHealth: false, stages: { lists: stage('done'), summary: stage('pending') } };
+    expect(lines(notApple)[1][2]).toMatch(/Not an Apple Health export/);
   });
 });
 

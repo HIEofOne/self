@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.15 (2026-12-15). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.16 (2026-12-16). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -87,7 +87,7 @@ from.
 | S3 Card | Your MAIA card | Keep it in Wallet. It opens your MAIA, and its QR code lets your doctor ask your MAIA. | — | **Add to Apple Wallet** (Apple's badge) | Not now |
 | S4 Records | Get your health records | In the Health app: Health Records › All Records › Export PDF › Save to Files. | — | **Continue** | Open Health |
 | S5 Upload | Upload your records | Choose the PDF you saved to Files. | — | **Upload the file** | — |
-| S6 Setting up | Setting up your MAIA | You can lock your phone. MAIA keeps working and opens here when it's ready. | four rows: Uploaded · Lists · Indexed · Summary, each ✓ or a spinner with minutes elapsed | (none while working) | — |
+| S6 Setting up | Setting up your MAIA | You can lock your phone. MAIA keeps working and opens here when it's ready. | a running clock from the upload (m:ss), then rows: Uploaded · Lists · Indexed (where on) · Your private AI · Patient Summary, each ✓ or a spinner, the step it is on now and its own time | (none while working) | — |
 | S7 Summary | Your Patient Summary | The summary, opened at **Current Medications**, which is highlighted. | — | **Verify** | Something's wrong |
 | S8 Ready | Your MAIA is ready | Show your doctor your QR code, so they can ask your MAIA. | — | **Invite a doctor** (since v0.13, the + sheet: someone here now, an invitation link, or the MAIA card, §6.10) | Later |
 | S9 QR | Your MAIA card (v0.13; was *Show this to your doctor*) | A large QR code, with the patient's name (as their Patient Summary gives it) and MAIA ID under it. On an iPhone **Add to Photos and Wallet** and "Choose Save Image, which puts it in Photos. Then in Photos, swipe up on it and tap Add Pass to Wallet."; elsewhere **Save image**. The switch *Ask for an email in person too* (§6.10) | — | (none: S10 appears when they ask) | Done |
@@ -282,6 +282,26 @@ when indexing finishes, the draft starts (the same jobs `/api/pipeline/advance`
 runs now, kicked by the previous job's end instead of by a client call).
 S6 reads `/api/pipeline` and the live events. If the phone is closed, the
 next visit opens S6 or S7, whichever applies.
+
+(v0.16) S6 keeps a running clock, minutes and seconds from the upload, and
+stops it when the draft is ready; S7 says "Ready in m:ss from the upload".
+The private AI and the Patient Summary are rows of their own, since the AI
+deploys from sign-up on while the Lists are built. Each row says the step
+it is on while it runs, and its time:
+- **Your private AI**: creating it on DigitalOcean, deploying the model,
+  starting it, then "<model>, ready".
+- **Patient Summary**: "Starts when your private AI is ready" while it
+  waits, then reading the records, then "<model> is writing it from N pages".
+- **Lists**: "9 lists from 137 pages" once built.
+The phone's clock is set against the server's, which sends its time with
+the progress. Nothing on a phone used to tell the server that the private
+AI was running: the full app's setup check did that, so a phone alone could
+wait until a computer opened the app (seen once, Dec 2026). The chain now
+asks DigitalOcean itself while it waits, and each progress read checks
+too. A progress read that hangs (a phone asleep, a changed network) is given
+up after 10 seconds; S6 asks again every 3 seconds, at once when the phone
+is unlocked or back online, and says "Reconnecting to MAIA…" after 15
+seconds without an answer.
 S7 shows the draft, with Current Medications taken from the Lists as today's
 meds step does, scrolled to and highlighted. **Verify** is one new call that
 does both of today's steps: verifies those medications, saves the draft as
@@ -592,6 +612,20 @@ either: "You're connected to <patient>'s MAIA. Ask about their records;
 <patient> sees what you ask and what MAIA answers", with three example
 questions, as on *My MAIA*.
 
+**The Workbook's Mobile Preview with a real guest** (v0.16). The preview's
+physician phone shows no physician until someone joins: "No physician here
+yet", with **Show the in-person code** (the patient phone's code, as from
+its +) and **Try it as Dr. Preview** (the stand-in, as before). A guest who
+scans the code with their own phone, in another browser, is shown there as
+their phone shows them, as it happens; the preview writes only in its
+stand-in's own conversations, and under a guest's it says "<name> writes
+from their own phone". **Activate listening** is offered in the preview
+too, where the computer's microphone listens; once one screen listens, the
+offer goes from the others. For a demonstration: the patient's phone in
+one browser, the code shown on the computer, the doctor's side in another
+browser on the phone. A phone browser in the background stops listening, so
+there the computer listens.
+
 **The request address in a browser** (`/r/<asId>`). The page first works out
 who is there, without asking:
 1. The patient, signed in on this browser: their phone screen (`/m`).
@@ -709,7 +743,7 @@ visit, or the next `GET /api/phone-setup/records`, picks it up where it
 stopped. While it uploads, the phone checks the file's first page for Apple's
 export sentence and says so with the file, as the computer's setup does; the
 Lists build also checks the text as extracted, before it removes the page
-footers that carry that sentence. S6 asks that route every 4 seconds (not the live events), and a
+footers that carry that sentence. S6 asks that route every 3 seconds (not the live events), and a
 failed stage shows **Try again** (`…/records/retry`). S7 opens at the draft's
 own **Current Medications**, highlighted; **Verify** is the existing verified
 save (`POST /api/patient-summary`), which also takes the medications from the
@@ -801,7 +835,7 @@ Decided 2026-12-15 (after trying 2.1.9):
    today. Phase F should ask for the passkey, or a QR from the phone, first.
 
 10. The chain runs in the server's process: a deploy or restart stops it, and
-    it resumes at the next progress read (the phone's, every 4 seconds while
+    it resumes at the next progress read (the phone's, every 3 seconds while
     S6 is open, or the next time a phone opens it). A MAIA left alone in
     between waits.
 11. ~~S7's page citations are plain text on the phone.~~ Since v0.6 they
@@ -853,6 +887,13 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.16 (2026-12-16): S6 with a running clock, the private AI and the
+  Patient Summary as rows of their own with the step each is on, and its
+  time; "Ready in m:ss" on S7. The chain asks DigitalOcean whether the
+  private AI runs, so a phone alone no longer waits for a computer; S6's
+  progress reads time out and recover (§6.5). The Workbook's Mobile Preview
+  shows no physician until someone joins, a real guest's side as their phone
+  shows it, and offers Activate listening (§6.10).
 - v0.15 (2026-12-15): D14, sharing on at Verify (§6.5); the in-person QR,
   the link and the card over a blank screen, and **Activate listening**
   when a guest comes in person (§6.10). In an encounter (spec v0.22): only
