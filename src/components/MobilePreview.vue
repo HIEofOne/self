@@ -4,23 +4,31 @@
       <div class="col">
         <div class="text-subtitle2">Mobile Preview</div>
         <div class="text-caption text-grey-7">
-          A conversation between the physician, your MAIA twin and you, as in an exam room. Each phone pages through the conversations on its own, and + starts a new one.
-          Each Send asks whether it goes to the other person or to MAIA. Both phones are real: the physician's sends real requests to your MAIA.
+          Your phone and a physician's, as in an exam room. + on your phone invites someone: a physician who scans the in-person code with their own phone shows here as they join, and both sides follow as it happens.
+          To try the physician's side yourself, demo it: what you send there goes to your MAIA for real.
         </div>
       </div>
-      <q-input v-model="clinician" dense outlined class="mp__name" label="Physician's name" maxlength="60" :disable="!!known" @blur="saveClinician">
-        <q-tooltip v-if="known">This browser verified an email on your request page before, so the preview asks under that name.</q-tooltip>
-      </q-input>
+      <div class="mp__demo">
+        <template v-if="demo">
+          <q-input v-model="clinician" dense outlined class="mp__name" label="Physician's name" maxlength="60" :disable="!!known" @blur="saveClinician">
+            <q-tooltip v-if="known">This browser verified an email on your request page before, so the preview asks under that name.</q-tooltip>
+          </q-input>
+          <q-btn outline no-caps color="primary" label="End the demo" @click="endDemo" />
+        </template>
+        <q-btn v-else unelevated no-caps color="primary" :label="`Demo as ${askingAs}`" :disable="!asId" @click="startDemo">
+          <q-tooltip v-if="!asId">Asking needs your request link (Requests tab).</q-tooltip>
+        </q-btn>
+      </div>
     </div>
 
     <div ref="stage" class="mp__stage" :style="fullScreen ? {} : { height: `${stageHeight}px` }">
       <div v-for="side in sides" :key="side" class="mp__col">
         <div v-if="!fullScreen" class="mp__who">
-          <template v-if="side === 'patient'"><strong>Patient</strong> · you</template>
-          <template v-else><strong>Physician</strong> · {{ physicianOnPhone }}</template>
+          <template v-if="side === 'patient'"><strong>Patient</strong> · {{ patientName || 'you' }}</template>
+          <template v-else><strong>Physician</strong><template v-if="physicianOnPhone"> · {{ physicianOnPhone }}</template></template>
         </div>
         <div class="mp__fit" :style="fullScreen ? {} : fitStyle">
-          <div class="mp__phone" :style="fullScreen ? {} : phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
+          <div class="mp__phone" :class="{ 'mp__phone--idle': side === 'physician' && idle }" :style="fullScreen ? {} : phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
             <div class="mp__screen">
               <div class="mp__island"></div>
               <div class="mp__status"><span>{{ clock }}</span><span class="mp__status-icons"><q-icon name="signal_cellular_alt" /><q-icon name="wifi" /><q-icon name="battery_full" /></span></div>
@@ -51,9 +59,8 @@
                   <button v-else-if="live" type="button" class="mp__nav mp__plus" aria-label="New conversation, or save the patient record" @click="docSheet = true">
                     <q-icon name="add" size="22px" />
                   </button>
-                  <button v-else type="button" class="mp__nav mp__plus" :disabled="!canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
+                  <button v-else-if="!idle" type="button" class="mp__nav mp__plus" :disabled="!demo || !canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
                     <q-icon name="add" size="22px" />
-                    <q-tooltip v-if="!canStart(side)">Asking needs your request link (Requests tab).</q-tooltip>
                   </button>
                 </div>
               </div>
@@ -95,21 +102,17 @@
               <div class="mp__viewport">
                 <div v-if="!pagesOf(side).length" class="mp__empty">
                   <q-icon :name="side === 'patient' ? 'forum' : 'chat_bubble_outline'" size="40px" color="grey-5" />
-                  <template v-if="side === 'physician' && live">
+                  <!-- The Workbook's preview: no physician until one joins (the in-person code, + on the patient's phone), or the demo -->
+                  <template v-if="side === 'physician' && idle">
+                    <div>Waiting for a physician</div>
+                    <div class="mp__n">A physician joins by scanning the in-person code with their own phone: + on the patient's phone, then Someone here now.</div>
+                  </template>
+                  <!-- As the physician's own phone shows it; in the preview, a guest's is only shown -->
+                  <template v-else-if="side === 'physician'">
                     <div>You're connected to {{ patientLabel }}'s MAIA</div>
                     <div class="mp__n">Ask about their records below. {{ patientLabel }} sees what you ask and what MAIA answers.</div>
                     <div class="mp__examples">
-                      <button v-for="x in GUEST_EXAMPLES" :key="x" type="button" class="mp__chip" :disabled="ask.busy || gone" @click="ask.text = x">{{ x }}</button>
-                    </div>
-                  </template>
-                  <!-- The Workbook's preview: no physician until someone joins (in person, from the code), or the stand-in is tried -->
-                  <template v-else-if="side === 'physician'">
-                    <div>{{ lastGuest ? 'Nothing asked yet' : 'No physician here yet' }}</div>
-                    <div class="mp__n">{{ lastGuest ? `${lastGuest}’s side shows here as it happens: what they ask, what was said, what MAIA answers.`
-                      : 'A physician joins by scanning the in-person code on your phone with theirs. Their side of the conversation then shows here, as it happens.' }}</div>
-                    <div class="mp__examples">
-                      <button type="button" class="mp__chip" @click="openCard('here')">Show the in-person code</button>
-                      <button type="button" class="mp__chip" :disabled="!asId" @click="startNew('physician')">Try it as {{ askingAs }}</button>
+                      <button v-for="x in GUEST_EXAMPLES" :key="x" type="button" class="mp__chip" :disabled="ask.busy || gone || mirrorOnly" @click="ask.text = x">{{ x }}</button>
                     </div>
                   </template>
                   <template v-else>
@@ -308,12 +311,12 @@
                             :disabled="hear.naming === w.s.id" @click="nameSpeaker(w.c, w.s, o.speaker)">{{ o.label }}</button>
                   </div>
                 </div>
-                <div v-if="side === 'physician' && mirrorOnly" class="mp__n mp__n--plain mp__mirror">
-                  <template v-if="pagesOf('physician').length">
-                    <span>{{ physicianOnPhone }} writes from their own phone; this is what it shows.</span>
-                    <button type="button" class="mp__link" :disabled="!asId" @click="startNew('physician')">Try it as {{ askingAs }}</button>
-                  </template>
-                </div>
+                <template v-if="side === 'physician' && mirrorOnly">
+                  <div v-if="guest" class="mp__entry mp__entry--mirror">
+                    <textarea class="mp__input" rows="1" disabled :placeholder="`${guest.name} writes from their own phone`" :aria-label="`${guest.name} writes from their own phone`"></textarea>
+                    <button type="button" class="mp__send" disabled aria-label="Send"><q-icon name="arrow_upward" size="20px" /></button>
+                  </div>
+                </template>
                 <template v-else-if="side === 'physician'">
                   <div v-if="ask.stage === 'review' && ask.draft" class="mp__n mp__n--prompt">
                     <span>MAIA will ask for <strong>{{ draftWords(ask.draft) }}</strong>. {{ ask.draft.action === 'ask' ? 'It reworded your question: check it, then send.' : 'Your words go along as a message. Send when ready.' }}</span>
@@ -791,6 +794,10 @@ const convs = computed<Conv[]>(() => {
   return [...map.values()].sort((a, b) => a.start - b.start);
 });
 const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
+/** When a conversation last changed, as far as its requests, replies and twin answers tell. */
+const lastAt = (c: Conv) => Math.max(0, ...c.rows.map((r) => ms(r.receivedAt)), ...c.entries.map((x) => ms(x.e.at)), ...c.asks.map((x) => ms(x.a.at)));
+/** How recent a conversation is still in progress, when the preview opens. */
+const IN_PROGRESS_MS = 15 * 60 * 1000;
 const physicianOf = (c: Conv | null) => (!c ? '' : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row)
   : c.asks[0] ? nameOf(c.asks[0].row) : c.physician || encOf(c.id)?.physicianName || '');
 
@@ -838,7 +845,7 @@ const meBusyId = ref('');
 const pagesOf = (side: Side): Conv[] => {
   const b = blank[side];
   // What the patient asked their twin privately is not on the physician's phone, nor a conversation that holds only that.
-  const list = side === 'physician' ? convs.value.filter((c) => c.rows.length || c.entries.length || c.spoken)
+  const list = side === 'physician' ? convs.value.filter((c) => (c.rows.length || c.entries.length || c.spoken) && onPhysicianPhone(c))
     : hasMe.value ? [ME_CONV, ...convs.value] : convs.value;
   return b && !convs.value.some((c) => c.id === b.id)
     ? [...list, { id: b.id, rows: [], entries: [], asks: [], start: Infinity, blank: true, physician: b.physician }]
@@ -924,6 +931,7 @@ const blankFor = (side: Side): Conv => ({ id: '', rows: [], entries: [], asks: [
 const startNew = async (side: Side) => {
   if (shown(side)?.blank) return;
   blank[side] = { id: newThread(), ...(side === 'patient' ? { physician: physicianOf(shown('patient')) } : {}) };
+  if (side === 'physician') standIn.add(blank[side]!.id);
   if (side === 'physician') { cancelReview(); ask.note = ''; ask.error = ''; } else { say.error = ''; }
   await nextTick();
   place(side, pagesOf(side).length - 1);
@@ -1274,10 +1282,10 @@ const notesOf = (r: Row, side: Side): Note[] => {
 const decidable = (r: Row) => r.status === 'pending' && !!r.route && !r.document && !isMessage(r);
 
 const titleOf = (side: Side) => (side === 'physician'
-  ? (!live.value && !pagesOf('physician').length ? 'Physician’s phone' : patientName.value || 'Patient')
+  ? (idle.value ? '' : patientName.value || 'Patient')
   : onMe('patient') ? 'My MAIA' : physicianOf(shown('patient')) || 'MAIA');
 const subtitleOf = (side: Side) => {
-  if (side === 'physician') return !live.value && !pagesOf('physician').length ? (lastGuest.value ? `${lastGuest.value} joined` : 'No one has joined') : 'Patient, with their MAIA twin';
+  if (side === 'physician') return idle.value ? '' : 'Patient, with their MAIA twin';
   const c = shown('patient');
   if (!c) return 'Your digital twin';
   if (c.me) return 'Only you see this';
@@ -1346,7 +1354,15 @@ const load = async () => {
     const onLast = { patient: at.patient >= before.patient.length - 1, physician: at.physician >= before.physician.length - 1 };
     const movesBefore = { ...moved };
     patientName.value = typeof d.patientName === 'string' ? d.patientName : '';
+    const convsBefore = new Set(convs.value.map((c) => c.id));
     rows.value = list;
+    if (!live.value && !demo.value) {
+      const theirs = convs.value.filter((c) => c.rows.length && !previewOwns(c) && physicianOf(c) && physicianOf(c) !== askingAs.value);
+      // A conversation in progress (recent) when the preview opens; later, a new conversation a guest asks in.
+      const pick = first ? theirs.filter((c) => Date.now() - lastAt(c) < IN_PROGRESS_MS).sort((a, b) => lastAt(a) - lastAt(b)).pop()
+        : theirs.filter((c) => !convsBefore.has(c.id)).pop();
+      if (pick && physicianOf(pick) !== guest.value?.name) showGuest(physicianOf(pick));
+    }
     // S10: the doctor scanned the code and asked; their request replaces the code on the screen.
     if (!live.value && inv.open && inv.view === 'qr') {
       const asking = list.find((r) => !inv.seen.includes(r.id) && r.status === 'pending' && r.route === 'gnap-direct' && !isMessage(r));
@@ -1559,13 +1575,10 @@ const saveEmailInPerson = async (want: boolean) => {
 };
 /** Guests who arrived since this phone started: said on their page, and their page comes into view. */
 const arrivals = reactive<Record<string, string>>({});
-/** The latest guest to arrive: the preview's physician phone shows them (they ask from their own phone). */
-const lastGuest = ref('');
 let knownRedeemed: Set<string> | null = null;
 const arrived = async (i: Invitation) => {
   const name = i.redeemerName || i.name || 'Your guest';
-  lastGuest.value = name;
-  follow.physician = true;
+  showGuest(name);
   const how = i.letIn ? 'is in: you let them in' : i.inPerson ? 'joined with the code on your phone' : 'accepted your invitation';
   arrivals[name] = `${name} ${how}. ${i.anything ? 'They may ask anything, and see real names.' : 'Each of their questions waits for you.'}`;
   if (inv.open && (inv.view === 'here' || (inv.made && inv.made.id === i.id))) inv.open = false;
@@ -1972,14 +1985,37 @@ const askingAs = computed(() => known.value?.displayName || (live.value ? clinic
  * conversations (a new one, or one this browser asked in). Anyone else's,
  * a guest on their own phone, is shown as their phone shows it.
  */
-const previewOwns = (c: Conv | null) => live.value || !c || !!c.blank || c.rows.some((r) => mineByRow.value.has(r.id));
-const mirrorOnly = computed(() => !live.value && (!pagesOf('physician').length || !previewOwns(shown('physician'))));
-const physicianOnPhone = computed(() => {
-  if (live.value) return askingAs.value;
-  const c = shown('physician');
-  if (!c) return lastGuest.value || 'no one yet';
-  return previewOwns(c) ? askingAs.value : physicianOf(c) || 'a physician';
-});
+const previewOwns = (c: Conv | null) => live.value || !c || !!c.blank || standIn.has(c.id) || c.rows.some((r) => mineByRow.value.has(r.id));
+/**
+ * The preview's physician phone is one physician's at a time: nobody's
+ * until one joins (or asks), then that guest's, as their own phone shows
+ * it; or the stand-in's, while the patient demos it.
+ */
+const demo = ref(false);
+const guest = ref<{ name: string } | null>(null);
+/** Conversations the stand-in started here. */
+const standIn = reactive(new Set<string>());
+const idle = computed(() => !live.value && !demo.value && !guest.value);
+const mirrorOnly = computed(() => !live.value && !demo.value);
+const onPhysicianPhone = (c: Conv) => live.value || (demo.value ? previewOwns(c) : !!guest.value && !previewOwns(c) && physicianOf(c) === guest.value.name);
+const physicianOnPhone = computed(() => (live.value || demo.value ? askingAs.value : guest.value?.name || ''));
+const showGuest = (name: string) => {
+  if (demo.value) endDemo();
+  guest.value = { name };
+  follow.physician = true;
+};
+const startDemo = async () => {
+  // A guest's phone it was showing comes back when the demo ends.
+  demo.value = true;
+  await nextTick();
+  place('physician', pagesOf('physician').length - 1, false);
+};
+const endDemo = () => {
+  cancelReview();
+  ask.text = ''; ask.note = ''; ask.error = '';
+  blank.physician = null;
+  demo.value = false;
+};
 /** This browser's own requests, with the patient's row for each where it can tell. */
 const mine = ref<SavedRequest[]>([]);
 const rowIdOf = (m: SavedRequest) => (m.continueUri ? `${ROW_PREFIX}${m.continueUri.split('/').pop()}` : (m.row || ''));
@@ -2018,6 +2054,7 @@ const threadFor = () => {
   const c = shown('physician');
   if (c?.id) return c.id;
   blank.physician = { id: newThread() };
+  standIn.add(blank.physician.id);
   return blank.physician.id;
 };
 
@@ -2269,6 +2306,7 @@ const sayListen = (side: Side, text: string) => { hear.error = text; hear.errorS
 const stepUrl = (thread: string, op: string) => `${encBase()}/${encodeURIComponent(thread)}/${op}${encQuery()}`;
 /** Another phone listening now, in any conversation. */
 const whoListens = (side: Side) => {
+  if (side === 'physician' && idle.value) return '';
   const e = [...encs.patient, ...encs.physician].find((x) => x.listening);
   const l = e?.listening;
   if (!l) return '';
@@ -2853,6 +2891,9 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__back { margin-left: -12px; text-decoration: none; }
 .mp__bar { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .mp__name { flex: none; width: 210px; }
+.mp__demo { flex: none; display: flex; align-items: center; gap: 10px; }
+.mp__phone--idle .mp__screen { filter: grayscale(1); opacity: 0.55; }
+.mp__entry--mirror .mp__input { background: #f1f2f4; }
 .mp__stage { flex: none; display: flex; justify-content: center; align-items: flex-start; gap: 40px; padding-top: 8px; overflow: hidden; }
 .mp__col { display: flex; flex-direction: column; align-items: center; min-width: 0; }
 .mp__who { font-size: 13px; color: #444; height: 24px; max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

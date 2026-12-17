@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.16 (2026-12-16). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.17 (2026-12-17). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -612,19 +612,35 @@ either: "You're connected to <patient>'s MAIA. Ask about their records;
 <patient> sees what you ask and what MAIA answers", with three example
 questions, as on *My MAIA*.
 
-**The Workbook's Mobile Preview with a real guest** (v0.16). The preview's
-physician phone shows no physician until someone joins: "No physician here
-yet", with **Show the in-person code** (the patient phone's code, as from
-its +) and **Try it as Dr. Preview** (the stand-in, as before). A guest who
-scans the code with their own phone, in another browser, is shown there as
-their phone shows them, as it happens; the preview writes only in its
-stand-in's own conversations, and under a guest's it says "<name> writes
-from their own phone". **Activate listening** is offered in the preview
-too, where the computer's microphone listens; once one screen listens, the
-offer goes from the others. For a demonstration: the patient's phone in
-one browser, the code shown on the computer, the doctor's side in another
-browser on the phone. A phone browser in the background stops listening, so
-there the computer listens.
+**The Workbook's Mobile Preview with a real guest** (v0.16, v0.17). The
+two phones are the patient's, labelled with the name on the Patient
+Summary, and one physician's at a time. Until a physician joins, the
+physician's phone is blank and grayed, labelled only "Physician": "Waiting
+for a physician". The patient's + opens the same choices as on their phone,
+and *Someone here now* shows the in-person code there. A physician who
+scans it with their own phone, in another browser, is in: the label names
+them, and their phone on the computer shows what their own phone shows, as
+it happens, with their entry box inactive ("<name> writes from their own
+phone"). A physician who asks in a new conversation, or one whose
+conversation was in progress (the last 15 minutes) when the preview opens,
+is shown the same way. **Demo as Dr. Preview**, at the top right, lets the
+patient try the physician's side themselves, as a stand-in whose requests
+are real; **End the demo** goes back to the physician it showed before.
+**Activate listening** is offered in the preview too, where the computer's
+microphone listens; once one screen listens, the offer goes from the
+others. For a demonstration: the preview on the computer, the code shown
+from its patient phone, the doctor's side on a phone. A phone browser in the
+background stops listening, so there the computer listens.
+
+**A patient signed in on the scanning browser** (v0.17). The page a code or
+a link opens (`/i/<token>`) asks first when a patient is signed in on that
+browser: "This phone is signed in as the patient" when it is the patient
+who showed the code (as in a demonstration, the patient's own phone in a
+second browser), else "This phone is signed in to a MAIA". **Sign out of
+<MAIA ID>** ends only the patient's session there: a guest's own sign-in on
+that browser, and an email it verified for the invitation, stay. Nothing
+changes in the patient's MAIA, and other browsers on the phone keep their
+own sign-ins. **Stay signed in** goes on as before.
 
 **The request address in a browser** (`/r/<asId>`). The page first works out
 who is there, without asking:
@@ -887,6 +903,11 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.17 (2026-12-17): the Workbook's Mobile Preview as a demonstration: the
+  patient's phone named as in the Patient Summary, the physician's phone
+  blank and grayed until a physician joins, then theirs as their phone shows
+  it; **Demo as Dr. Preview** for the stand-in. The invitation page asks
+  whether to sign out a patient signed in on that browser (§6.10).
 - v0.16 (2026-12-16): S6 with a running clock, the private AI and the
   Patient Summary as rows of their own with the step each is on, and its
   time; "Ready in m:ss" on S7. The chain asks DigitalOcean whether the

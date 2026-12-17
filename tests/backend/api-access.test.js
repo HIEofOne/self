@@ -142,6 +142,9 @@ beforeEach(async () => {
   setupAuthRoutes(app, passkeyService, cloudant, doClient, { logEvent: () => {} }, {});
   // A stand-in account endpoint behind the guard.
   app.get('/api/patient-summary', (req, res) => res.json({ ok: true, userId: req.query.userId }));
+  // Stand-ins for a guest's own sign-in on the same browser (the invitation routes set it).
+  app.post('/test/guest', (req, res) => { req.session.clinicianId = 'clin01'; res.json({ ok: true }); });
+  app.get('/test/session', (req, res) => res.json({ userId: req.session?.userId || null, clinicianId: req.session?.clinicianId || null }));
   server = await serve(app);
 });
 
@@ -200,6 +203,20 @@ describe('no session without proof of ownership', () => {
     // A different browser (no cookie) is refused.
     const other = await request(server).post('/api/temporary/restore').send({ userId });
     expect(other.status).toBe(401);
+  });
+
+  it('signing a patient out where a guest is signed in too (a phone joining as the physician) keeps the guest', async () => {
+    const { agent, userId } = await signedInAs();
+    await agent.post('/test/guest');
+    expect((await agent.get('/test/session')).body).toEqual({ userId, clinicianId: 'clin01' });
+    expect((await agent.post('/api/sign-out').send({ keepGuest: true })).status).toBe(200);
+    expect((await agent.get('/test/session')).body).toEqual({ userId: null, clinicianId: 'clin01' });
+    expect((await agent.get('/api/current-user')).body.authenticated).toBe(false);
+    // Without keepGuest, signing out ends both, as before.
+    const two = await signedInAs();
+    await two.agent.post('/test/guest');
+    await two.agent.post('/api/sign-out');
+    expect((await two.agent.get('/test/session')).body).toEqual({ userId: null, clinicianId: null });
   });
 
   it('a forged, unsigned temporary-account cookie is not a credential', async () => {

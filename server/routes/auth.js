@@ -1477,7 +1477,22 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
       }
     }
 
-    req.session.destroy(async (err) => {
+    // A phone joining a patient's MAIA as their physician may sign a patient
+    // out first (the invitation page, keepGuest): the guest's own sign-in on
+    // this browser, and the email it verified for an invitation, stay.
+    const guest = req.body?.keepGuest === true
+      ? { clinicianId: req.session?.clinicianId, inviteEmail: req.session?.inviteEmail }
+      : null;
+    const end = guest && (guest.clinicianId || guest.inviteEmail)
+      ? (done) => req.session.regenerate((err) => {
+        if (!err) {
+          if (guest.clinicianId) req.session.clinicianId = guest.clinicianId;
+          if (guest.inviteEmail) req.session.inviteEmail = guest.inviteEmail;
+        }
+        done(err);
+      })
+      : (done) => req.session.destroy(done);
+    end(async (err) => {
       if (err) {
         return res.status(500).json({ error: 'Failed to sign out' });
       }

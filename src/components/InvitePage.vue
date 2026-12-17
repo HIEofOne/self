@@ -98,6 +98,24 @@
 
       <div v-if="error" class="iv__error">{{ error }}</div>
     </div>
+
+    <!-- A patient signed in on this browser (their own phone, or the phone of a demonstration): sign them out here first? -->
+    <q-dialog :model-value="!!patient && askSignOut" persistent>
+      <q-card class="iv__ask">
+        <q-card-section>
+          <div class="iv__ask-title">{{ patient?.own ? 'This phone is signed in as the patient' : 'This phone is signed in to a MAIA' }}</div>
+          <p class="iv__text">
+            <template v-if="patient?.own">{{ patient.userId }} is signed in to MAIA on this browser: the patient who showed this code. To use this phone as their physician, sign out of {{ patient.userId }} here.</template>
+            <template v-else>{{ patient?.userId }} is signed in to MAIA on this browser. Sign out of it here before you join?</template>
+          </p>
+          <p class="iv__muted">{{ patient?.own ? 'Their' : 'That' }} MAIA keeps everything, and opens again with its passkey. Other browsers on this phone stay as they are.</p>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps color="primary" label="Stay signed in" :disable="busy" @click="askSignOut = false" />
+          <q-btn unelevated no-caps color="primary" :label="`Sign out of ${patient?.userId}`" :loading="busy && how === 'signout'" @click="signOutPatient" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </div>
 </template>
 
@@ -125,7 +143,10 @@ const patientName = ref('the patient');
 const mineAsId = ref('');
 const name = ref('');
 const busy = ref(false);
-const how = ref<'register' | 'login' | 'join' | ''>('');
+const how = ref<'register' | 'login' | 'join' | 'signout' | ''>('');
+/** A patient signed in on this browser, and whether this is their own invitation. */
+const patient = ref<{ userId: string; own: boolean } | null>(null);
+const askSignOut = ref(true);
 /** What kind of invitation this is (POST …/state). */
 const kind = ref({ inPerson: false, askEmail: false, emailVerified: false });
 const em = ref({ email: '', code: '', sent: false, devCode: '' });
@@ -149,14 +170,18 @@ const post = async (url: string, body: unknown = {}) => {
 };
 const refresh = async () => {
   try {
-    const [s, m] = await Promise.all([
+    const [s, m, u] = await Promise.all([
       post(`/gnap/invite/${encodeURIComponent(token)}/state`),
-      fetch('/gnap/clinician/me', { credentials: 'include', cache: 'no-store' }).then((r) => r.json()).catch(() => ({ signedIn: false }))
+      fetch('/gnap/clinician/me', { credentials: 'include', cache: 'no-store' }).then((r) => r.json()).catch(() => ({ signedIn: false })),
+      fetch('/api/current-user', { credentials: 'include', cache: 'no-store' }).then((r) => r.json()).catch(() => null)
     ]);
     me.value = m;
     state.value = s.d.state || 'unknown';
     if (s.d.mine) { patientName.value = s.d.patientName || 'the patient'; mineAsId.value = s.d.asId || ''; stage.value = 'mine'; return; }
     kind.value = { inPerson: !!s.d.inPerson, askEmail: !!s.d.askEmail, emailVerified: !!s.d.emailVerified };
+    // Asked once, when the invitation can still be used.
+    const signedIn = u?.authenticated && u.user?.userId && !u.user.isDeepLink ? String(u.user.userId) : '';
+    patient.value = state.value === 'open' && signedIn ? { userId: signedIn, own: !!s.d.own } : null;
     stage.value = state.value === 'open' ? firstStage() : 'closed';
   } catch {
     error.value = "This page couldn't reach MAIA. Check the connection and reload.";
@@ -271,6 +296,19 @@ const signOut = async () => {
   me.value = { signedIn: false };
   stage.value = kind.value.inPerson ? 'here' : 'who';
 };
+/** The patient's session ends on this browser; a guest's own sign-in here, if any, stays. */
+const signOutPatient = async () => {
+  if (busy.value) return;
+  busy.value = true; how.value = 'signout'; error.value = '';
+  try {
+    const r = await post('/api/sign-out', { keepGuest: true });
+    if (!r.ok) throw new Error();
+    patient.value = null;
+  } catch {
+    error.value = "Signing out didn't work. Try again, or go on signed in.";
+    askSignOut.value = false;
+  } finally { busy.value = false; how.value = ''; }
+};
 const openPatient = () => { if (mineAsId.value) window.location.href = `/c/${mineAsId.value}`; };
 const copy = async () => {
   try { await navigator.clipboard.writeText(link); copied.value = true; setTimeout(() => { copied.value = false; }, 2000); } catch { /* the link is on screen */ }
@@ -292,4 +330,7 @@ onMounted(refresh);
 .iv__link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; word-break: break-all; background: #f4f6f9; border-radius: 8px; padding: 10px; }
 .iv__or { text-align: center; color: #888; font-size: 13px; }
 .iv__error { color: #b3261e; font-size: 14px; }
+.iv__ask { width: min(92vw, 400px); border-radius: 14px; }
+.iv__ask .iv__text { margin-bottom: 10px; }
+.iv__ask-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
 </style>
