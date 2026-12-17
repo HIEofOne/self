@@ -8,6 +8,8 @@ const MINUTE = 60 * 1000;
 const LISTS_STALE_MS = 15 * MINUTE;
 
 const iso = (ms) => new Date(ms).toISOString();
+// How often the phone's progress asks DigitalOcean about a private AI still deploying.
+const AGENT_PEEK_MS = 8 * 1000;
 const text = (v) => String(v || '').trim();
 const hasSavedSummary = (doc) => !!text(doc?.patientSummary)
   || (Array.isArray(doc?.patientSummaries) && doc.patientSummaries.some((s) => text(s?.text)));
@@ -25,15 +27,20 @@ const agentReady = (doc) => !!(doc?.assignedAgentId && doc?.agentEndpoint);
  * @param {Function} deps.buildLists       ({ userId, bucketKey, fileName, force }) → { httpStatus, body } (runInitialFileBuild)
  * @param {Function} deps.startIndexing    (userId) → starts indexing (runStartIndexing)
  * @param {Function} deps.draftSummary     (userId) → { httpStatus, body } (runDraftGeneration)
+ * @param {Function} [deps.checkAgent]     (userId) → /api/agent-setup-status's body (checkAgentSetup):
+ *   asks DigitalOcean whether the private AI runs and records its address. Without it the chain
+ *   only reads the account, so on a phone alone it waited for a computer to ask.
  */
 export function createPhoneRecords({
   cloudant,
   buildLists,
   startIndexing,
   draftSummary,
+  checkAgent = null,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   now = () => Date.now(),
   pollMs = 15 * 1000,
+  agentPollMs = 10 * 1000,
   agentWaitMs = 20 * MINUTE,
   indexWaitMs = 90 * MINUTE,
   log = console
@@ -41,6 +48,32 @@ export function createPhoneRecords({
   // Chains running in this process: userId → { stage, since }.
   const running = new Map();
   const getDoc = (userId) => cloudant.getDocument('maia_users', userId);
+
+  // The private AI's deployment, last seen: userId → { status, at }; one check at a time per account.
+  const agentSeen = new Map();
+  const agentChecks = new Map();
+  const askAgent = (userId) => {
+    if (!checkAgent) return Promise.resolve(null);
+    if (agentChecks.has(userId)) return agentChecks.get(userId);
+    const p = Promise.resolve()
+      .then(() => checkAgent(userId))
+      .then((b) => {
+        agentSeen.set(userId, { status: b?.endpointReady ? 'ready' : (b?.status || 'unknown'), at: now() });
+        return b;
+      })
+      .catch((e) => { log.error(`[phone-records] ${userId}: agent check: ${e?.message || e}`); return null; })
+      .finally(() => agentChecks.delete(userId));
+    agentChecks.set(userId, p);
+    return p;
+  };
+  /** Is the private AI serving? Asked of DigitalOcean where possible (which records its address), else read from the account. */
+  const aiReady = async (userId) => {
+    const b = await askAgent(userId);
+    if (b?.endpointReady) return true;
+    // DigitalOcean answered "not yet"; a check that failed (its API, or provisioning) falls back to the account.
+    if (b && b.success !== false) return false;
+    return agentReady(await getDoc(userId));
+  };
 
   /** Change the account with up to three tries on a conflict. */
   const update = async (userId, change) => {
@@ -150,10 +183,14 @@ export function createPhoneRecords({
       return;
     }
     if (stages.summaryDrafted.status === 'error' && !retry && !bucketKey) return;
-    if (!agentReady(doc)) {
+    if (!(await aiReady(userId))) {
       entry.stage = 'agent';
       entry.waitingSince = iso(now());
-      doc = await waitWhile(userId, (d) => !agentReady(d), agentWaitMs);
+      const until = now() + agentWaitMs;
+      while (now() < until) {
+        await sleep(agentPollMs);
+        if (await aiReady(userId)) break;
+      }
     }
     entry.stage = 'summary';
     await draftSummary(userId);
@@ -191,6 +228,11 @@ export function createPhoneRecords({
     if (!doc) return null;
     if (!running.has(userId) && resumable(doc)) run(userId);
     const entry = running.get(userId) || null;
+    // While the private AI deploys, look again every few seconds (in the background), so its step moves on its own.
+    const seen = agentSeen.get(userId);
+    if (!agentReady(doc) || !doc.agentReadyAt && seen?.status !== 'ready') {
+      if (!hasSavedSummary(doc) && (!seen || now() - seen.at > AGENT_PEEK_MS)) void askAgent(userId);
+    }
     const pipeline = computeRecordsPipeline(doc, { now: now() });
     const st = pipeline.stages;
     const verified = hasSavedSummary(doc);
@@ -206,14 +248,36 @@ export function createPhoneRecords({
     else summary = 'pending';
 
     const lists = listsStatus(doc);
+    const dj = doc.draftJob || {};
+    const model = doc.agentProfiles?.default?.modelDisplayName || doc.agentModelName || null;
     return {
+      // From the upload to the summary on screen: the phone's clock counts from here.
+      startedAt: doc.phoneRecordsAt || recordPdfs(doc)[0]?.uploadedAt || null,
+      readyAt: verified ? (doc.patientSummaryGeneratedAt || null) : (doc.draftPatientSummary?.draftAt || null),
+      serverNow: iso(now()),
       files: recordPdfs(doc).map((f) => ({ fileName: f.fileName, bucketKey: f.bucketKey, fileSize: Number(f.fileSize) || 0 })),
       stages: {
-        lists: { status: lists, at: doc.listsBuild?.startedAt || null, error: lists === 'error' ? (doc.listsBuild?.error || 'stalled') : null },
+        lists: {
+          status: lists, at: doc.listsBuild?.startedAt || null, error: lists === 'error' ? (doc.listsBuild?.error || 'stalled') : null,
+          doneAt: lists === 'done' ? (doc.listsBuild?.finishedAt || null) : null,
+          categories: Number.isFinite(doc.listsBuild?.categories) ? doc.listsBuild.categories : null,
+          pages: Number.isFinite(doc.listsBuild?.pages) ? doc.listsBuild.pages : null
+        },
         ...(st.indexed.status === 'skipped' ? {} : {
           indexed: { status: st.indexed.status, at: st.indexed.at || null, error: st.indexed.error || null }
         }),
-        summary: { status: summary, at: summaryAt, error: summaryError }
+        ai: aiStage(doc, model),
+        summary: {
+          status: summary, at: summaryAt, error: summaryError,
+          // The draft's own steps (runDraftGeneration): reading the records, then the private AI writing.
+          ...(summary === 'running' || summary === 'done' ? {
+            phase: summary === 'done' ? 'done' : (dj.phase || null),
+            pages: Number.isFinite(dj.pages) ? dj.pages : null,
+            startedAt: dj.startedAt || null,
+            doneAt: summary === 'done' ? (dj.status === 'done' ? (dj.finishedAt || null) : null) : null
+          } : {}),
+          model
+        }
       },
       appleHealth: pipeline.hasAppleFile,
       agent: agentReady(doc) ? 'ready' : 'deploying',
@@ -221,6 +285,20 @@ export function createPhoneRecords({
       verified,
       running: !!entry
     };
+  };
+
+  /** The private AI as a step of its own: created at sign-up, deploying, then serving. */
+  const aiStage = (doc, model) => {
+    const at = doc.agentProfiles?.default?.createdAt || doc.emailVerifiedAt || doc.createdAt || null;
+    const seen = agentSeen.get(doc.userId || doc._id);
+    if (agentReady(doc) && (doc.agentReadyAt || seen?.status === 'ready' || !checkAgent)) {
+      return { status: 'done', at, doneAt: doc.agentReadyAt || null, phase: 'ready', model, error: null };
+    }
+    if (seen?.status === 'provision_failed') return { status: 'error', at, doneAt: null, phase: 'failed', model, error: 'AGENT_NOT_CONFIGURED' };
+    // DigitalOcean's words for a deployment: waiting for one, deploying, running (its address not recorded yet).
+    const phase = !doc.assignedAgentId || seen?.status === 'not_started' ? 'creating'
+      : seen?.status === 'STATUS_RUNNING' || seen?.status === 'ready' ? 'starting' : 'deploying';
+    return { status: 'running', at, doneAt: null, phase, model, error: null };
   };
 
   return { register, run, progress, running: (userId) => running.get(userId) || null };

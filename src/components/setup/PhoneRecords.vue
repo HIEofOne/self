@@ -37,19 +37,24 @@
       <template v-else-if="screen === 'setting-up'">
         <h1 class="pw-title">Setting up your MAIA</h1>
         <p class="pw-text">You can lock your phone. MAIA keeps working and opens here when it's ready.</p>
+        <div v-if="total" class="pr-clock" role="timer" aria-label="Time since the upload">{{ total }}</div>
         <ul class="pr-stages">
           <li v-for="row in rows" :key="row.key" class="pr-stage">
             <span class="pr-mark" :class="`pr-mark--${row.status}`" aria-hidden="true">
-              <q-spinner v-if="row.status === 'running' || row.status === 'waiting'" size="18px" color="grey-8" />
+              <q-spinner v-if="row.status === 'running'" size="18px" color="grey-8" />
               <template v-else-if="row.status === 'done'">✓</template>
               <template v-else-if="row.status === 'error'">!</template>
             </span>
             <span class="pr-stage-text">
               <span class="pr-stage-name">{{ row.name }}</span>
-              <span v-if="row.line" class="pr-stage-line">{{ row.line }}</span>
+              <Transition name="pr-step" mode="out-in">
+                <span v-if="row.line" :key="row.line" class="pr-stage-line">{{ row.line }}</span>
+              </Transition>
             </span>
+            <span v-if="row.time" class="pr-stage-time">{{ row.time }}</span>
           </li>
         </ul>
+        <p v-if="stale" class="pw-note pr-stale">Reconnecting to MAIA…</p>
         <button v-if="failed" class="pw-button" type="button" :disabled="retrying" @click="retry">
           {{ retrying ? 'Starting…' : 'Try again' }}
         </button>
@@ -58,6 +63,7 @@
       <!-- S7 Summary -->
       <template v-else-if="screen === 'summary'">
         <h1 class="pw-title">Your Patient Summary</h1>
+        <p v-if="readyIn" class="pr-ready">Ready in {{ readyIn }} from the upload</p>
         <p class="pw-text">Check your current medications first, then the rest.</p>
         <!-- eslint-disable vue/no-v-html -- markdown-it with html off -->
         <article class="pr-summary" @click="onPageLink">
@@ -93,7 +99,7 @@ import PdfViewerModal from '../PdfViewerModal.vue';
 import { splitMedsSection } from '../../utils/summaryMeds';
 import { noteFolderCatchUp } from '../../utils/folderCatchUp';
 import {
-  HEALTH_EXPORT_STEPS, screenFor, stageLine, summaryPartHtml, uploadProblem, uploadRecords, type RecordsProgress, type StageStatus
+  HEALTH_EXPORT_STEPS, screenFor, setupRows, span, summaryPartHtml, uploadProblem, uploadRecords, type RecordsProgress
 } from '../../utils/phoneRecords';
 
 const props = defineProps<{ userId: string }>();
@@ -104,31 +110,90 @@ const loadError = ref('');
 const continued = ref(false);
 const screen = computed(() => (progress.value ? screenFor(progress.value, continued.value) : null));
 const onIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
+// The phone's clock, set against the server's (the steps' times come from the server).
 const now = ref(Date.now());
+let skew = 0;
+const tick = () => { now.value = Date.now() + skew; };
 
+/**
+ * Ask for the progress. One request at a time, given up after 10 s: a
+ * request a phone left hanging (asleep, or after a change of network)
+ * otherwise held S6 until the page was reloaded.
+ */
+let inFlight: AbortController | null = null;
+let lastOk = 0;
+const LOAD_MS = 10_000;
 const load = async () => {
+  if (inFlight) return;
+  const ctl = new AbortController();
+  inFlight = ctl;
+  const giveUp = setTimeout(() => ctl.abort(), LOAD_MS);
   loadError.value = '';
   try {
-    const res = await fetch('/api/phone-setup/records', { credentials: 'include' });
+    const res = await fetch('/api/phone-setup/records', { credentials: 'include', cache: 'no-store', signal: ctl.signal });
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.success) throw new Error();
-    progress.value = d as RecordsProgress;
-    now.value = Date.now();
+    const p = d as RecordsProgress;
+    const server = p.serverNow ? Date.parse(p.serverNow) : NaN;
+    if (Number.isFinite(server)) skew = server - Date.now();
+    progress.value = p;
+    lastOk = Date.now();
+    tick();
   } catch {
     if (!progress.value) loadError.value = "MAIA couldn't be reached. Check your connection.";
+  } finally {
+    clearTimeout(giveUp);
+    if (inFlight === ctl) inFlight = null;
   }
 };
 
-// S6 asks again every few seconds; S7 follows when the draft is ready.
-let timer: ReturnType<typeof setInterval> | null = null;
+// S6 asks again every 3 s and its clock ticks every second; S7 follows when the draft is ready.
+// Coming back to the page (unlocked, switched back, online again) asks at once.
+const POLL_MS = 3000;
+let poll: ReturnType<typeof setTimeout> | null = null;
+let ticker: ReturnType<typeof setInterval> | null = null;
+const schedule = () => {
+  if (poll) clearTimeout(poll);
+  poll = setTimeout(async () => {
+    poll = null;
+    if (screen.value !== 'setting-up') return;
+    await load();
+    schedule();
+  }, POLL_MS);
+};
+const stale = computed(() => screen.value === 'setting-up' && lastOk > 0 && now.value - skew - lastOk > 15_000);
+const wake = () => {
+  if (document.visibilityState === 'hidden' || screen.value !== 'setting-up') return;
+  void load();
+  schedule();
+};
 watch(screen, (s) => {
-  if (s === 'setting-up' && !timer) timer = setInterval(load, 4000);
-  if (s !== 'setting-up' && timer) { clearInterval(timer); timer = null; }
+  if (s === 'setting-up') {
+    schedule();
+    if (!ticker) ticker = setInterval(tick, 1000);
+  } else {
+    if (poll) { clearTimeout(poll); poll = null; }
+    if (ticker) { clearInterval(ticker); ticker = null; }
+  }
   if (s === 'verified') emit('verified');
   if (s === 'summary') void nextTick(() => medsRef.value?.scrollIntoView({ block: 'start' }));
+}, { immediate: true });
+onMounted(() => {
+  void load();
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('pageshow', wake);
+  window.addEventListener('focus', wake);
+  window.addEventListener('online', wake);
 });
-onMounted(load);
-onUnmounted(() => { if (timer) clearInterval(timer); });
+onUnmounted(() => {
+  if (poll) clearTimeout(poll);
+  if (ticker) clearInterval(ticker);
+  inFlight?.abort();
+  document.removeEventListener('visibilitychange', wake);
+  window.removeEventListener('pageshow', wake);
+  window.removeEventListener('focus', wake);
+  window.removeEventListener('online', wake);
+});
 
 // ── S5 ──
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -149,7 +214,8 @@ const onFile = async (e: Event) => {
   percent.value = 0;
   try {
     progress.value = await uploadRecords(file, (f) => { percent.value = Math.round(f * 100); });
-    now.value = Date.now();
+    lastOk = Date.now();
+    tick();
   } catch (err) {
     uploadError.value = err instanceof Error ? err.message : 'The upload failed. Try again.';
   } finally {
@@ -158,24 +224,10 @@ const onFile = async (e: Event) => {
 };
 
 // ── S6 ──
-const NAMES = { lists: 'Lists', indexed: 'Indexed', summary: 'Summary' } as const;
-const rows = computed(() => {
-  const p = progress.value;
-  if (!p) return [];
-  const out: { key: string; name: string; status: StageStatus; line: string }[] = [
-    { key: 'uploaded', name: 'Uploaded', status: 'done', line: p.files.map((f) => f.fileName).join(', ') }
-  ];
-  // While the server works through them, the first stage not yet started is the one it's on.
-  let next = p.running;
-  for (const key of ['lists', 'indexed', 'summary'] as const) {
-    const s = p.stages[key];
-    if (!s) continue;
-    const status: StageStatus = next && s.status === 'pending' ? 'running' : s.status;
-    if (s.status !== 'done' && s.status !== 'skipped') next = false;
-    out.push({ key, name: NAMES[key], status, line: stageLine(key, { ...s, status }, p, now.value) });
-  }
-  return out;
-});
+const rows = computed(() => (progress.value ? setupRows(progress.value, now.value) : []));
+/** Since the upload, until the summary is on screen. */
+const total = computed(() => span(progress.value?.startedAt, now.value));
+const readyIn = computed(() => span(progress.value?.startedAt, progress.value?.readyAt));
 const failed = computed(() => rows.value.some((r) => r.status === 'error'));
 const retrying = ref(false);
 const retry = async () => {
@@ -269,11 +321,17 @@ const verify = async () => {
   flex: 0 0 26px; height: 26px; border-radius: 50%; border: 2px solid #c8c8c8;
   display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; color: #fff;
 }
-.pr-mark--running, .pr-mark--waiting { border-color: transparent; }
+.pr-mark--running { border-color: transparent; }
 .pr-mark--done { background: #111; border-color: #111; }
 .pr-mark--error { background: #b00020; border-color: #b00020; }
 .pr-mark--skipped { border-style: dashed; }
-.pr-stage-text { display: flex; flex-direction: column; padding-top: 2px; }
+.pr-stage-text { flex: 1; min-width: 0; display: flex; flex-direction: column; padding-top: 2px; }
+.pr-stage-time { flex: 0 0 auto; padding-top: 3px; font-size: 15px; color: #666; font-variant-numeric: tabular-nums; }
+.pr-clock { font-size: 44px; font-weight: 300; letter-spacing: 0.5px; color: #111; font-variant-numeric: tabular-nums; margin: 4px 0 18px; }
+.pr-ready { margin: -4px 0 10px; font-size: 14px; color: #666; font-variant-numeric: tabular-nums; }
+.pr-stale { margin-top: 18px; }
+.pr-step-enter-active, .pr-step-leave-active { transition: opacity 0.25s; }
+.pr-step-enter-from, .pr-step-leave-to { opacity: 0; }
 .pr-stage-name { font-size: 17px; color: #111; }
 .pr-stage-line { font-size: 14px; color: #666; overflow-wrap: anywhere; }
 .pr-long .pw-body { padding-top: 2vh; }

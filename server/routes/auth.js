@@ -862,6 +862,131 @@ export async function checkPrimarySwitch(doClient, cloudant, userDoc, { ensureAg
   };
 }
 
+/**
+ * Where a patient's private AI stands, as /api/agent-setup-status says it:
+ * provisions one that is missing, asks DigitalOcean for its deployment, and
+ * records its address once it runs (`agentReadyAt` the first time). The
+ * phone's setup calls it while it waits (server/phone-records.js), so a
+ * phone alone moves on as soon as the AI is ready. → the route's JSON body.
+ */
+export async function checkAgentSetup(doClient, cloudant, userId) {
+  const reply = (body) => body;
+  let userDoc = await cloudant.getDocument('maia_users', userId);
+  if (!userDoc) return { success: false, message: 'User not found', error: 'USER_NOT_FOUND' };
+  let provisionAttempted = false;
+  let agentId = userDoc.assignedAgentId;
+  let agent = null;
+
+  if (!agentId) {
+    try {
+      userDoc = await ensureUserAgent(doClient, cloudant, userDoc);
+      provisionAttempted = true;
+      agentId = userDoc.assignedAgentId;
+    } catch (error) {
+      console.error(`[AGENT] Provisioning failed for ${userId}:`, error.message);
+      return reply({
+        success: false,
+        status: 'provision_failed',
+        endpointReady: false,
+        error: error.message || 'Agent provisioning failed'
+      });
+    }
+  }
+
+  if (agentId) {
+    try {
+      agent = await doClient.agent.get(agentId);
+    } catch (error) {
+      try {
+        userDoc = await ensureUserAgent(doClient, cloudant, userDoc);
+        provisionAttempted = true;
+        agentId = userDoc.assignedAgentId;
+        if (agentId) {
+          agent = await doClient.agent.get(agentId);
+        }
+      } catch (provisionError) {
+        console.error(`[AGENT] Provisioning retry failed for ${userId}:`, provisionError.message);
+        return reply({
+          success: false,
+          status: 'provision_failed',
+          endpointReady: false,
+          error: provisionError.message || 'Agent provisioning failed'
+        });
+      }
+    }
+  }
+
+  // When the private AI started (or, before its record exists, when the
+  // account did): the waiting messages count up from it.
+  const startedAt = userDoc.agentProfiles?.default?.createdAt || userDoc.emailVerifiedAt || userDoc.createdAt || null;
+  if (!agent) {
+    return reply({
+      success: true,
+      status: 'not_started',
+      endpointReady: false,
+      startedAt,
+      provisionAttempted,
+      ...(mayCreatePrimaryAgent(userDoc) ? {} : { waitingFor: 'email-verification' })
+    });
+  }
+  const deploymentStatus = agent?.deployment?.status || agent?.deployment_status || agent?.status || 'unknown';
+  const endpoint = agent?.deployment?.url ? `${agent.deployment.url}/api/v1` : null;
+  // CRITICAL: DigitalOcean populates deployment.url while the agent is
+  // still STATUS_DEPLOYING; the inference endpoint returns 403 until the
+  // deployment is actually RUNNING. "Ready" therefore requires BOTH a URL
+  // and STATUS_RUNNING — otherwise the wizard fires the draft summary /
+  // worksheets into a not-yet-serving agent and gets 403 → 500.
+  const isRunning = deploymentStatus === 'STATUS_RUNNING';
+  const endpointReady = !!endpoint && isRunning;
+
+  const cacheKey = `${userId}:${agentId}`;
+  const previousStatus = agentStatusCache.get(cacheKey);
+  if (!previousStatus || previousStatus !== deploymentStatus) {
+    console.log(`[AGENT] Deployment status for ${userId} (${agentId}): ${deploymentStatus}`);
+    agentStatusCache.set(cacheKey, deploymentStatus);
+  }
+
+  // Only record the endpoint / mark "deployed" once the agent is actually
+  // RUNNING. Persisting agentEndpoint while it is merely DEPLOYING would
+  // also make chat/providers include a Private AI that 403s (it treats
+  // assignedAgentId + agentEndpoint as ready — see server/routes/chat.js).
+  if (endpointReady && (userDoc.agentEndpoint !== endpoint || userDoc.agentSetupInProgress !== false)) {
+    await saveUserDocWithRetry(cloudant, userId, (doc) => {
+      doc.agentEndpoint = endpoint;
+      doc.agentSetupInProgress = false;
+      if (!doc.agentReadyAt) doc.agentReadyAt = new Date().toISOString();
+      // Never DOWNGRADE a wizard-done stage: the quick-start flow
+      // marks 'chat_ready' the moment the primary agent turns ready,
+      // and this poll (e.g. the secondary agent turning ready a beat
+      // later) used to clobber it back to 'agent_deployed' — which
+      // made the setup wizard reopen on every reload.
+      if (!WIZARD_DONE_STAGES_AUTH.has(doc.workflowStage)) {
+        doc.workflowStage = 'agent_deployed';
+      }
+      doc.updatedAt = new Date().toISOString();
+    });
+  } else if (!endpointReady && userDoc.agentSetupInProgress !== true) {
+    // Not RUNNING yet (no URL, or URL present but still deploying). Mark
+    // setup in progress but do NOT clobber an existing workflow stage
+    // (e.g. 'indexing'); only backfill the legacy 'agent_named' when the
+    // stage is still unset.
+    await saveUserDocWithRetry(cloudant, userId, (doc) => {
+      doc.agentSetupInProgress = true;
+      if (!doc.workflowStage) doc.workflowStage = 'agent_named';
+      doc.updatedAt = new Date().toISOString();
+    });
+  }
+
+  return reply({
+    success: true,
+    status: deploymentStatus,
+    endpointReady,
+    endpoint,
+    startedAt,
+    provisionAttempted
+  });
+}
+
 export default function setupAuthRoutes(app, passkeyService, cloudant, doClient, auditLog, { invalidateResourceCache } = {}) {
   // Check if user exists and has passkey
   app.get('/api/passkey/check-user', async (req, res) => {
@@ -2019,127 +2144,8 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
           error: 'NOT_AUTHENTICATED'
         });
       }
-
-      let userDoc = await cloudant.getDocument('maia_users', userId);
-      if (!userDoc) {
-        return res.status(404).json({
-          success: false,
-          message: 'User not found',
-          error: 'USER_NOT_FOUND'
-        });
-      }
-
-      let provisionAttempted = false;
-      let agentId = userDoc.assignedAgentId;
-      let agent = null;
-
-      if (!agentId) {
-        try {
-          userDoc = await ensureUserAgent(doClient, cloudant, userDoc);
-          provisionAttempted = true;
-          agentId = userDoc.assignedAgentId;
-        } catch (error) {
-          console.error(`[AGENT] Provisioning failed for ${userId}:`, error.message);
-          return res.json({
-            success: false,
-            status: 'provision_failed',
-            endpointReady: false,
-            error: error.message || 'Agent provisioning failed'
-          });
-        }
-      }
-
-      if (agentId) {
-        try {
-          agent = await doClient.agent.get(agentId);
-        } catch (error) {
-          try {
-            userDoc = await ensureUserAgent(doClient, cloudant, userDoc);
-            provisionAttempted = true;
-            agentId = userDoc.assignedAgentId;
-            if (agentId) {
-              agent = await doClient.agent.get(agentId);
-            }
-          } catch (provisionError) {
-            console.error(`[AGENT] Provisioning retry failed for ${userId}:`, provisionError.message);
-            return res.json({
-              success: false,
-              status: 'provision_failed',
-              endpointReady: false,
-              error: provisionError.message || 'Agent provisioning failed'
-            });
-          }
-        }
-      }
-
-      // When the private AI started (or, before its record exists, when the
-      // account did): the waiting messages count up from it.
-      const startedAt = userDoc.agentProfiles?.default?.createdAt || userDoc.emailVerifiedAt || userDoc.createdAt || null;
-      if (!agent) {
-        return res.json({
-          success: true,
-          status: 'not_started',
-          endpointReady: false,
-          startedAt,
-          provisionAttempted,
-          ...(mayCreatePrimaryAgent(userDoc) ? {} : { waitingFor: 'email-verification' })
-        });
-      }
-      const deploymentStatus = agent?.deployment?.status || agent?.deployment_status || agent?.status || 'unknown';
-      const endpoint = agent?.deployment?.url ? `${agent.deployment.url}/api/v1` : null;
-      // CRITICAL: DigitalOcean populates deployment.url while the agent is
-      // still STATUS_DEPLOYING; the inference endpoint returns 403 until the
-      // deployment is actually RUNNING. "Ready" therefore requires BOTH a URL
-      // and STATUS_RUNNING — otherwise the wizard fires the draft summary /
-      // worksheets into a not-yet-serving agent and gets 403 → 500.
-      const isRunning = deploymentStatus === 'STATUS_RUNNING';
-      const endpointReady = !!endpoint && isRunning;
-
-      const cacheKey = `${userId}:${agentId}`;
-      const previousStatus = agentStatusCache.get(cacheKey);
-      if (!previousStatus || previousStatus !== deploymentStatus) {
-        console.log(`[AGENT] Deployment status for ${userId} (${agentId}): ${deploymentStatus}`);
-        agentStatusCache.set(cacheKey, deploymentStatus);
-      }
-
-      // Only record the endpoint / mark "deployed" once the agent is actually
-      // RUNNING. Persisting agentEndpoint while it is merely DEPLOYING would
-      // also make chat/providers include a Private AI that 403s (it treats
-      // assignedAgentId + agentEndpoint as ready — see server/routes/chat.js).
-      if (endpointReady && (userDoc.agentEndpoint !== endpoint || userDoc.agentSetupInProgress !== false)) {
-        await saveUserDocWithRetry(cloudant, userId, (doc) => {
-          doc.agentEndpoint = endpoint;
-          doc.agentSetupInProgress = false;
-          // Never DOWNGRADE a wizard-done stage: the quick-start flow
-          // marks 'chat_ready' the moment the primary agent turns ready,
-          // and this poll (e.g. the secondary agent turning ready a beat
-          // later) used to clobber it back to 'agent_deployed' — which
-          // made the setup wizard reopen on every reload.
-          if (!WIZARD_DONE_STAGES_AUTH.has(doc.workflowStage)) {
-            doc.workflowStage = 'agent_deployed';
-          }
-          doc.updatedAt = new Date().toISOString();
-        });
-      } else if (!endpointReady && userDoc.agentSetupInProgress !== true) {
-        // Not RUNNING yet (no URL, or URL present but still deploying). Mark
-        // setup in progress but do NOT clobber an existing workflow stage
-        // (e.g. 'indexing'); only backfill the legacy 'agent_named' when the
-        // stage is still unset.
-        await saveUserDocWithRetry(cloudant, userId, (doc) => {
-          doc.agentSetupInProgress = true;
-          if (!doc.workflowStage) doc.workflowStage = 'agent_named';
-          doc.updatedAt = new Date().toISOString();
-        });
-      }
-
-      return res.json({
-        success: true,
-        status: deploymentStatus,
-        endpointReady,
-        endpoint,
-        startedAt,
-        provisionAttempted
-      });
+      const body = await checkAgentSetup(doClient, cloudant, userId);
+      return res.status(body.error === 'USER_NOT_FOUND' ? 404 : 200).json(body);
     } catch (error) {
       console.error(`[AGENT] Status check failed for ${req.session?.userId || 'unknown'}:`, error.message || error);
       res.status(500).json({
