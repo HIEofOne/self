@@ -357,7 +357,7 @@ export async function deleteEncounter(cloudant, userId, thread) {
   if (!d) return false;
   await cloudant.deleteDocument(GNAP_DB, d._id);
   await updateDoc(cloudant, encounterIndexIdFor(userId), (x) => { x.ids = (x.ids || []).filter((i) => i !== d._id); return true; });
-  return true;
+  return d;
 }
 
 /**

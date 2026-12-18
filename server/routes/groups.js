@@ -19,6 +19,7 @@ import { applyPseudonymMapping, summaryPatientName } from '../privacyFilter.js';
 import { medsAllergiesArtifact } from '../utils/summary-sections.js';
 import { recordPatientDecision as recordGnapDecision, stopSharing as stopGnapSharing, MAX_REPLY } from '../gnap/store.js';
 import { isThreadId } from '../gnap/grants.js';
+import { deleteConversation, isConversationId } from '../gnap/conversations.js';
 import { settleGrantPayment } from '../gnap/payments.js';
 import { forgetRequester } from '../gnap/instances.js';
 import { isVerified as emailTokenVerified } from '../emailVerification.js';
@@ -3910,6 +3911,24 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
     } catch (error) {
       console.error('[user-groups] stop sharing failed:', error?.message || error);
       res.status(500).json({ success: false, error: 'Failed to stop sharing' });
+    }
+  });
+
+  // DELETE /api/user-groups/requests/conversations/:id — the patient deletes
+  // one conversation from their phones (gnap/conversations.js): not while a
+  // request in it waits for them.
+  app.delete('/api/user-groups/requests/conversations/:id', async (req, res) => {
+    const userId = requireMatchingUser(req, res);
+    if (!userId) return;
+    try {
+      if (!isConversationId(req.params.id)) return res.status(400).json({ success: false, error: 'INVALID_REQUEST' });
+      const out = await deleteConversation(cloudant, userId, req.params.id);
+      if (!out.ok) return res.status(out.error === 'WAITING' ? 409 : 404).json({ success: false, error: out.error });
+      auditLog.logEvent({ type: 'conversation_deleted', userId, ip: req.ip, details: { rows: out.rows, entries: out.entries, said: out.said } });
+      res.json({ success: true, rows: out.rows, entries: out.entries, said: out.said });
+    } catch (error) {
+      console.error('[user-groups] delete conversation failed:', error?.message || error);
+      res.status(500).json({ success: false, error: 'Failed to delete the conversation' });
     }
   });
 
