@@ -209,10 +209,10 @@
                           <template v-else-if="it.said.s.suggestion">
                             <div class="mp__n mp__n--prompt"><span>MAIA could ask for <strong>{{ it.said.s.suggestion.words || 'the records' }}</strong><template v-if="it.said.s.suggestion.action === 'ask' && it.said.s.suggestion.question">: “{{ it.said.s.suggestion.question }}”</template></span></div>
                             <div class="mp__pair">
-                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenBusy || !asId" @click="sendSpoken(it.said.c, it.said.s)">Ask MAIA</button>
+                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenBusy || !asId || mirrorOnly" @click="sendSpoken(it.said.c, it.said.s)">Ask MAIA</button>
                             </div>
                           </template>
-                          <div v-else class="mp__n mp__n--plain"><span><button type="button" class="mp__link" :disabled="!!spokenBusy || !asId" @click="askSpokenAnyway(it.said.c, it.said.s)">{{ spokenBusy === it.said.s.id ? 'Asking MAIA…' : 'Ask MAIA this' }}</button></span></div>
+                          <div v-else class="mp__n mp__n--plain"><span><button type="button" class="mp__link" :disabled="!!spokenBusy || !asId || mirrorOnly" @click="askSpokenAnyway(it.said.c, it.said.s)">{{ spokenBusy === it.said.s.id ? 'Asking MAIA…' : 'Ask MAIA this' }}</button></span></div>
                           <div v-if="spokenError.id === it.said.s.id" class="mp__n mp__n--error">{{ spokenError.text }}</div>
                         </template>
                       </div>
@@ -794,12 +794,19 @@ const convs = computed<Conv[]>(() => {
   return [...map.values()].sort((a, b) => a.start - b.start);
 });
 const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
-/** When a conversation last changed, as far as its requests, replies and twin answers tell. */
-const lastAt = (c: Conv) => Math.max(0, ...c.rows.map((r) => ms(r.receivedAt)), ...c.entries.map((x) => ms(x.e.at)), ...c.asks.map((x) => ms(x.a.at)));
-/** How recent a conversation is still in progress, when the preview opens. */
+/** How recent a request is still a conversation in progress, when the preview opens. */
 const IN_PROGRESS_MS = 15 * 60 * 1000;
-const physicianOf = (c: Conv | null) => (!c ? '' : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row)
-  : c.asks[0] ? nameOf(c.asks[0].row) : c.physician || encOf(c.id)?.physicianName || '');
+/**
+ * The physician of a conversation: the guest the visit was with, or the
+ * first invited requester in it, else whoever asked first. Someone else's
+ * request in it (a stand-in's, from the Workbook) doesn't rename it.
+ */
+const physicianOf = (c: Conv | null) => {
+  if (!c) return '';
+  const invited = c.rows.find((r) => r.requester?.invited);
+  return encOf(c.id)?.physicianName || c.physician || (invited ? nameOf(invited)
+    : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row) : c.asks[0] ? nameOf(c.asks[0].row) : '');
+};
 
 /** A conversation + just started on one phone: empty until something is sent in it. */
 const blank = reactive<Record<Side, { id: string; physician?: string; invitation?: string } | null>>({ patient: null, physician: null });
@@ -1168,7 +1175,7 @@ const askItems = (r: Row, a: TwinAsk, seq: number, from: Statement | null = null
 const itemsOf = (c: Conv, side: Side): Item[] => {
   if (c.me) return meItems();
   const out: Item[] = [];
-  c.rows.forEach((r, seq) => {
+  c.rows.filter((r) => side === 'patient' || rowOnPhysicianPhone(r)).forEach((r, seq) => {
     const tr = ms(r.receivedAt);
     const td = r.decidedAt ? Math.max(tr, ms(r.decidedAt)) : tr;
     out.push({ key: `${r.id}:ask`, t: tr, rank: RANK.request, seq, bubble: requestBubble(r, side) });
@@ -1178,6 +1185,7 @@ const itemsOf = (c: Conv, side: Side): Item[] => {
     out.push({ key: `${r.id}:block`, t: r.status === 'pending' ? tr : td, rank: RANK.block, seq, row: r });
   });
   c.entries.forEach(({ row, e, i }, n) => {
+    if (side === 'physician' && !rowOnPhysicianPhone(row)) return;
     const shownE = entryFor(row, e, side);
     if (shownE) out.push(...entryItems(row, shownE, i, side, 1000 + n));
   });
@@ -1290,7 +1298,7 @@ const subtitleOf = (side: Side) => {
   if (!c) return 'Your digital twin';
   if (c.me) return 'Only you see this';
   if (c.blank) return 'New conversation';
-  const r = c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
+  const r = c.rows.find((x) => nameOf(x) === physicianOf(c)) || c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
   if (!r) return c.spoken ? 'What was said in your visit' : '';
   if (r.route === 'gnap-group' && r.groupName) return `Through ${r.groupName}`;
   // How a guest came in (Phone_First_Setup.md §6.6, §6.10): let in, in person, or by a link.
@@ -1354,14 +1362,13 @@ const load = async () => {
     const onLast = { patient: at.patient >= before.patient.length - 1, physician: at.physician >= before.physician.length - 1 };
     const movesBefore = { ...moved };
     patientName.value = typeof d.patientName === 'string' ? d.patientName : '';
-    const convsBefore = new Set(convs.value.map((c) => c.id));
+    const rowsBefore = new Set(rows.value.map((r) => r.id));
     rows.value = list;
     if (!live.value && !demo.value) {
-      const theirs = convs.value.filter((c) => c.rows.length && !previewOwns(c) && physicianOf(c) && physicianOf(c) !== askingAs.value);
-      // A conversation in progress (recent) when the preview opens; later, a new conversation a guest asks in.
-      const pick = first ? theirs.filter((c) => Date.now() - lastAt(c) < IN_PROGRESS_MS).sort((a, b) => lastAt(a) - lastAt(b)).pop()
-        : theirs.filter((c) => !convsBefore.has(c.id)).pop();
-      if (pick && physicianOf(pick) !== guest.value?.name) showGuest(physicianOf(pick));
+      const theirs = list.filter((r) => r.requester?.name && !mineByRow.value.has(r.id) && r.requester.name !== askingAs.value);
+      // Someone asking now when the preview opens (the last few minutes); later, whoever asks next.
+      const pick = first ? theirs.filter((r) => Date.now() - ms(r.receivedAt) < IN_PROGRESS_MS).pop() : theirs.filter((r) => !rowsBefore.has(r.id)).pop();
+      if (pick && nameOf(pick) !== guest.value?.name) showGuest(nameOf(pick));
     }
     // S10: the doctor scanned the code and asked; their request replaces the code on the screen.
     if (!live.value && inv.open && inv.view === 'qr') {
@@ -1756,7 +1763,7 @@ const sheetOptions = (side: Side): SheetOption[] => {
 };
 const onSend = (side: Side) => {
   if (side === 'physician') {
-    if (!ask.text.trim() || ask.busy || !asId.value) return;
+    if (!ask.text.trim() || ask.busy || !asId.value || mirrorOnly.value) return;
     // A drafted request being checked: this tap sends it.
     if (ask.stage === 'review') { void sendAsk(); return; }
   } else if (onMe('patient')) { void askMe(); return; }
@@ -1997,7 +2004,11 @@ const guest = ref<{ name: string } | null>(null);
 const standIn = reactive(new Set<string>());
 const idle = computed(() => !live.value && !demo.value && !guest.value);
 const mirrorOnly = computed(() => !live.value && !demo.value);
-const onPhysicianPhone = (c: Conv) => live.value || (demo.value ? previewOwns(c) : !!guest.value && !previewOwns(c) && physicianOf(c) === guest.value.name);
+/** A request on the preview's physician phone: that physician's own, as their phone shows only theirs. */
+const rowOnPhysicianPhone = (r: Row) => live.value
+  || (demo.value ? mineByRow.value.has(r.id) : !!guest.value && !mineByRow.value.has(r.id) && nameOf(r) === guest.value.name);
+const onPhysicianPhone = (c: Conv) => live.value || (demo.value ? previewOwns(c)
+  : !!guest.value && (c.rows.some(rowOnPhysicianPhone) || physicianOf(c) === guest.value.name));
 const physicianOnPhone = computed(() => (live.value || demo.value ? askingAs.value : guest.value?.name || ''));
 const showGuest = (name: string) => {
   if (demo.value) endDemo();
@@ -2553,7 +2564,8 @@ const askSpoken = async (c: Conv, s: Statement) => {
 };
 const sendSpoken = async (c: Conv, s: Statement, given?: Suggestion | Draft) => {
   const d = given || s.suggestion;
-  if (!d || !asId.value || spokenBusy.value) return;
+  // The Workbook's preview sends only as its stand-in, in the demo: a guest's words are theirs to send, from their phone.
+  if (!d || !asId.value || spokenBusy.value || mirrorOnly.value) return;
   spokenBusy.value = s.id;
   spokenError.id = '';
   try {
@@ -2576,7 +2588,7 @@ const sendSpoken = async (c: Conv, s: Statement, given?: Suggestion | Draft) => 
 };
 /** "Ask MAIA this" under something the physician said that MAIA didn't take for a request: drafted as put to MAIA, then sent. */
 const askSpokenAnyway = async (c: Conv, s: Statement) => {
-  if (!asId.value || spokenBusy.value) return;
+  if (!asId.value || spokenBusy.value || mirrorOnly.value) return;
   spokenError.id = '';
   try {
     const d = await draftRequest(asId.value, s.text, { toMaia: true });

@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.17 (2026-12-17). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.18 (2026-12-18). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -621,7 +621,12 @@ and *Someone here now* shows the in-person code there. A physician who
 scans it with their own phone, in another browser, is in: the label names
 them, and their phone on the computer shows what their own phone shows, as
 it happens, with their entry box inactive ("<name> writes from their own
-phone"). A physician who asks in a new conversation, or one whose
+phone"). (v0.18) Nothing on it acts for them: under what they said, **Ask
+MAIA** is shown as on their phone but inactive, and it shows only their own
+requests, as their phone does. A conversation is the physician's it was with
+(the visit's guest, or the first invited requester in it), so another
+request in it doesn't rename it on the patient's phone or take it off the
+physician's. A physician who asks in a new conversation, or one whose
 conversation was in progress (the last 15 minutes) when the preview opens,
 is shown the same way. **Demo as Dr. Preview**, at the top right, lets the
 patient try the physician's side themselves, as a stand-in whose requests
@@ -903,6 +908,10 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.18 (2026-12-18): the Workbook's physician phone, showing a guest, no
+  longer sends for them (its Ask MAIA under their words sent as the
+  stand-in, which renamed their conversation and took it off that phone),
+  and shows only their own requests (§6.10).
 - v0.17 (2026-12-17): the Workbook's Mobile Preview as a demonstration: the
   patient's phone named as in the Patient Summary, the physician's phone
   blank and grayed until a physician joins, then theirs as their phone shows
