@@ -60,6 +60,8 @@ export const invitationSummary = (inv, now = Date.now()) => ({
   askEmail: !!inv.askEmail,
   // The email they verified, when one was asked for or they were let in with one.
   redeemerEmail: inv.redeemerEmail || inv.letIn?.email || null,
+  // When they signed out of MAIA on their phone, until they sign in again (Phone_First_Setup.md §6.10).
+  signedOutAt: inv.redeemedAt && !inv.withdrawnAt ? (inv.signedOutAt || null) : null,
   // The link, while it can still be used.
   ...(invitationState(inv, now) === 'open' && inv.token ? { token: inv.token } : {})
 });
@@ -75,7 +77,35 @@ export async function invitationStands(cloudant, invitationId) {
 export async function clinicianOfSession(cloudant, req) {
   const id = req.session?.clinicianId;
   const c = id ? await getDoc(cloudant, `clin_${id}`) : null;
-  return c && c.type === 'gnap_clinician' ? c : null;
+  if (!c || c.type !== 'gnap_clinician') return null;
+  // Signed in again, here or on another device: the patients' phones are told they're back.
+  if (c.signedOutAt) {
+    await markClinicianSignedIn(cloudant, c, true).catch(() => {});
+    delete c.signedOutAt;
+  }
+  return c;
+}
+
+/**
+ * Whether an invited clinician is signed in, kept on each patient's
+ * invitation they hold (`signedOutAt`), so the patients' phones follow it:
+ * the Workbook's physician phone goes back to waiting when its guest signs
+ * out (Phone_First_Setup.md §6.10). Their next signed-in call marks them back.
+ */
+export async function markClinicianSignedIn(cloudant, clin, signedIn, at = new Date().toISOString()) {
+  if (!clin || clin.type !== 'gnap_clinician') return;
+  const id = clin._id.slice(5);
+  const mark = (d) => {
+    if (signedIn) {
+      if (!d.signedOutAt) return false;
+      delete d.signedOutAt;
+    } else d.signedOutAt = at;
+    return true;
+  };
+  for (const p of clin.patients || []) {
+    await updateDoc(cloudant, p.invitationId, (d) => (d.type === 'gnap_invitation' && d.clinicianId === id && !d.withdrawnAt ? mark(d) : false)).catch(() => null);
+  }
+  await updateDoc(cloudant, clin._id, mark).catch(() => null);
 }
 
 /** The invitation by which this clinician stands with the patient at this address, if it still does. */

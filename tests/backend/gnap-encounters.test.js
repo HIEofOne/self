@@ -541,5 +541,73 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
       expect((await theirs('lee', THREAD, 'listen')).body.error).toBe('LISTENING_OFF');
       expect((await theirList('lee')).enabled).toBe(false);
     });
+
+    it('signs out: the patient\'s list says so, until they sign in again (Phone_First_Setup.md §6.10)', async () => {
+      const { invitationId } = await invited();
+      const mine = async () => (await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations.find((i) => i.id === invitationId);
+      expect((await mine()).signedOutAt).toBeNull();
+      expect((await request(server).post('/gnap/clinician/logout').set('x-test-session', 'lee').send({})).body.success).toBe(true);
+      expect((await mine()).signedOutAt).toBe(new Date(clock).toISOString());
+      // An event told the patient's phones (the invitation changed).
+      expect(changeOf('maia_gnap', cloudant.db('maia_gnap').get(invitationId))).toMatchObject({ userId: 'pat01', id: null });
+      // Back with their passkey on another phone: their first call marks them signed in.
+      const o = await request(server).post('/gnap/clinician/passkey/login-options').set('x-test-session', 'lee-2').send({});
+      const v = await request(server).post('/gnap/clinician/passkey/login-verify').set('x-test-session', 'lee-2').send({ challengeId: o.body.challengeId, response: { id: 'cred-lee' } });
+      expect(v.body.success).toBe(true);
+      expect((await request(server).get('/gnap/clinician/me').set('x-test-session', 'lee-2')).body.signedIn).toBe(true);
+      expect((await mine()).signedOutAt).toBeNull();
+      // Withdrawn, the list says nothing of it.
+      await request(server).post('/gnap/clinician/logout').set('x-test-session', 'lee-2').send({});
+      await asPatient(request(server).post(`/api/invitations/${invitationId}/withdraw`)).send({ userId: 'pat01' });
+      expect((await mine()).signedOutAt).toBeNull();
+    });
+
+    it('lets the patient delete a conversation from both phones: what it shares stops; not while a request in it waits', async () => {
+      await turnOn();
+      const { phone, instanceId } = await invited();
+      const access = { type: ACCESS_TYPE_V2, actions: ['ask'], datatypes: ['lab-results'], purpose: 'clinical', question: 'What was her last A1c?' };
+      const ask = async (thread) => (await signed(phone, null, 'POST', `/gnap/as/${AS_ID}`, { access_token: { access: [access] }, client: instanceId, maia_thread: thread })).status;
+      expect(await ask(THREAD)).toBe(200);
+      const { session } = (await step(THREAD, 'listen')).body;
+      await step(THREAD, 'said', { session, items: [{ text: 'How are you today?', voice: 'A' }] });
+      await step(THREAD, 'stop', { session });
+      const rows = async () => (await asPatient(request(server).get('/api/user-groups/requests?userId=pat01'))).body.requests;
+      const [row] = await rows();
+      expect(row).toMatchObject({ thread: THREAD, status: 'accepted' });
+      // The patient writes to them from a new conversation: filed there, carried by this request.
+      const OTHER = 'patient-new-thread-2';
+      const wrote = await asPatient(request(server).post(`/api/user-groups/requests/${row.id}/reply?userId=pat01`)).send({ userId: 'pat01', text: 'See you in June.', thread: OTHER });
+      expect(wrote.status).toBe(200);
+      const grantOf = () => cloudant.db('maia_gnap').get(`gr_${row.id.slice('asreq_gnap_'.length)}`);
+      expect(grantOf().replies.map((e) => e.thread)).toEqual([OTHER]);
+      const del = (id) => asPatient(request(server).delete(`/api/user-groups/requests/conversations/${encodeURIComponent(id)}?userId=pat01`));
+
+      // Deleting the new conversation takes the patient's words off the request, and off what they read.
+      expect((await del(OTHER)).body).toMatchObject({ success: true, rows: 0, entries: 1, said: false });
+      expect((await rows())[0].replies).toEqual([]);
+      expect(grantOf().replies).toEqual([]);
+
+      // A request waiting for the patient holds its conversation.
+      expect(await ask('waiting-thread-3')).toBe(200);
+      const waiting = [...cloudant.db('maia_as_requests').values()].find((r) => r.thread === 'waiting-thread-3');
+      await cloudant.saveDocument('maia_as_requests', { ...waiting, status: 'pending' });
+      const held = await del('waiting-thread-3');
+      expect(held.status).toBe(409);
+      expect(held.body.error).toBe('WAITING');
+
+      // Their conversation: the request, what was said, and their access go, on both phones.
+      const tokens = grantOf().tokenIds || [];
+      expect((await del(THREAD)).body).toMatchObject({ success: true, rows: 1, said: true });
+      expect((await rows()).map((r) => r.thread)).toEqual(['waiting-thread-3']);
+      expect((await list()).encounters).toEqual([]);
+      expect(grantOf().state).toBe('canceled');
+      for (const id of tokens) expect(cloudant.db('maia_gnap').get(id).revoked).toBe(true);
+      const theirRows = (await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'lee')).body.rows;
+      expect(theirRows.map((r) => r.thread)).toEqual(['waiting-thread-3']);
+      expect((await del(THREAD)).status).toBe(404);
+      expect((await del('bad id!')).status).toBe(400);
+      // Only the patient's own.
+      expect((await request(server).delete(`/api/user-groups/requests/conversations/waiting-thread-3?userId=pat01`).set('x-test-user', 'someone-else')).status).toBe(403);
+    });
   });
 });

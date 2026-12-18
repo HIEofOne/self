@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.18 (2026-12-18). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.19 (2026-12-18). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -578,7 +578,9 @@ sheet of its own, opaque, like an iPhone menu:
   conversation with Dr. Lee**, for the guest on screen when the patient can
   write to them.
 - **Your guests**, newest first: everyone invited or let in. A tap starts a
-  new conversation with them, or opens their latest.
+  new conversation with them, or opens their latest. (v0.19) A guest who
+  signed out of MAIA on their phone is marked *signed out*, until they sign
+  in again.
 - **Someone here now**: the in-person QR, filling the card, with the minutes
   left and **Done**. When it's used, it closes and the new guest's
   conversation opens.
@@ -635,7 +637,22 @@ are real; **End the demo** goes back to the physician it showed before.
 microphone listens; once one screen listens, the offer goes from the
 others. For a demonstration: the preview on the computer, the code shown
 from its patient phone, the doctor's side on a phone. A phone browser in the
-background stops listening, so there the computer listens.
+background stops listening, so there the computer listens. (v0.19) When the
+guest signs out on their phone, the physician phone goes back to *Waiting
+for a physician* and the patient's phone says so; it shows them again when
+they sign in again (their invitation keeps `signedOutAt` until then, and
+each change tells the patient's phones).
+
+**Deleting a conversation** (v0.19). The trash at the top of the patient's
+phone deletes the conversation on screen, after asking: its requests, the
+answers, what the patient wrote or asked their twin in it, and what was
+said, from both phones. What its requests still share stops (their grants'
+tokens are revoked); what the physician already saved stays with them, and
+the patient's rules stay. A request in it that waits for the patient holds
+it: they share or decline it first. The patient's folder log keeps its
+record of what was asked and shared, as when the server prunes old
+requests. *Me and my MAIA* has no trash: its topics have their own Delete
+(§6.9). A new conversation not yet written in just closes.
 
 **A patient signed in on the scanning browser** (v0.17). The page a code or
 a link opens (`/i/<token>`) asks first when a patient is signed in on that
@@ -908,6 +925,10 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.19 (2026-12-18): a guest signing out on their phone shows on the
+  patient's phones (the Workbook's physician phone waits again; *Your
+  guests* says *signed out*), and the patient can delete a conversation
+  with the trash at the top of their phone (§6.10).
 - v0.18 (2026-12-18): the Workbook's physician phone, showing a guest, no
   longer sends for them (its Ask MAIA under their words sent as the
   stand-in, which renamed their conversation and took it off that phone),

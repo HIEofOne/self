@@ -16,7 +16,7 @@
  *   POST  /gnap/clinician/passkey/register-options, …/register-verify   a new clinician
  *   POST  /gnap/clinician/passkey/login-options,    …/login-verify      a returning one
  *   GET   /gnap/clinician/me                  their name and the patients who invited them
- *   POST  /gnap/clinician/logout
+ *   POST  /gnap/clinician/logout            signs out here; their patients' phones are told (`signedOutAt`)
  *   POST  /gnap/invite/:token/redeem          signed with this device's request key: redeem once
  *   POST  /gnap/invite/:token/join            signed: an in-person invitation, redeemed with a name only
  *   POST  /gnap/invite/:token/email, …/email/verify   the email an invitation asks for, before it is used
@@ -50,7 +50,7 @@ import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk }
 import {
   INVITE_DAYS, MAX_INVITE_DAYS, MAX_INVITATIONS, INVITED_INSTANCE_DAYS, TOKEN_RE,
   newToken, invitationIdFor, indexIdFor, newSubject, newClinicianId, clinicianCredIdFor,
-  invitationState, invitationSummary, indexInvitation, clinicianOfSession, clinicianStanding
+  invitationState, invitationSummary, indexInvitation, clinicianOfSession, clinicianStanding, markClinicianSignedIn
 } from '../gnap/invitations.js';
 import { normalizeCard, policySentence } from './policies.js';
 import { summaryPatientName } from '../privacyFilter.js';
@@ -576,7 +576,10 @@ export default function setupInvitationRoutes(app, {
     res.json({ signedIn: true, name: clin.name, hasPasskey: (clin.credentials || []).length > 0, patients });
   });
 
-  app.post('/gnap/clinician/logout', (req, res) => {
+  app.post('/gnap/clinician/logout', async (req, res) => {
+    // Their patients' phones are told they signed out (§6.10).
+    const clin = await clinicianOf(req).catch(() => null);
+    if (clin) await markClinicianSignedIn(cloudant, clin, false, iso(now())).catch(() => {});
     // A browser where a patient is signed in keeps the patient's session; a clinician-only one ends.
     if (req.session && !req.session.userId && typeof req.session.destroy === 'function') {
       return req.session.destroy(() => res.json({ success: true }));

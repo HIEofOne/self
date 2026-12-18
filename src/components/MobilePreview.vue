@@ -45,6 +45,11 @@
                     <span>{{ at[side] + 1 }} of {{ pagesOf(side).length }}</span>
                     <button type="button" class="mp__nav" :disabled="at[side] >= pagesOf(side).length - 1" aria-label="Later conversation" @click="goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
                   </template>
+                  <!-- The patient deletes the conversation on screen (Phone_First_Setup.md §6.10); their own with their twin has its own Delete -->
+                  <button v-if="canDelete(side)" type="button" class="mp__nav mp__plus" aria-label="Delete this conversation" @click="deleteConv(shown('patient'))">
+                    <q-icon name="delete_outline" size="20px" />
+                    <q-tooltip>Delete this conversation</q-tooltip>
+                  </button>
                   <button v-if="canListen(side) && (hearing(side) || !onMe(side))" type="button" class="mp__nav mp__plus" :class="{ 'mp__mic--on': hearing(side) }" :disabled="hear.starting"
                     :aria-label="hearing(side) ? 'Stop listening' : 'Listen to the visit'" :aria-pressed="hearing(side)" @click="onMic(side)">
                     <q-icon :name="hearing(side) ? 'mic' : 'mic_none'" size="21px" />
@@ -1365,7 +1370,7 @@ const load = async () => {
     const rowsBefore = new Set(rows.value.map((r) => r.id));
     rows.value = list;
     if (!live.value && !demo.value) {
-      const theirs = list.filter((r) => r.requester?.name && !mineByRow.value.has(r.id) && r.requester.name !== askingAs.value);
+      const theirs = list.filter((r) => r.requester?.name && !mineByRow.value.has(r.id) && r.requester.name !== askingAs.value && !knownOut?.has(r.requester.name));
       // Someone asking now when the preview opens (the last few minutes); later, whoever asks next.
       const pick = first ? theirs.filter((r) => Date.now() - ms(r.receivedAt) < IN_PROGRESS_MS).pop() : theirs.filter((r) => !rowsBefore.has(r.id)).pop();
       if (pick && nameOf(pick) !== guest.value?.name) showGuest(nameOf(pick));
@@ -1482,7 +1487,8 @@ const sheet = reactive<Record<Side, boolean>>({ patient: false, physician: false
 // ── Inviting a physician (server/routes/invitations.js) ─────────────────
 interface Invitation {
   id: string; name: string; anything: boolean; state: 'open' | 'redeemed' | 'expired' | 'withdrawn'; createdAt: string; expiresAt: string;
-  redeemedAt: string | null; redeemerName: string | null; letIn?: boolean; inPerson?: boolean; askEmail?: boolean; redeemerEmail?: string | null; url?: string
+  redeemedAt: string | null; redeemerName: string | null; letIn?: boolean; inPerson?: boolean; askEmail?: boolean; redeemerEmail?: string | null; url?: string;
+  signedOutAt?: string | null
 }
 const inv = reactive({
   open: false, name: '', anything: true, days: 7, askEmail: false, busy: false, error: '', copied: false, qr: '',
@@ -1510,7 +1516,8 @@ const openPlus = () => { plus.open = true; void loadInvites(); };
 /** What the patient is told of each guest: how they came in. */
 const noteOfGuest = (i: Invitation) => {
   const email = i.redeemerEmail ? ` · ${i.redeemerEmail}` : '';
-  return i.letIn ? `You let them in${email || ' · in person'}` : i.inPerson ? `Joined in person${email}` : `You invited them${email}`;
+  const how = i.letIn ? `You let them in${email || ' · in person'}` : i.inPerson ? `Joined in person${email}` : `You invited them${email}`;
+  return i.signedOutAt ? `${how} · signed out` : how;
 };
 const guestOf = (name: string) => {
   const i = inv.all.find((x) => x.state === 'redeemed' && (x.redeemerName || x.name) === name);
@@ -1583,6 +1590,8 @@ const saveEmailInPerson = async (want: boolean) => {
 /** Guests who arrived since this phone started: said on their page, and their page comes into view. */
 const arrivals = reactive<Record<string, string>>({});
 let knownRedeemed: Set<string> | null = null;
+/** Guests signed out of MAIA on their own phone, by name (§6.10): the physician phone waits for a physician again. */
+let knownOut: Set<string> | null = null;
 const arrived = async (i: Invitation) => {
   const name = i.redeemerName || i.name || 'Your guest';
   showGuest(name);
@@ -1612,6 +1621,18 @@ const loadInvites = async () => {
       const redeemed = all.filter((i) => i.state === 'redeemed');
       if (knownRedeemed) for (const i of redeemed) if (!knownRedeemed.has(i.id)) { knownRedeemed.add(i.id); void arrived(i); }
       knownRedeemed = knownRedeemed || new Set(redeemed.map((i) => i.id));
+      // The guest on the physician phone signed out: it waits again, until they (or another) sign in or ask.
+      const signedIn = new Map<string, boolean>();
+      for (const i of redeemed) { const n = i.redeemerName || i.name; signedIn.set(n, !!signedIn.get(n) || !i.signedOutAt); }
+      const out = new Set([...signedIn].filter(([, yes]) => !yes).map(([n]) => n));
+      if (!live.value && guest.value && out.has(guest.value.name)) {
+        if (knownOut) showFlash('patient', `${guest.value.name} signed out.`);
+        guest.value = null;
+      } else if (knownOut && !live.value && !demo.value && !guest.value) {
+        const back = [...knownOut].find((n) => signedIn.get(n));
+        if (back) showGuest(back);
+      }
+      knownOut = out;
       // The link just made was accepted (or ended) while the sheet was open.
       const ended = inv.made ? all.find((i) => i.id === inv.made?.id && i.state !== 'open') : undefined;
       if (ended) {
@@ -2531,6 +2552,38 @@ const deleteSaid = (c: Conv) => {
     await loadEncounters();
   });
 };
+// ── Deleting a conversation (Phone_First_Setup.md §6.10) ──
+/** The page on the patient's phone can be deleted: any conversation but their own with their twin (its topics have their own Delete). */
+const canDelete = (side: Side) => side === 'patient' && !live.value && !!shown('patient') && !shown('patient')?.me;
+const deleteConv = (c: Conv | null) => {
+  if (!c || c.me) return;
+  if (c.blank) { blank.patient = null; return; }
+  const who = physicianOf(c);
+  if (c.rows.some((r) => r.status === 'pending' && !isMessage(r))) {
+    $q.dialog({ title: 'A request in it is waiting', message: `Share or decline what ${who || 'they'} asked first, then delete the conversation.`, ok: { label: 'OK', flat: true } });
+    return;
+  }
+  $q.dialog({
+    title: 'Delete this conversation?',
+    message: `Everything in it is deleted from your MAIA: the requests, the answers${c.spoken ? ', what was said' : ''} and what you wrote.`
+      + `${who ? ` It is gone from ${who}'s phone too, and MAIA stops anything it still shares with them; what they already saved stays with them.` : ''} Your rules stay.`,
+    cancel: true, persistent: false, ok: { label: 'Delete', color: 'negative', flat: true }
+  }).onOk(async () => {
+    if (hear.session && hear.thread === c.id) stopListening();
+    const res = await fetch(`/api/user-groups/requests/conversations/${encodeURIComponent(c.id)}?${q()}`, { method: 'DELETE', credentials: 'include' }).catch(() => null);
+    if (res?.status === 401) { signedOut.value = true; return; }
+    const d = res ? await res.json().catch(() => ({})) : {};
+    if (!res?.ok && d.error !== 'NOT_FOUND') {
+      $q.dialog({ title: "It wasn't deleted", message: d.error === 'WAITING' ? 'A request in it is waiting for you. Decide it first.' : 'Try again.', ok: { label: 'OK', flat: true } });
+      return;
+    }
+    await Promise.all([load(), loadEncounters()]);
+    await nextTick();
+    place('patient', Math.min(at.patient, Math.max(0, pagesOf('patient').length - 1)), false);
+    showFlash('patient', 'The conversation is deleted.');
+  });
+};
+
 /** "Ask MAIA" under what the physician said: the drafted request, sent from their phone, in that conversation. */
 const spokenBusy = ref('');
 const spokenError = reactive({ id: '', text: '' });
