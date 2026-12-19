@@ -42,7 +42,7 @@ import { randomBytes } from 'crypto';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { PDFDocument } from 'pdf-lib';
 import { getSpacesEndpoint, getSpacesBucketName } from '../utils/storage-config.js';
-import { streamChanges } from '../gnap/events.js';
+import { streamChanges, publishChange, guestSeen, isGuestHere, HERE_MS } from '../gnap/events.js';
 import { isFeatureEnabled } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
@@ -50,7 +50,7 @@ import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk }
 import {
   INVITE_DAYS, MAX_INVITE_DAYS, MAX_INVITATIONS, INVITED_INSTANCE_DAYS, TOKEN_RE,
   newToken, invitationIdFor, indexIdFor, newSubject, newClinicianId, clinicianCredIdFor,
-  invitationState, invitationSummary, indexInvitation, clinicianOfSession, clinicianStanding, markClinicianSignedIn
+  invitationState, invitationSummary, indexInvitation, clinicianOfSession, clinicianStanding, markClinicianSignedIn, markSeen
 } from '../gnap/invitations.js';
 import { normalizeCard, policySentence } from './policies.js';
 import { summaryPatientName } from '../privacyFilter.js';
@@ -129,7 +129,7 @@ const readSourcePdfFromSpaces = async (userDoc) => {
 export default function setupInvitationRoutes(app, {
   cloudant, gnapHooks = {}, webauthn = null, now = () => Date.now(),
   publicBaseUrl = () => process.env.PUBLIC_APP_URL, auditLog = { logEvent: () => {} },
-  readSourcePdf = readSourcePdfFromSpaces, sendEmail = async () => false
+  readSourcePdf = readSourcePdfFromSpaces, sendEmail = async () => false, hereMs = HERE_MS
 } = {}) {
   const on = () => isFeatureEnabled('gnap');
   const saveNew = (doc) => cloudant.saveDocument(GNAP_DB, doc);
@@ -210,14 +210,20 @@ export default function setupInvitationRoutes(app, {
 
   // ── The patient's side ────────────────────────────────────────────────
 
+  // Every one of them: a guest left off this list would still have their access.
   const listOf = async (userId) => {
     const idx = await getDoc(cloudant, indexIdFor(userId));
-    const docs = [];
-    for (const id of (idx?.ids || []).slice(-50)) {
-      const d = await getDoc(cloudant, id);
-      if (d && d.type === 'gnap_invitation' && d.userId === userId) docs.push(d);
-    }
-    return docs;
+    const docs = await Promise.all((idx?.ids || []).map((id) => getDoc(cloudant, id)));
+    return docs.filter((d) => d && d.type === 'gnap_invitation' && d.userId === userId);
+  };
+  /** Links and codes nobody used that ended over a day ago: they leave the list as a new one joins it. */
+  const unusedAndOver = (docs) => docs.filter((d) => !d.redeemedAt && invitationState(d, now()) !== 'open'
+    && now() - Date.parse(d.withdrawnAt || d.expiresAt) > DAY_MS).map((d) => d._id);
+  /** What the patient sees of a guest beyond the invitation: whether they have a passkey, and their page open now. */
+  const guestDetails = async (d) => {
+    if (invitationState(d, now()) !== 'redeemed') return {};
+    const clin = d.clinicianId ? await getDoc(cloudant, `clin_${d.clinicianId}`) : null;
+    return { hasPasskey: !!(clin?.credentials || []).length, here: !d.signedOutAt && isGuestHere(d.userId, d.subject) };
   };
 
   app.get('/api/invitations', async (req, res) => {
@@ -225,7 +231,9 @@ export default function setupInvitationRoutes(app, {
     const userId = sessionUser(req, res);
     if (!userId) return;
     try {
-      const list = (await listOf(userId)).map((d) => ({ ...invitationSummary(d, now()), ...(d.token && invitationState(d, now()) === 'open' ? { url: linkOf(d.token) } : {}) }))
+      const list = (await Promise.all((await listOf(userId)).map(async (d) => ({
+        ...invitationSummary(d, now()), ...(await guestDetails(d)), ...(d.token && invitationState(d, now()) === 'open' ? { url: linkOf(d.token) } : {})
+      }))))
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       const userDoc = await getUser(userId);
       res.set('Cache-Control', 'no-store');
@@ -246,7 +254,8 @@ export default function setupInvitationRoutes(app, {
       const name = cleanName(req.body?.name);
       if (!name && !inPerson) return res.status(400).json({ success: false, error: 'NAME_NEEDED' });
       const days = Math.min(MAX_INVITE_DAYS, Math.max(1, Math.round(Number(req.body?.days) || INVITE_DAYS)));
-      const standing = (await listOf(userId)).filter((d) => ['open', 'redeemed'].includes(invitationState(d, now())));
+      const before = await listOf(userId);
+      const standing = before.filter((d) => ['open', 'redeemed'].includes(invitationState(d, now())));
       if (standing.length >= MAX_INVITATIONS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
       const userDoc = await getUser(userId);
       if (!userDoc?.asId) return res.status(409).json({ success: false, error: 'NO_REQUEST_LINK' });
@@ -260,7 +269,7 @@ export default function setupInvitationRoutes(app, {
         createdAt: iso(now()), expiresAt: iso(now() + (inPerson ? IN_PERSON_MINUTES * 60 * 1000 : days * DAY_MS))
       };
       await saveNew(doc);
-      await indexInvitation(cloudant, saveNew, userId, doc._id);
+      await indexInvitation(cloudant, saveNew, userId, doc._id, unusedAndOver(before));
       log('gnap_invitation_created', { userId, invitation: doc._id, anything: doc.anything, inPerson, askEmail, ...(inPerson ? {} : { days }) });
       res.json({ success: true, invitation: { ...invitationSummary(doc, now()), url: linkOf(token) } });
     } catch (e) {
@@ -414,7 +423,7 @@ export default function setupInvitationRoutes(app, {
       const inv = {
         _id: invId, type: 'gnap_invitation', userId, name, anything: true,
         createdAt: at, expiresAt: at, redeemedAt: at, clinicianId, subject, redeemerName: name,
-        letIn: { requestId: rowId, email, ...(emailed ? {} : { withPatient: true }) }, instanceIds: [grant.instanceId]
+        letIn: { requestId: rowId, email, ...(row.requester?.withPatient ? { withPatient: true } : {}) }, instanceIds: [grant.instanceId]
       };
       await saveNew(inv);
       await indexInvitation(cloudant, saveNew, userId, invId);
@@ -501,6 +510,8 @@ export default function setupInvitationRoutes(app, {
         await saveNew({ _id: clinicianCredIdFor(v.credentialId), type: 'gnap_clinician_credential', clinicianId: c.clinicianId });
         req.session.clinicianId = c.clinicianId;
         log('gnap_clinician_passkey_added', { clinician: c.clinicianId });
+        // Their patients' phones show it (§6.10).
+        for (const p of clin.patients || []) publishChange(p.userId);
         return res.json({ success: true, name: clin.name });
       }
       const id = newClinicianId();
@@ -837,6 +848,15 @@ export default function setupInvitationRoutes(app, {
     return { rows, views };
   };
 
+  /** Their phone has this patient's page on screen: the patient's phones show them as here, then when they were last seen (§6.10). */
+  const seen = async (inv) => {
+    const at = now();
+    const tell = (saved) => { if (!saved) publishChange(inv.userId); };
+    const fresh = guestSeen(inv.userId, inv.subject, () => { void markSeen(cloudant, inv, at, { leaving: true }).catch(() => false).then(tell); }, hereMs);
+    const saved = await markSeen(cloudant, inv, at).catch(() => false);
+    if (fresh) tell(saved);
+  };
+
   app.get('/gnap/clinician/patients/:asId/conversations', async (req, res) => {
     if (!on()) return off(res);
     res.set('Cache-Control', 'no-store');
@@ -845,6 +865,7 @@ export default function setupInvitationRoutes(app, {
       if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
       const inv = await standingWith(clin, req.params.asId);
       if (!inv) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      await seen(inv);
       const userDoc = await getUser(inv.userId);
       const { rows, views } = await conversationsOf(clin, inv, userDoc);
       // The pages of the patient's file they may open from what they were told (the page route checks again).

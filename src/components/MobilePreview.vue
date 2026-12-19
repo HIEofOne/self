@@ -360,7 +360,24 @@
 
               <!-- +: a new topic or conversation, a guest, or a way in for someone (Phone_First_Setup.md §6.10) -->
               <div v-if="side === 'patient' && plus.open" class="mp__sheet-back mp__sheet-back--dim" @click.self="plus.open = false">
-                <div class="mp__sheet mp__sheet--scroll" role="dialog" aria-label="New, your guests and invitations">
+                <!-- Earlier guests: when they were last seen, how they joined, and Remove, which ends their access -->
+                <div v-if="plus.history" class="mp__sheet mp__sheet--scroll" role="dialog" aria-label="Earlier guests">
+                  <button type="button" class="mp__sheet-back-btn" @click="plus.history = false"><q-icon name="chevron_left" size="22px" />Back</button>
+                  <div class="mp__sheet-title">History</div>
+                  <div v-for="g in pastGuests" :key="g.name" class="mp__guest">
+                    <button type="button" class="mp__guest-open" @click="openGuest(g.name)">
+                      <span class="mp__sheet-text">
+                        <span class="mp__sheet-label">{{ g.name }}</span>
+                        <span class="mp__sheet-sub">{{ statusOf(g) }}</span>
+                        <span class="mp__pills"><span v-for="t in tagsOf(g)" :key="t" class="mp__pill">{{ t }}</span></span>
+                      </span>
+                    </button>
+                    <button type="button" class="mp__guest-remove" :aria-label="`Remove ${g.name}`" :disabled="inv.busy" @click="removeGuest(g)"><q-icon name="delete_outline" size="21px" /></button>
+                  </div>
+                  <div v-if="!pastGuests.length" class="mp__n mp__n--plain">No earlier guests.</div>
+                  <button type="button" class="mp__sheet-cancel" @click="plus.open = false">Cancel</button>
+                </div>
+                <div v-else class="mp__sheet mp__sheet--scroll" role="dialog" aria-label="New, your guests and invitations">
                   <button v-if="onMe('patient') && canNewTopic" type="button" class="mp__sheet-opt" @click="plus.open = false; newTopic()">
                     <q-icon name="add_comment" size="22px" class="mp__sheet-icon" />
                     <span class="mp__sheet-text"><span class="mp__sheet-label">New topic</span><span class="mp__sheet-sub">Your MAIA forgets what came before.</span></span>
@@ -369,11 +386,24 @@
                     <q-icon name="add_comment" size="22px" class="mp__sheet-icon" />
                     <span class="mp__sheet-text"><span class="mp__sheet-label">New conversation with {{ physicianOf(shown('patient')) }}</span><span class="mp__sheet-sub">A fresh page with the guest on screen.</span></span>
                   </button>
-                  <template v-if="guests.length">
+                  <template v-if="currentGuest || pastGuests.length">
                     <div class="mp__sheet-title">Your guests</div>
-                    <button v-for="g in guests" :key="g.name" type="button" class="mp__sheet-opt" @click="plusWith(g.name)">
-                      <q-icon name="person" size="22px" class="mp__sheet-icon" />
-                      <span class="mp__sheet-text"><span class="mp__sheet-label">{{ g.name }}</span><span class="mp__sheet-sub">{{ g.note }}</span></span>
+                    <!-- The current guest's badge: it stays a while after they leave, in case they come back -->
+                    <div v-if="currentGuest" class="mp__guest mp__guest--badge">
+                      <button type="button" class="mp__guest-open" @click="openGuest(currentGuest.name)">
+                        <span class="mp__face" :class="{ 'mp__face--here': currentGuest.here }" aria-hidden="true">{{ initialsOf(currentGuest.name) }}</span>
+                        <span class="mp__sheet-text">
+                          <span class="mp__sheet-label">{{ currentGuest.name }}</span>
+                          <span class="mp__sheet-sub" :class="{ 'mp__here': currentGuest.here }">{{ statusOf(currentGuest) }}</span>
+                          <span class="mp__pills"><span v-for="t in tagsOf(currentGuest)" :key="t" class="mp__pill">{{ t }}</span></span>
+                        </span>
+                      </button>
+                      <button type="button" class="mp__guest-remove" :aria-label="`Remove ${currentGuest.name}`" :disabled="inv.busy" @click="removeGuest(currentGuest)"><q-icon name="delete_outline" size="21px" /></button>
+                    </div>
+                    <button v-if="pastGuests.length" type="button" class="mp__sheet-opt mp__sheet-opt--row" @click="plus.history = true">
+                      <q-icon name="history" size="22px" class="mp__sheet-icon" />
+                      <span class="mp__sheet-text"><span class="mp__sheet-label">History</span><span class="mp__sheet-sub">{{ pastGuests.length === 1 ? '1 earlier guest' : `${pastGuests.length} earlier guests` }}</span></span>
+                      <q-icon name="chevron_right" size="22px" class="mp__sheet-more" />
                     </button>
                   </template>
                   <div class="mp__sheet-title">Invite</div>
@@ -511,14 +541,14 @@
                     <button type="button" class="mp__primary" :disabled="!inv.name.trim() || inv.busy" @click="makeInvite">{{ inv.busy ? 'Making the link…' : 'Make the invitation link' }}</button>
                   </template>
                   <div v-if="inv.view === 'link' && inv.list.length" class="mp__inv-list">
-                    <div class="mp__inv-title">Your guests and invitations</div>
+                    <div class="mp__inv-title">Links not used yet</div>
                     <div v-for="i in inv.list" :key="i.id" class="mp__inv-row">
                       <div class="mp__inv-who">
                         <span>{{ i.name }}</span>
                         <span class="mp__inv-state">{{ invState(i) }}</span>
                       </div>
                       <button v-if="i.url" type="button" class="mp__link" @click="copyInvite(i.url)">Copy link</button>
-                      <button v-if="i.state === 'open' || i.state === 'redeemed'" type="button" class="mp__link mp__link--danger" :disabled="inv.busy" @click="withdrawInvite(i)">Withdraw</button>
+                      <button type="button" class="mp__link mp__link--danger" :disabled="inv.busy" @click="withdrawInvite(i)">Withdraw</button>
                     </div>
                   </div>
                 </div>
@@ -1488,7 +1518,9 @@ const sheet = reactive<Record<Side, boolean>>({ patient: false, physician: false
 interface Invitation {
   id: string; name: string; anything: boolean; state: 'open' | 'redeemed' | 'expired' | 'withdrawn'; createdAt: string; expiresAt: string;
   redeemedAt: string | null; redeemerName: string | null; letIn?: boolean; inPerson?: boolean; askEmail?: boolean; redeemerEmail?: string | null; url?: string;
-  signedOutAt?: string | null
+  signedOutAt?: string | null;
+  /** A guest: when they last had the patient's page open, when they last arrived or came back, how they joined. */
+  lastSeenAt?: string | null; arrivedAt?: string | null; remote?: boolean; hasPasskey?: boolean; here?: boolean
 }
 const inv = reactive({
   open: false, name: '', anything: true, days: 7, askEmail: false, busy: false, error: '', copied: false, qr: '',
@@ -1507,12 +1539,11 @@ const inv = reactive({
 const sharingOn = ref(true);
 const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 const dayOf = (iso: string | null) => { try { return iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''; } catch { return ''; } };
-const invState = (i: Invitation) => (i.state === 'redeemed' && i.letIn ? `Let in ${dayOf(i.redeemedAt)}`
-  : i.state === 'redeemed' ? `Accepted ${dayOf(i.redeemedAt)}${i.redeemerName && i.redeemerName !== i.name ? ` as ${i.redeemerName}` : ''}`
-  : i.state === 'open' ? `Not used yet · until ${dayOf(i.expiresAt)}` : i.state === 'expired' ? 'Expired' : 'Withdrawn');
+const invState = (i: Invitation) => `Until ${dayOf(i.expiresAt)}`;
 // ── The + sheet, guests and their arrival (Phone_First_Setup.md §6.10) ──
-const plus = reactive({ open: false });
-const openPlus = () => { plus.open = true; void loadInvites(); };
+const plus = reactive({ open: false, history: false });
+const openPlus = () => { plus.history = false; plus.open = true; void loadInvites(); };
+const guestName = (i: Invitation) => i.redeemerName || i.name;
 /** What the patient is told of each guest: how they came in. */
 const noteOfGuest = (i: Invitation) => {
   const email = i.redeemerEmail ? ` · ${i.redeemerEmail}` : '';
@@ -1520,17 +1551,87 @@ const noteOfGuest = (i: Invitation) => {
   return i.signedOutAt ? `${how} · signed out` : how;
 };
 const guestOf = (name: string) => {
-  const i = inv.all.find((x) => x.state === 'redeemed' && (x.redeemerName || x.name) === name);
-  return i ? { name, note: noteOfGuest(i) } : null;
+  const i = inv.all.find((x) => x.state === 'redeemed' && guestName(x) === name);
+  if (i) return { name, note: noteOfGuest(i) };
+  return removedGuest(name) ? { name, note: 'No longer your guest' } : null;
 };
-/** Everyone invited or let in, newest first, but the one on screen. */
-const guests = computed(() => {
-  const here = physicianOf(shown('patient'));
-  const out = new Map<string, string>();
-  for (const i of inv.all) if (i.state === 'redeemed') { const n = i.redeemerName || i.name; if (n && !out.has(n)) out.set(n, noteOfGuest(i)); }
-  for (const r of [...rows.value].reverse()) if (r.requester?.invited && !out.has(nameOf(r))) out.set(nameOf(r), 'You invited them');
-  return [...out].filter(([n]) => n !== here).map(([name, note]) => ({ name, note }));
+/** Someone the patient removed (or whose invitation they withdrew), and who hasn't joined again. */
+const removedGuest = (name: string) => inv.all.some((x) => x.state === 'withdrawn' && !!x.redeemedAt && guestName(x) === name)
+  && !inv.all.some((x) => x.state === 'redeemed' && guestName(x) === name);
+interface Guest { name: string; ids: string[]; here: boolean; signedOut: boolean; remote: boolean; passkey: boolean; lastSeenAt: string; arrivedAt: string }
+/** Everyone with a standing invitation, one entry a name (a name joins again with each in-person code), latest to arrive first. */
+const allGuests = computed<Guest[]>(() => {
+  const out = new Map<string, Guest>();
+  for (const i of inv.all) {
+    const name = guestName(i);
+    if (i.state !== 'redeemed' || !name) continue;
+    const arrivedAt = i.arrivedAt || i.redeemedAt || '';
+    const lastSeenAt = i.lastSeenAt || i.redeemedAt || '';
+    const g = out.get(name);
+    if (!g) { out.set(name, { name, ids: [i.id], here: !!i.here, signedOut: !!i.signedOutAt, remote: !!i.remote, passkey: !!i.hasPasskey, lastSeenAt, arrivedAt }); continue; }
+    g.ids.push(i.id);
+    g.here = g.here || !!i.here;
+    g.signedOut = g.signedOut && !!i.signedOutAt;
+    g.passkey = g.passkey || !!i.hasPasskey;
+    if (ms(lastSeenAt) > ms(g.lastSeenAt)) g.lastSeenAt = lastSeenAt;
+    if (ms(arrivedAt) > ms(g.arrivedAt)) { g.arrivedAt = arrivedAt; g.remote = !!i.remote; }
+  }
+  return [...out.values()].sort((a, b) => ms(b.arrivedAt) - ms(a.arrivedAt));
 });
+/** The badge stays this long after its guest was last seen, unless someone else arrives first. */
+const CURRENT_GUEST_MS = 24 * 60 * 60 * 1000;
+/** The last to arrive, or to come back: their badge, until the next one or a day after they were last seen. */
+const currentGuest = computed<Guest | null>(() => {
+  const g = allGuests.value[0];
+  return g && (g.here || now.value - ms(g.lastSeenAt) < CURRENT_GUEST_MS) ? g : null;
+});
+const pastGuests = computed(() => allGuests.value.filter((g) => g.name !== currentGuest.value?.name).sort((a, b) => ms(b.lastSeenAt) - ms(a.lastSeenAt)));
+const tagsOf = (g: Guest) => [g.remote ? 'Remote' : 'In person', g.passkey ? 'Has passkey' : 'No passkey'];
+const seenWords = (iso: string) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Last seen: not known';
+  const today = new Date(now.value);
+  if (d.toDateString() === today.toDateString()) return `Last seen today at ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  return `Last seen on ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) })}`;
+};
+const statusOf = (g: Guest) => (g.here ? 'Here now' : g.signedOut ? `Signed out · ${seenWords(g.lastSeenAt).replace(/^L/, 'l')}` : seenWords(g.lastSeenAt));
+const initialsOf = (name: string) => {
+  const w = name.replace(/^(dr|mr|mrs|ms|prof)\b\.?\s*/i, '').split(/\s+/).filter(Boolean);
+  return ((w[0]?.[0] || name[0] || '?') + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase();
+};
+/** A guest's latest conversation, or a new page with them when there is none. */
+const openGuest = async (name: string) => {
+  const pages = pagesOf('patient');
+  for (let i = pages.length - 1; i >= 0; i--) {
+    if (pages[i].me || physicianOf(pages[i]) !== name) continue;
+    plus.open = false;
+    goTo('patient', i);
+    return;
+  }
+  await plusWith(name);
+};
+/** Off the list, and out: a guest the patient no longer sees must not keep their access. */
+const removeGuest = (g: Guest) => {
+  $q.dialog({
+    title: `Remove ${g.name}?`,
+    message: 'They come off your list and can no longer ask your MAIA. Your conversations with them stay until you delete them, and what they already received stays with them.',
+    cancel: true, ok: { label: 'Remove', color: 'negative', flat: true }
+  }).onOk(async () => {
+    inv.busy = true;
+    try {
+      let failed = false;
+      for (const id of g.ids) {
+        const res = await post(`/api/invitations/${encodeURIComponent(id)}/withdraw`).catch(() => null);
+        if (res?.status === 401) { signedOut.value = true; return; }
+        if (!res?.ok) failed = true;
+      }
+      await loadInvites();
+      void load();
+      if (failed) $q.dialog({ title: `${g.name} wasn't removed`, message: 'They can still ask your MAIA. Try again.', ok: { label: 'OK', flat: true } });
+      else if (!pastGuests.value.length) plus.history = false;
+    } finally { inv.busy = false; }
+  });
+};
 /** A new page with this guest: their latest conversation's reply channel carries what the patient sends. */
 const plusWith = async (name: string, invitation?: string) => {
   plus.open = false;
@@ -1570,7 +1671,7 @@ const makeHere = async (anything: boolean) => {
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.success) {
       inv.error = d.error === 'NO_REQUEST_LINK' ? 'Make your request link first (Requests tab).'
-        : d.error === 'TOO_MANY' ? 'You have too many guests and invitations. Withdraw one first.' : "The code couldn't be made. Try again.";
+        : d.error === 'TOO_MANY' ? 'You have too many guests and links. Remove a guest (+, then History) or withdraw a link first.' : "The code couldn't be made. Try again.";
       return;
     }
     inv.here = { id: d.invitation.id, url: d.invitation.url, expiresAt: d.invitation.expiresAt, anything: !!d.invitation.anything };
@@ -1616,17 +1717,19 @@ const loadInvites = async () => {
       const all: Invitation[] = l.invitations || [];
       inv.all = all;
       inv.emailInPerson = !!l.settings?.emailInPerson;
-      inv.list = all.filter((i) => i.state !== 'withdrawn' && i.state !== 'expired' && !(i.inPerson && i.state === 'open')).slice(0, 8);
+      // Links still open; whoever used one is a guest (+, or its History).
+      inv.list = all.filter((i) => i.state === 'open' && !i.inPerson);
       // Guests who arrived since the last look (the first look only notes who is already here).
       const redeemed = all.filter((i) => i.state === 'redeemed');
       if (knownRedeemed) for (const i of redeemed) if (!knownRedeemed.has(i.id)) { knownRedeemed.add(i.id); void arrived(i); }
       knownRedeemed = knownRedeemed || new Set(redeemed.map((i) => i.id));
-      // The guest on the physician phone signed out: it waits again, until they (or another) sign in or ask.
+      // The guest on the physician phone signed out, or was removed: it waits again, until they (or another) sign in or ask.
       const signedIn = new Map<string, boolean>();
       for (const i of redeemed) { const n = i.redeemerName || i.name; signedIn.set(n, !!signedIn.get(n) || !i.signedOutAt); }
       const out = new Set([...signedIn].filter(([, yes]) => !yes).map(([n]) => n));
+      for (const i of all) if (removedGuest(guestName(i))) out.add(guestName(i));
       if (!live.value && guest.value && out.has(guest.value.name)) {
-        if (knownOut) showFlash('patient', `${guest.value.name} signed out.`);
+        if (knownOut && !removedGuest(guest.value.name)) showFlash('patient', `${guest.value.name} signed out.`);
         guest.value = null;
       } else if (knownOut && !live.value && !demo.value && !guest.value) {
         const back = [...knownOut].find((n) => signedIn.get(n));
@@ -1703,7 +1806,7 @@ const letIn = async (r: Row) => {
     if (res.status === 401) { signedOut.value = true; return; }
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.success) {
-      letInError[r.id] = d.error === 'TOO_MANY' ? 'You have too many doctors and invitations. Withdraw one first.'
+      letInError[r.id] = d.error === 'TOO_MANY' ? 'You have too many guests and links. Remove a guest (+, then History) or withdraw a link first.'
         : d.error === 'ALREADY_IN' ? 'They are already your doctor.'
         : d.error === 'DECIDED' || d.error === 'NOT_AVAILABLE' ? 'This request was decided or withdrawn meanwhile.'
         : "They couldn't be let in. Try again.";
@@ -1732,7 +1835,7 @@ const makeInvite = async () => {
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.success) {
       inv.error = d.error === 'NO_REQUEST_LINK' ? 'Make your request link first (Requests tab).'
-        : d.error === 'TOO_MANY' ? 'You have too many invitations open. Withdraw one first.' : "The invitation couldn't be made. Try again.";
+        : d.error === 'TOO_MANY' ? 'You have too many guests and links. Remove a guest (+, then History) or withdraw a link first.' : "The invitation couldn't be made. Try again.";
       return;
     }
     inv.made = d.invitation;
@@ -1752,9 +1855,7 @@ const shareInvite = async (url: string) => { try { await navigator.share({ title
 const withdrawInvite = (i: Invitation) => {
   $q.dialog({
     title: `Withdraw the invitation to ${i.name}?`,
-    message: i.state === 'redeemed'
-      ? `${i.redeemerName || i.name} can no longer ask your MAIA, and the rule it added is removed. What they already received stays with them.`
-      : 'The link stops working.',
+    message: 'The link stops working.',
     cancel: true, ok: { label: 'Withdraw', color: 'negative', flat: true }
   }).onOk(async () => {
     inv.busy = true;
@@ -3156,6 +3257,20 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__sheet-opt:disabled { cursor: default; background: #f1f1f4; }
 .mp__sheet-opt:disabled .mp__sheet-label, .mp__sheet-opt:disabled .mp__sheet-icon { color: #9aa0a6; }
 .mp__sheet-opt:focus-visible, .mp__sheet-cancel:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
+.mp__sheet-opt--row { align-items: center; }
+.mp__sheet-more { flex: none; margin-left: auto; color: #9aa0a6; }
+.mp__sheet-back-btn { align-self: flex-start; display: inline-flex; align-items: center; border: 0; background: none; padding: 4px 6px 4px 0; font: inherit; font-size: 16px; color: #1565c0; cursor: pointer; }
+.mp__guest { display: flex; align-items: center; border-radius: 16px; background: #fff; }
+.mp__guest--badge { border: 1.5px solid #bcd4f0; }
+.mp__guest-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; border: 0; background: none; padding: 13px 0 13px 14px; font: inherit; text-align: left; cursor: pointer; }
+.mp__guest-remove { flex: none; align-self: stretch; border: 0; background: none; padding: 0 14px; color: #b3261e; cursor: pointer; }
+.mp__guest-remove:disabled { color: #c2c2c9; cursor: default; }
+.mp__guest-open:focus-visible, .mp__guest-remove:focus-visible, .mp__sheet-back-btn:focus-visible { outline: 3px solid #90caf9; outline-offset: -3px; border-radius: 16px; }
+.mp__face { position: relative; flex: none; width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #e3ecf8; color: #1565c0; font-size: 16px; font-weight: 600; }
+.mp__face--here::after { content: ''; position: absolute; right: 0; bottom: 0; width: 11px; height: 11px; border-radius: 50%; background: #2e7d32; border: 2px solid #fff; }
+.mp__sheet-sub.mp__here { color: #1b6b25; font-weight: 600; }
+.mp__pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.mp__pill { border-radius: 8px; background: #eef1f6; padding: 2px 8px; font-size: 12px; color: #4a4a52; }
 .mp__sheet-icon { flex: none; color: #1565c0; margin-top: 1px; }
 .mp__sheet-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mp__sheet-label { font-size: 17px; font-weight: 600; color: #1565c0; }

@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.19 (2026-12-18). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.20 (2026-12-19). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -577,15 +577,28 @@ sheet of its own, opaque, like an iPhone menu:
 - **New topic** (on *My MAIA*, D8, once something was asked), or **New
   conversation with Dr. Lee**, for the guest on screen when the patient can
   write to them.
-- **Your guests**, newest first: everyone invited or let in. A tap starts a
-  new conversation with them, or opens their latest. (v0.19) A guest who
-  signed out of MAIA on their phone is marked *signed out*, until they sign
-  in again.
+- **Your guests** (v0.20). The current guest has a badge: their name,
+  *Here now* or when they were last seen, *In person* or *Remote*, and
+  *Has passkey* or *No passkey*. The current guest is the last to arrive, or
+  to come back after signing out or after half an hour away. When they
+  leave, the badge says *Signed out* or *Last seen* and stays, in case they
+  come back, until someone else arrives or a day has passed. Everyone else
+  is behind **History**, the last seen first, with the same details. A tap
+  on a guest opens their latest conversation, or a new one. The trash
+  removes a guest, after asking: they can no longer ask, and the rule that
+  let them is removed (their invitations are withdrawn), because a guest the
+  patient no longer sees must not keep their access. The conversations stay
+  until deleted. Guests are grouped by name, as someone who joins again in
+  person gets a new invitation. *Here now* means the guest's page asked the
+  server in the last 45 seconds (it asks every 15 while on screen). *Last
+  seen* counts visits to this patient's page only: one patient doesn't learn
+  when a doctor was with another.
 - **Someone here now**: the in-person QR, filling the card, with the minutes
   left and **Done**. When it's used, it closes and the new guest's
   conversation opens.
 - **Send an invitation link**: today's form, with *Ask for their email*
-  unticked, and **Share**.
+  unticked, and **Share**. (v0.20) Under it, only the links not used yet,
+  each with **Withdraw**.
 - The in-person QR, the link and the card each open over a blank screen
   (v0.15), not over the conversation on screen, which may be another
   guest's.
@@ -916,8 +929,9 @@ Decided 2026-12-15 (after trying 2.1.9):
 21. A guest without a passkey (let in, or in person before saving one) can
     come back only from the browser they used (as issue 14). Someone with
     several such browsers becomes several guests.
-22. *Your guests* with many entries: their order, and removing one (today,
-    withdrawing their invitation).
+22. (Settled in v0.20) *Your guests* with many entries: a badge for the
+    current guest and **History** for the rest, each with a trash (§6.10).
+    Open: two guests with the same name show as one.
 23. The visitor's check (`…/visitor`) says whether a remembered MAIA ID is
     this patient's. Someone who already knows the ID learns only that it is
     the one on this card, which the card itself shows.
@@ -925,6 +939,10 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.20 (2026-12-19): *Your guests* is a badge for the current guest, with
+  **History** for the earlier ones; each says when they were last seen, how
+  they joined and whether they have a passkey, and can be removed, which
+  ends their access (§6.10).
 - v0.19 (2026-12-18): a guest signing out on their phone shows on the
   patient's phones (the Workbook's physician phone waits again; *Your
   guests* says *signed out*), and the patient can delete a conversation

@@ -153,7 +153,7 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
       answerer: async (input) => { answered.push(input); return { text: 'From the lists.', model: 'm', truncated: false }; }, answerWaitMs: 2000, privateAsk
     });
     setupGroupRoutes(app, cloudant, { logEvent: () => {} }, { sendEmail, gnapHooks });
-    setupInvitationRoutes(app, { cloudant, gnapHooks, webauthn, sendEmail, now: () => clock, publicBaseUrl: () => baseUrl, readSourcePdf: async (u) => (u?.userId === 'pat01' ? SOURCE_PDF : null) });
+    setupInvitationRoutes(app, { cloudant, gnapHooks, webauthn, sendEmail, now: () => clock, publicBaseUrl: () => baseUrl, hereMs: 120, readSourcePdf: async (u) => (u?.userId === 'pat01' ? SOURCE_PDF : null) });
     server = await serve(app);
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
@@ -686,6 +686,107 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     clock += 11 * 60 * 1000;
     const latePhone = newDevice('late');
     expect((await signed(latePhone, 'late', 'POST', `/gnap/invite/${late}/join`, { body: { key: latePhone.pub, name: 'Dr. Late' } })).body.error).toBe('EXPIRED');
+  });
+
+  describe('the patient\'s guests (Phone_First_Setup.md §6.10)', () => {
+    const MIN = 60 * 1000;
+    const listed = async () => (await asPatient(request(server).get('/api/invitations?userId=pat01'))).body.invitations;
+    const guest = async (name) => (await listed()).find((i) => i.state === 'redeemed' && i.redeemerName === name);
+    const joins = async (session, name) => {
+      const made = (await invite({ name: '', inPerson: true })).body.invitation;
+      const device = newDevice(session);
+      const j = await signed(device, session, 'POST', `/gnap/invite/${tokenOf(made.url)}/join`, { body: { key: device.pub, name } });
+      expect(j.body.success).toBe(true);
+      return { device, instanceId: j.body.instanceId, id: made.id };
+    };
+    const opens = (session) => request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', session);
+    const at = () => new Date(clock).toISOString();
+
+    it('carry how they joined, whether they have a passkey, and when they were last seen', async () => {
+      await redeemed();
+      const joined = at();
+      expect(await guest('Dr. Lee Park')).toMatchObject({ remote: true, hasPasskey: true, here: false, lastSeenAt: joined, arrivedAt: joined });
+      clock += MIN;
+      await joins('room', 'Dr. Kim Ito');
+      expect(await guest('Dr. Kim Ito')).toMatchObject({ remote: false, hasPasskey: false, lastSeenAt: at(), arrivedAt: at() });
+      // An open link is nobody yet.
+      await invite({ name: 'Dr. Open' });
+      const open = (await listed()).find((i) => i.state === 'open');
+      expect(open).toMatchObject({ lastSeenAt: null, arrivedAt: null });
+      expect(open).not.toHaveProperty('hasPasskey');
+    });
+
+    it('are seen while their page is open, saved every few minutes; a return after a while away, or after signing out, is a new arrival', async () => {
+      const { device, instanceId } = await joins('room', 'Dr. Kim Ito');
+      const first = at();
+      expect((await opens('room')).status).toBe(200);
+      clock += 2 * MIN;
+      await opens('room');
+      expect(await guest('Dr. Kim Ito')).toMatchObject({ lastSeenAt: first, arrivedAt: first }); // not saved each time
+      clock += 4 * MIN;
+      await opens('room');
+      const six = at();
+      expect(await guest('Dr. Kim Ito')).toMatchObject({ lastSeenAt: six, arrivedAt: first });
+      clock += 40 * MIN;
+      await opens('room');
+      const back = at();
+      expect(await guest('Dr. Kim Ito')).toMatchObject({ lastSeenAt: back, arrivedAt: back });
+      // Signed out: when they were last seen stays. The same phone signs them in again, with no passkey and no new code.
+      clock += MIN;
+      await request(server).post('/gnap/clinician/logout').set('x-test-session', 'room').send({});
+      expect(await guest('Dr. Kim Ito')).toMatchObject({ lastSeenAt: back, arrivedAt: back, signedOutAt: at(), here: false });
+      clock += MIN;
+      expect((await claim(device, 'room-again', instanceId)).body.success).toBe(true);
+      await opens('room-again');
+      expect(await guest('Dr. Kim Ito')).toMatchObject({ lastSeenAt: at(), arrivedAt: at(), signedOutAt: null });
+    });
+
+    it('are here while their phone keeps asking; when it stops, the patient is told when they were last seen', async () => {
+      await joins('room', 'Dr. Kim Ito');
+      const mine = await openStream(`${baseUrl}/api/user-groups/requests/events?userId=pat01`, { 'x-test-user': 'pat01' });
+      await mine.until((e) => e.event === 'ready');
+      await opens('room');
+      await mine.until((e) => e.event === 'changed');
+      expect((await guest('Dr. Kim Ito')).here).toBe(true);
+      clock += MIN;
+      const last = at();
+      await opens('room');
+      const told = mine.events.length;
+      clock += MIN;
+      // It stops asking (closed, or off the screen).
+      for (let i = 0; i < 40 && (await guest('Dr. Kim Ito')).lastSeenAt !== last; i++) await new Promise((r) => setTimeout(r, 20));
+      expect(await guest('Dr. Kim Ito')).toMatchObject({ here: false, lastSeenAt: last });
+      expect(mine.events.length).toBeGreaterThan(told);
+      // Signed out, they aren't here at once.
+      await opens('room');
+      expect((await guest('Dr. Kim Ito')).here).toBe(true);
+      await request(server).post('/gnap/clinician/logout').set('x-test-session', 'room').send({});
+      expect((await guest('Dr. Kim Ito')).here).toBe(false);
+      mine.close();
+    });
+
+    it('removed, are off the list and out: no more questions, and no way back from their phone', async () => {
+      const { device, instanceId, id } = await joins('room', 'Dr. Kim Ito');
+      expect((await ask(device, instanceId)).status).toBe(200);
+      expect((await asPatient(request(server).post(`/api/invitations/${id}/withdraw`)).send({ userId: 'pat01' })).status).toBe(200);
+      expect(await guest('Dr. Kim Ito')).toBeUndefined();
+      expect((await ask(device, instanceId)).status).toBeGreaterThanOrEqual(400);
+      expect((await claim(device, 'room-again', instanceId)).status).toBe(404);
+      expect((await opens('room')).status).toBe(404);
+      expect(patient().sharingPolicies).toEqual([]);
+    });
+
+    it('stay on the list however many unused codes came after them, which leave it', async () => {
+      const { id } = await joins('room', 'Dr. Kim Ito');
+      for (let i = 0; i < 60; i++) {
+        clock += 11 * MIN;
+        expect((await invite({ name: '', inPerson: true })).status).toBe(200);
+      }
+      expect((await guest('Dr. Kim Ito'))?.id).toBe(id);
+      clock += 3 * 24 * 60 * MIN;
+      await invite({ name: 'Dr. New' });
+      expect((await listed()).map((i) => i.state).sort()).toEqual(['open', 'redeemed']);
+    });
   });
 
   it('a link can\'t be used with a name only', async () => {
