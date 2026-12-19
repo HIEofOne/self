@@ -13,6 +13,7 @@
  */
 import { stopSharing, updateDoc } from './store.js';
 import { deleteEncounter } from './encounters.js';
+import { endVisit } from './visit.js';
 import { publishChange } from './events.js';
 
 const AS_REQUESTS_DB = 'maia_as_requests';
@@ -35,6 +36,8 @@ export async function deleteConversation(cloudant, userId, convId, { at = new Da
   if (inIt.some(waitsForPatient)) return { ok: false, error: 'WAITING' };
   const filed = (e) => e && e.thread === convId;
   const carrying = all.filter((r) => conversationOf(r) !== convId && [...(r.replies || []), ...(r.twinAsks || [])].some(filed));
+  // The visit going on in it is over.
+  await endVisit(cloudant, userId, { thread: convId, by: 'patient' }, Date.parse(at)).catch(() => null);
   const said = await deleteEncounter(cloudant, userId, convId).catch(() => null);
   if (!inIt.length && !carrying.length && !said) return { ok: false, error: 'NOT_FOUND' };
 

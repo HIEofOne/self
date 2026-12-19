@@ -26,6 +26,10 @@ export const BEAT_MS = 20 * 1000;
 export const LISTEN_STALE_MS = 60 * 1000;
 /** The most listening sessions one patient's MAIA starts in a day. */
 export const SESSIONS_PER_DAY = 30;
+/** …and this many more goings-on after an interruption (a locked phone, a lost connection), which nobody taps for. */
+export const RESUMES_PER_DAY = 200;
+/** A listening phone's last words may arrive this long after it stopped. */
+export const LATE_MS = 2 * 60 * 1000;
 /** A statement this short is not drafted into a request, unless it was put to MAIA. */
 export const MIN_DRAFT_WORDS = 3;
 /** MAIA's name said alone ("Maya.") puts the same voice's next statement to MAIA, if it comes within this long. */
@@ -102,13 +106,14 @@ export const listeningOf = (enc, now = Date.now()) => {
  * This phone starts listening. Another phone listening now keeps it unless
  * `takeOver`. Each start is a new session with its own voice labels.
  */
-export function startListening(enc, { by, session, now = Date.now(), takeOver = false }) {
+export function startListening(enc, { by, session, now = Date.now(), takeOver = false, resumed = false }) {
   if (!SIDES.includes(by) || !isSessionId(session)) return { error: 'INVALID_REQUEST' };
   const other = listeningOf(enc, now);
   if (other && other.session !== session && !takeOver) return { error: 'LISTENING_ELSEWHERE', by: other.by };
   const dayAgo = now - 24 * 60 * 60 * 1000;
   enc.sessions = (enc.sessions || []).filter((s) => Date.parse(s.at) > dayAgo);
-  enc.sessions.push({ at: iso(now), by });
+  enc.sessions.push({ at: iso(now), by, ...(resumed ? { resumed: true } : {}) });
+  delete enc.last;
   enc.listening = { by, session, since: iso(now), beat: iso(now) };
   // Labels belong to one session: an earlier one's are forgotten.
   enc.voices = { [session]: {} };
@@ -123,9 +128,14 @@ export function beat(enc, { session, now = Date.now() }) {
   return { ok: true };
 }
 
-/** Listening stops: what each voice was named is forgotten (the statements keep their speakers). */
-export function stopListening(enc, { session, now = Date.now() }) {
+/**
+ * Listening stops: what each voice was named is forgotten (the statements
+ * keep their speakers). `own`: the listening phone stopped itself, so what
+ * it had already heard may still arrive (LATE_MS).
+ */
+export function stopListening(enc, { session, now = Date.now(), own = false }) {
   if (enc.voices) delete enc.voices[session];
+  if (own && enc.listening?.session === session) enc.last = { session, by: enc.listening.by, at: iso(now) };
   if (enc.listening?.session === session) enc.listening = null;
   enc.updatedAt = iso(now);
   return { ok: true };
@@ -133,10 +143,13 @@ export function stopListening(enc, { session, now = Date.now() }) {
 
 /** Finished statements from the listening phone. → the statements added. */
 export function addStatements(enc, items, { session, now = Date.now() }) {
-  const l = enc.listening;
+  const late = !enc.listening && enc.last?.session === session && now - Date.parse(enc.last.at) <= LATE_MS;
+  const l = late ? enc.last : enc.listening;
   if (!l || l.session !== session) return { error: 'NOT_LISTENING' };
   if (!Array.isArray(items) || !items.length || items.length > MAX_ITEMS) return { error: 'INVALID_REQUEST' };
-  const named = enc.voices?.[session] || {};
+  const named = { ...(enc.voices?.[session] || {}) };
+  // The names are forgotten once listening stopped; its last words take the name their voice's statements kept.
+  if (late) for (const s of enc.statements || []) if (s.session === session && s.voice && s.speaker) named[s.voice] = s.speaker;
   const added = [];
   for (const it of items) {
     const text = spellMaia(String(it?.text || '').replace(/\s+/g, ' ').trim()).slice(0, MAX_TEXT);
@@ -156,7 +169,7 @@ export function addStatements(enc, items, { session, now = Date.now() }) {
     else if (putToMaia(enc.statements, s)) s.toMaia = true;
     added.push(s);
   }
-  l.beat = iso(now);
+  if (!late) l.beat = iso(now);
   enc.updatedAt = iso(now);
   return { ok: true, added };
 }
@@ -281,6 +294,7 @@ export function encounterView(enc, { side, now = Date.now() }) {
   return {
     thread: enc.thread, physicianName: enc.physicianName || '', createdAt: enc.createdAt, updatedAt: enc.updatedAt,
     listening: l ? { by: l.by, since: l.since } : null,
+    ...(enc.visitAt ? { visitAt: enc.visitAt } : {}),
     statements: (enc.statements || []).map((s) => ({
       id: s.id, at: s.at, by: s.by, speaker: s.speaker, voice: s.voice, text: s.text,
       ...naming(s),

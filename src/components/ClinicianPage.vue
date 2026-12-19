@@ -23,7 +23,13 @@
           </div>
           <p class="cp__muted">Signed in as {{ me.name }}.</p>
           <div v-if="!me.patients.length" class="cp__text">No patient has invited you yet, or every invitation was withdrawn.</div>
-          <button v-for="p in me.patients" :key="p.asId" type="button" class="cp__patient" :disabled="busy" @click="open(p.asId)">
+          <!-- The visit they're in comes first, and opens by itself when nobody touches this page -->
+          <button v-for="p in visits" :key="`v${p.asId}`" type="button" class="cp__patient cp__patient--visit" :disabled="busy" @click="open(p.asId)">
+            <q-icon name="groups" size="26px" />
+            <span class="cp__pname">Back to your visit with {{ p.patientName }}</span>
+            <q-icon name="chevron_right" size="22px" />
+          </button>
+          <button v-for="p in others" :key="p.asId" type="button" class="cp__patient" :disabled="busy" @click="open(p.asId)">
             <q-icon name="person" size="24px" color="primary" />
             <span class="cp__pname">{{ p.patientName }}</span>
             <span class="cp__since">since {{ dayOf(p.since) }}</span>
@@ -52,14 +58,19 @@
  * (bindInvitedDevice in src/gnap/client.ts). A doctor the patient let in
  * at a visit has no passkey yet: the device they asked from signs them in
  * (claimLetInDevice; Phone_First_Setup.md §6.6).
+ *
+ * During a visit (server/gnap/visit.js) the conversation is what this site
+ * opens to: /c goes straight to it, and the list, which they reach from the
+ * conversation's + (/c?list), goes back by itself when nobody touches it.
  */
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted, onUnmounted } from 'vue';
 import { startAuthentication } from '@simplewebauthn/browser';
 import MobilePreview from './MobilePreview.vue';
 import { bindInvitedDevice, claimLetInDevice, loadInstance } from '../gnap/client';
+import { noteGuestSignedOut } from '../composables/useVisitScreens';
 
 type Stage = 'loading' | 'signin' | 'list' | 'patient' | 'gone';
-interface Me { signedIn: boolean; name?: string; patients: { asId: string; patientName: string; since: string }[] }
+interface Me { signedIn: boolean; name?: string; patients: { asId: string; patientName: string; since: string; visit?: boolean }[] }
 
 const asId = (window.location.pathname.match(/^\/c\/([0-9a-f]{32})\/?$/) || [])[1] || '';
 const stage = ref<Stage>('loading');
@@ -85,13 +96,34 @@ const show = async (id: string) => {
   }
   stage.value = 'patient';
 };
-const open = (id: string) => { window.location.href = `/c/${id}`; };
+const open = (id: string) => { window.location.replace(`/c/${id}`); };
+const visits = computed(() => me.value.patients.filter((p) => p.visit));
+const others = computed(() => me.value.patients.filter((p) => !p.visit));
+/** The list during a visit is left again after this long untouched. */
+const BACK_MS = 60 * 1000;
+const asked = new URLSearchParams(window.location.search).has('list');
+let touchedAt = Date.now();
+let checkedAt = Date.now();
+const touch = () => { touchedAt = Date.now(); };
+const look = async () => {
+  if (stage.value !== 'list' || busy.value || document.visibilityState === 'hidden') return;
+  if (Date.now() - checkedAt > 15000) {
+    checkedAt = Date.now();
+    await loadMe();
+    if (!me.value.signedIn) { stage.value = 'signin'; return; }
+  }
+  if (visits.value.length === 1 && Date.now() - touchedAt > BACK_MS) open(visits.value[0].asId);
+};
+/** The phone was put away on the list: back on screen, it is the visit's again. */
+const wake = () => { if (document.visibilityState === 'visible') { checkedAt = 0; void look(); } };
+let timer: ReturnType<typeof setInterval> | undefined;
 const route = async () => {
   await loadMe();
   // A doctor the patient let in (no passkey yet): the device they asked from signs them in again.
   if (!me.value.signedIn && asId && await claimLetInDevice(asId).catch(() => null)) await loadMe();
   if (!me.value.signedIn) { stage.value = 'signin'; return; }
   if (asId) { await show(asId); return; }
+  if (!asked && visits.value.length === 1) { open(visits.value[0].asId); return; }
   stage.value = 'list';
 };
 const login = async () => {
@@ -110,12 +142,23 @@ const login = async () => {
   } finally { busy.value = false; }
 };
 const signOut = async () => {
+  noteGuestSignedOut();
   await post('/gnap/clinician/logout').catch(() => null);
   me.value = { signedIn: false, patients: [] };
   stage.value = 'signin';
 };
 
-onMounted(route);
+onMounted(() => {
+  void route();
+  timer = setInterval(() => { void look(); }, 2000);
+  window.addEventListener('pointerdown', touch, true);
+  document.addEventListener('visibilitychange', wake);
+});
+onUnmounted(() => {
+  clearInterval(timer);
+  window.removeEventListener('pointerdown', touch, true);
+  document.removeEventListener('visibilitychange', wake);
+});
 </script>
 
 <style scoped>
@@ -130,6 +173,8 @@ onMounted(route);
 .cp__muted { margin: 0; font-size: 14px; color: #5f6368; line-height: 1.45; }
 .cp__patient { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 1px solid #e0e3e8; background: #fff; border-radius: 12px; padding: 12px; cursor: pointer; font: inherit; }
 .cp__patient:hover { background: #f6f8fb; }
+.cp__patient--visit, .cp__patient--visit:hover { background: #1565c0; border-color: #1565c0; color: #fff; padding: 16px 12px; }
+.cp__patient:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
 .cp__pname { flex: 1; font-size: 17px; font-weight: 500; }
 .cp__since { font-size: 13px; color: #6b6b72; }
 .cp__error { color: #b3261e; font-size: 14px; }

@@ -46,6 +46,9 @@ import { streamChanges, publishChange, guestSeen, isGuestHere, HERE_MS } from '.
 import { isFeatureEnabled } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
+import { loadVisit, openVisit, endVisit, newThread } from '../gnap/visit.js';
+import { conversationOf } from '../gnap/conversations.js';
+import { isThreadId } from '../gnap/grants.js';
 import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk } from '../gnap/httpsig.js';
 import {
   INVITE_DAYS, MAX_INVITE_DAYS, MAX_INVITATIONS, INVITED_INSTANCE_DAYS, TOKEN_RE,
@@ -203,7 +206,7 @@ export default function setupInvitationRoutes(app, {
     if (!userId || req.session?.userId !== userId) { res.status(401).json({ success: false, error: 'NOT_AUTHENTICATED' }); return null; }
     return userId;
   };
-  const clinicianOf = (req) => clinicianOfSession(cloudant, req);
+  const clinicianOf = (req) => clinicianOfSession(cloudant, req, now());
   const off = (res) => res.status(404).json({ success: false, error: 'NOT_FOUND' });
   /** A page opens in a browser tab, so its refusals are a sentence, not JSON. */
   const say = (res, status, text) => res.status(status).type('text/plain; charset=utf-8').send(text);
@@ -302,6 +305,7 @@ export default function setupInvitationRoutes(app, {
           u.sharingPolicies = (u.sharingPolicies || []).filter((p) => p?.elements?.party?.invitee !== done.subject);
           return u.sharingPolicies.length !== before;
         });
+        await endVisit(cloudant, userId, { subject: done.subject, by: 'patient' }, now());
       }
       log('gnap_invitation_withdrawn', { userId, invitation: id, redeemed: !!done?.redeemedAt });
       res.json({ success: true, invitation: invitationSummary(done || d, now()) });
@@ -428,6 +432,11 @@ export default function setupInvitationRoutes(app, {
       await saveNew(inv);
       await indexInvitation(cloudant, saveNew, userId, invId);
       await addAnythingRule(inv, name);
+      // With the patient: the visit opens in the conversation they asked in (gnap/visit.js).
+      const asked = conversationOf(row);
+      if (row.requester?.withPatient && isThreadId(asked)) {
+        await openVisit(cloudant, { userId, thread: asked, subject, invitation: invId, physicianName: name, how: 'let-in', anything: true }, now());
+      }
       const out = typeof gnapHooks.letInGrant === 'function'
         ? await gnapHooks.letInGrant(row.gnapGrant, { subject, invitationId: invId }) : { ok: false };
       log('gnap_let_in', { userId, invitation: invId, clinician: clinicianId, answered: !!out.ok });
@@ -582,7 +591,8 @@ export default function setupInvitationRoutes(app, {
       if (!d || d.withdrawnAt || d.clinicianId !== clin._id.slice(5)) continue;
       const userDoc = await getUser(p.userId);
       if (!userDoc?.asId) continue;
-      patients.push({ asId: userDoc.asId, patientName: patientNameOf(userDoc), since: p.since });
+      const visit = await loadVisit(cloudant, p.userId, now());
+      patients.push({ asId: userDoc.asId, patientName: patientNameOf(userDoc), since: p.since, ...(visit && visit.subject === d.subject ? { visit: true } : {}) });
     }
     res.json({ signedIn: true, name: clin.name, hasPasskey: (clin.credentials || []).length > 0, patients });
   });
@@ -702,7 +712,10 @@ export default function setupInvitationRoutes(app, {
       await saveNew(clin);
       if (inv.anything) await addAnythingRule(inv, name);
       const instanceId = await invitedInstance(inv, clin, userDoc, key);
+      // Their visit opens now, in a conversation both phones share from the start (gnap/visit.js).
+      await openVisit(cloudant, { userId: inv.userId, thread: newThread(), subject: inv.subject, invitation: inv._id, physicianName: name, how: 'in-person', anything: !!inv.anything }, now());
       req.session.clinicianId = clinicianId;
+      await seen(inv); // their page is opening
       log('gnap_invitation_joined', { userId: inv.userId, invitation: inv._id, clinician: clinicianId });
       res.json({ success: true, asId: userDoc.asId, instanceId, displayName: name, patientName: patientNameOf(userDoc) });
     } catch (e) {

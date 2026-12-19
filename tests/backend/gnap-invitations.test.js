@@ -15,6 +15,7 @@ import { PDFDocument } from 'pdf-lib';
 import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE_V2 } from '../../server/gnap/grants.js';
 import { createMemoryHoldStore } from '../../server/gnap/documents.js';
+import { conversationOf } from '../../server/gnap/conversations.js';
 import { invitationState, invitationSummary, invitationIdFor, TOKEN_RE } from '../../server/gnap/invitations.js';
 import { extractAndSaveCategoryFiles } from '../../server/utils/lists-processor.js';
 import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
@@ -613,8 +614,9 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect(r.body.interact).toBeUndefined();
     const row = (await rows())[0];
     expect(row).toMatchObject({ status: 'pending', requester: { name: 'Dr. Remote', email: 'remote@clinic.example', emailVerified: true } });
-    // So the patient can let them in.
+    // So the patient can let them in. They aren't in the room, so no visit opens.
     expect((await letIn(row.id)).body).toMatchObject({ success: true, answered: true });
+    expect(cloudant.db('maia_gnap').get('visit_pat01')).toBeUndefined();
   });
 
   it('someone with the patient asks with no email; the patient lets them in, and their phone becomes their conversation', async () => {
@@ -628,6 +630,8 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     await settings(false);
     const r = await letIn(row.id);
     expect(r.body).toMatchObject({ success: true, answered: true, invitation: { name: 'Dr. Lee Park', letIn: true, redeemerEmail: null } });
+    // They're in the room: their visit opens, in the conversation they asked in (gnap/visit.js).
+    expect(cloudant.db('maia_gnap').get('visit_pat01')).toMatchObject({ thread: conversationOf(cloudant.db('maia_as_requests').get(row.id)), physicianName: 'Dr. Lee Park', how: 'let-in', listen: null });
     // Their next check gets the answer, with real names, and the device it was asked from.
     const done = await cont(doc, first.body.continue);
     expect(done.status).toBe(200);

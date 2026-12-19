@@ -214,7 +214,7 @@ const join = async () => {
   busy.value = true; how.value = 'join'; error.value = '';
   try {
     const d = await joinInPerson(token, name.value.trim());
-    window.location.href = `/c/${d.asId}`;
+    window.location.replace(`/c/${d.asId}`); // Back doesn't return to a used invitation
   } catch (e) {
     refused(e);
   } finally { busy.value = false; how.value = ''; }
@@ -250,7 +250,7 @@ const redeem = async () => {
   error.value = '';
   try {
     const d = await bindInvitedDevice({ token });
-    window.location.href = `/c/${d.asId}`;
+    window.location.replace(`/c/${d.asId}`); // Back doesn't return to a used invitation
   } catch (e) {
     if (refused(e) === 'SIGN_IN') { me.value = { signedIn: false }; stage.value = kind.value.inPerson ? 'here' : 'who'; }
   } finally { busy.value = false; }
