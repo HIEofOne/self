@@ -25,6 +25,10 @@ export const INVITE_DAYS = 7;
 export const MAX_INVITE_DAYS = 30;
 /** Invitations one patient may hold at once, open or redeemed. */
 export const MAX_INVITATIONS = 20;
+/** While a guest's page stays open, when they were last seen is saved this often. */
+export const SEEN_EVERY_MS = 5 * 60 * 1000;
+/** A guest not seen for this long who opens their page again is back: a new session. */
+export const SESSION_GAP_MS = 30 * 60 * 1000;
 /** A redeemed invitation's standing on a device lasts this long, unless withdrawn. */
 export const INVITED_INSTANCE_DAYS = 365;
 
@@ -62,6 +66,10 @@ export const invitationSummary = (inv, now = Date.now()) => ({
   redeemerEmail: inv.redeemerEmail || inv.letIn?.email || null,
   // When they signed out of MAIA on their phone, until they sign in again (Phone_First_Setup.md §6.10).
   signedOutAt: inv.redeemedAt && !inv.withdrawnAt ? (inv.signedOutAt || null) : null,
+  // When they last had this patient's page open, when they last arrived or came back, and whether they came in the room.
+  lastSeenAt: inv.redeemedAt ? (inv.seenAt || inv.redeemedAt) : null,
+  arrivedAt: inv.redeemedAt ? (inv.sessionAt || inv.redeemedAt) : null,
+  remote: !(inv.inPerson || inv.letIn?.withPatient),
   // The link, while it can still be used.
   ...(invitationState(inv, now) === 'open' && inv.token ? { token: inv.token } : {})
 });
@@ -100,12 +108,38 @@ export async function markClinicianSignedIn(cloudant, clin, signedIn, at = new D
       if (!d.signedOutAt) return false;
       delete d.signedOutAt;
     } else d.signedOutAt = at;
+    // Signed out, their session with this patient is over: the next time they open the page is a new one (markSeen).
+    if (!signedIn && d.type === 'gnap_invitation') d.sessionOver = true;
     return true;
   };
   for (const p of clin.patients || []) {
     await updateDoc(cloudant, p.invitationId, (d) => (d.type === 'gnap_invitation' && d.clinicianId === id && !d.withdrawnAt ? mark(d) : false)).catch(() => null);
   }
   await updateDoc(cloudant, clin._id, mark).catch(() => null);
+}
+
+/**
+ * A guest has this patient's page open: when they were last seen (`seenAt`,
+ * saved every few minutes), and when this session began (`sessionAt`), once
+ * they come back after signing out or a while away. Only their visits to
+ * this patient count, so one patient never learns of another's.
+ * `leaving` notes when the page closed, and begins no session.
+ * → whether it was saved (which tells the patient's phones).
+ */
+export async function markSeen(cloudant, inv, now = Date.now(), { leaving = false } = {}) {
+  const due = (d) => leaving || !!d.sessionOver || !d.seenAt || now - Date.parse(d.seenAt) >= SEEN_EVERY_MS;
+  if (!inv || !due(inv)) return false;
+  let saved = false;
+  await updateDoc(cloudant, inv._id, (d) => {
+    saved = d.type === 'gnap_invitation' && !!d.redeemedAt && !d.withdrawnAt && due(d);
+    if (!saved) return false;
+    const at = new Date(now).toISOString();
+    if (!leaving && (d.sessionOver || now - Date.parse(d.seenAt || d.redeemedAt) > SESSION_GAP_MS)) d.sessionAt = at;
+    if (!leaving) delete d.sessionOver;
+    d.seenAt = at;
+    return true;
+  });
+  return saved;
 }
 
 /** The invitation by which this clinician stands with the patient at this address, if it still does. */
@@ -120,11 +154,12 @@ export async function clinicianStanding(cloudant, clin, asId) {
   return null;
 }
 
-/** Add an id to a patient's list (newest last). */
-export async function indexInvitation(cloudant, saveNew, userId, id) {
+/** Add an id to a patient's list (newest last), and drop those in `ended`: links and codes nobody used. */
+export async function indexInvitation(cloudant, saveNew, userId, id, ended = []) {
   const idx = indexIdFor(userId);
   const done = await updateDoc(cloudant, idx, (d) => {
     if (!d.ids.includes(id)) d.ids = [...d.ids, id];
+    if (ended.length) d.ids = d.ids.filter((x) => !ended.includes(x));
     return true;
   });
   if (!done) await saveNew({ _id: idx, type: 'gnap_invitation_index', userId, ids: [id] });

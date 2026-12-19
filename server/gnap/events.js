@@ -121,5 +121,26 @@ export const streamChanges = (req, res, userId, pass = () => true, { heartbeatMs
   res.on('close', close);
 };
 
+// ── Which guests have their page on screen (Phone_First_Setup.md §6.10) ──
+/**
+ * A guest's phone asks every 15 seconds while its page is on screen, and
+ * stops when it isn't, so not asking for this long means they left. (A
+ * closed stream isn't the sign: a proxy may hold one open.)
+ */
+export const HERE_MS = 45000;
+const here = new Map(); // "<userId> <subject>" → the timer that ends it
+const guestKey = (userId, subject) => `${userId} ${subject}`;
+/** A guest's phone asked. → true when they weren't here before. `gone` runs once, when it stops asking. */
+export const guestSeen = (userId, subject, gone = null, hereMs = HERE_MS) => {
+  const k = guestKey(userId, subject);
+  const fresh = !here.has(k);
+  clearTimeout(here.get(k));
+  const timer = setTimeout(() => { here.delete(k); gone?.(); }, hereMs);
+  timer.unref?.();
+  here.set(k, timer);
+  return fresh;
+};
+export const isGuestHere = (userId, subject) => !!subject && here.has(guestKey(userId, subject));
+
 /** For tests: how many streams this patient's MAIA has open. */
 export const openStreams = (userId) => open.get(userId) || 0;
