@@ -2,7 +2,7 @@
  * The listening phone's own pieces (src/speech/listener.ts): a finished turn split into statements by voice, and the microphone's samples turned into 16 kHz PCM.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { splitTurn, voiceOf, Resampler, Listener } from '../src/speech/listener';
+import { splitTurn, voiceOf, Resampler, Listener, NO_AUDIO_MS, STUCK_BYTES } from '../src/speech/listener';
 
 describe('a finished turn', () => {
   it('is one statement when one voice said it all, in its formatted words', () => {
@@ -87,5 +87,84 @@ describe('opening the microphone', () => {
     f.give();
     await expect(opened).rejects.toThrow();
     expect(f.stopped).toEqual(['track']);
+  });
+});
+
+describe('while it listens', () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const keys = ['navigator', 'AudioContext', 'AudioWorkletNode', 'document', 'WebSocket', 'URL'];
+  const saved = Object.fromEntries(keys.map((k) => [k, g[k]]));
+  afterEach(() => { vi.useRealTimers(); for (const k of keys) Object.defineProperty(globalThis, k, { value: saved[k], configurable: true, writable: true }); });
+
+  const listening = async () => {
+    vi.useFakeTimers();
+    const track = { stop() {}, readyState: 'live', muted: false };
+    const doc = { visibilityState: 'visible', seen: () => {}, addEventListener(_t: string, fn: () => void) { this.seen = fn; }, removeEventListener() {} };
+    const locks: Array<() => void> = [];
+    const request = vi.fn(async () => ({ release: async () => {}, addEventListener: (_t: string, fn: () => void) => { locks.push(fn); } }));
+    const set = (k: string, value: unknown) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+    set('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) }, wakeLock: { request }, userAgent: 'test' });
+    set('document', doc);
+    set('URL', { createObjectURL: () => 'blob:x', revokeObjectURL() {} });
+    let node: { port: { onmessage: (e: unknown) => void } } | null = null;
+    set('AudioWorkletNode', class { port = { onmessage: (_e: unknown) => {} }; constructor() { node = this as never; } disconnect() {} });
+    set('AudioContext', class {
+      state = 'suspended'; sampleRate = 16000; destination = {}; audioWorklet = { addModule: async () => {} };
+      async resume() { this.state = 'running'; } async close() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    });
+    let ws: { bufferedAmount: number; readyState: number; onmessage?: (e: unknown) => void } | null = null;
+    set('WebSocket', class { static OPEN = 1; bufferedAmount = 0; readyState = 1; constructor() { ws = this as never; } send() {} close() {} });
+    const mic = new Listener();
+    const ended: string[] = [];
+    mic.on({ ended: (r) => ended.push(r) });
+    await mic.open();
+    const started = mic.start('wss://speech');
+    await vi.advanceTimersByTimeAsync(10);
+    ws!.onmessage!({ data: JSON.stringify({ type: 'Begin' }) });
+    await started;
+    const audio = async (seconds: number) => { for (let i = 0; i < seconds; i++) { node!.port.onmessage({ data: new Float32Array(1600) }); await vi.advanceTimersByTimeAsync(1000); } };
+    return { mic, ended, track, doc, request, locks, ws: () => ws!, audio };
+  };
+
+  it('goes on when the page is hidden: another desktop on a computer doesn\'t stop the visit', async () => {
+    const l = await listening();
+    l.doc.visibilityState = 'hidden';
+    l.doc.seen();
+    await l.audio(60);
+    expect(l.ended).toEqual([]);
+    l.mic.stop();
+  });
+
+  it('notices on its own that the audio stopped: no microphone, silence from the system, a stuck connection', async () => {
+    const gone = await listening();
+    gone.track.readyState = 'ended';
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(gone.ended).toEqual(['lost']);
+
+    const quiet = await listening();
+    await quiet.audio(3);
+    await vi.advanceTimersByTimeAsync(NO_AUDIO_MS + 2000);
+    expect(quiet.ended).toEqual(['lost']);
+
+    const muted = await listening();
+    muted.track.muted = true;
+    await muted.audio(8);
+    expect(muted.ended).toEqual(['lost']);
+
+    const stuck = await listening();
+    stuck.ws().bufferedAmount = STUCK_BYTES + 1;
+    await stuck.audio(2);
+    expect(stuck.ended).toEqual(['lost']);
+  });
+
+  it('keeps the screen awake again after the browser let go of it', async () => {
+    const l = await listening();
+    expect(l.request).toHaveBeenCalledTimes(1);
+    l.locks[0]();
+    l.doc.seen();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(l.request).toHaveBeenCalledTimes(2);
+    l.mic.stop();
   });
 });

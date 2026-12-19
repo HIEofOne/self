@@ -847,6 +847,9 @@
       @sign-out="handleSignOut"
     />
 
+    <!-- The microphone stays on for a visit while the patient looks at something else here: this says so -->
+    <ListeningPill v-if="isPersonalAs && authenticated && user?.userId" :user-id="user.userId" />
+
     <!-- Passkey dialog for authenticated users -->
     <q-dialog v-model="showPasskeyDialog" persistent>
       <q-card style="min-width: 420px; max-width: 520px">
@@ -1214,6 +1217,8 @@ import { useVerifiedEmail } from './composables/verifiedEmail';
 import DeepLinkAccess from './components/DeepLinkAccess.vue';
 import AdminUsers from './components/AdminUsers.vue';
 import PatientPhone from './components/PatientPhone.vue';
+import ListeningPill from './components/ListeningPill.vue';
+import { stopListening } from './speech/visitListening';
 import PhoneWelcome from './components/setup/PhoneWelcome.vue';
 import { useQuasar } from 'quasar';
 import { startAuthentication } from '@simplewebauthn/browser';
@@ -3477,6 +3482,8 @@ const handleGetStartedPasskey = () => {
 /* eslint-enable @typescript-eslint/no-unused-vars */
 
 const performSignOut = async () => {
+  // The microphone first: a signed-out browser doesn't go on listening, nor when they sign in again.
+  await stopListening();
   const response = await fetch('/api/sign-out', {
     method: 'POST',
     credentials: 'include'

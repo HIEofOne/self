@@ -51,6 +51,10 @@ export const changeOf = (dbName, doc) => {
   if (db === 'maia_gnap' && doc.type === 'gnap_encounter' && doc.thread) {
     return { userId: doc.userId, id: `encounter:${doc.thread}`, subject: doc.subject || null };
   }
+  // The visit going on (gnap/visit.js): the patient's phones, and its guest's.
+  if (db === 'maia_gnap' && doc.type === 'gnap_visit') {
+    return { userId: doc.userId, id: 'visit', subject: doc.subject || null };
+  }
   // The patient's own conversation with their twin: their phones only (no subject, so never a clinician's).
   if (db === 'maia_gnap' && doc.type === 'gnap_my_maia') {
     return { userId: doc.userId, id: MY_MAIA_EVENT, subject: null };

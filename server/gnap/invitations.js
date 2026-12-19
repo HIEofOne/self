@@ -19,6 +19,7 @@
  */
 import { createHash, randomBytes } from 'crypto';
 import { getDoc, updateDoc } from './store.js';
+import { endVisit, reopenVisit } from './visit.js';
 
 /** How long a link stays open by default, and at most (days). */
 export const INVITE_DAYS = 7;
@@ -82,13 +83,13 @@ export async function invitationStands(cloudant, invitationId) {
 }
 
 /** The invited clinician signed in on this browser (their own session, `clinicianId`), or null. */
-export async function clinicianOfSession(cloudant, req) {
+export async function clinicianOfSession(cloudant, req, now = Date.now()) {
   const id = req.session?.clinicianId;
   const c = id ? await getDoc(cloudant, `clin_${id}`) : null;
   if (!c || c.type !== 'gnap_clinician') return null;
   // Signed in again, here or on another device: the patients' phones are told they're back.
   if (c.signedOutAt) {
-    await markClinicianSignedIn(cloudant, c, true).catch(() => {});
+    await markClinicianSignedIn(cloudant, c, true, new Date(now).toISOString()).catch(() => {});
     delete c.signedOutAt;
   }
   return c;
@@ -113,7 +114,10 @@ export async function markClinicianSignedIn(cloudant, clin, signedIn, at = new D
     return true;
   };
   for (const p of clin.patients || []) {
-    await updateDoc(cloudant, p.invitationId, (d) => (d.type === 'gnap_invitation' && d.clinicianId === id && !d.withdrawnAt ? mark(d) : false)).catch(() => null);
+    const inv = await updateDoc(cloudant, p.invitationId, (d) => (d.type === 'gnap_invitation' && d.clinicianId === id && !d.withdrawnAt ? mark(d) : false)).catch(() => null);
+    if (!inv?.subject || inv.clinicianId !== id || inv.withdrawnAt) continue;
+    // Their visit with this patient ends with it, and goes on when they're back soon (gnap/visit.js).
+    await (signedIn ? reopenVisit(cloudant, p.userId, inv.subject, Date.parse(at)) : endVisit(cloudant, p.userId, { subject: inv.subject, by: 'guest' }, Date.parse(at))).catch(() => null);
   }
   await updateDoc(cloudant, clin._id, mark).catch(() => null);
 }

@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.20 (2026-12-19). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.21 (2026-12-19). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -627,6 +627,31 @@ either: "You're connected to <patient>'s MAIA. Ask about their records;
 <patient> sees what you ask and what MAIA answers", with three example
 questions, as on *My MAIA*.
 
+**During a visit** (v0.21; spec §4.4 item 11). Neither person can be asked
+to watch a phone, so no phone keeps the visit to itself: it is a record on
+the patient's MAIA (`server/gnap/visit.js`), opened when a guest joins in
+person or is let in by the patient they're with.
+- The conversation is there from the start, on both phones, and stays when
+  listening stops with nothing said.
+- A phone that looks at something else shows "Your visit with Dr. Lee is on
+  · **Back to it**", and goes back by itself after a minute, when it wakes,
+  or when it reloads. It never turns the page while someone is writing.
+- The microphone listens to the visit, whatever page is on screen. Another
+  desktop, another tab of the Workbook, a lost connection or a reload
+  doesn't end it: it goes on by itself, and a pill at the top of the full
+  MAIA says it is on, with **Stop**. If the browser wants a tap first, any
+  tap will do. Once someone stops it, it stays stopped.
+- The doctor's phone has no back arrow during a visit. *Your patients* (and
+  *Sign out*) is in their **+**; that list shows "Back to your visit with
+  …" first and goes back by itself after a minute. Opening `/c` goes
+  straight to the visit.
+- It ends when the doctor signs out, when the patient taps **End visit** in
+  *Your guests*, removes the guest or deletes the conversation, when the
+  next guest arrives, or after four quiet hours. A doctor who signed out by
+  mistake and comes back is in the same visit.
+- On the Workbook's physician phone, "Dr. Lee's phone is asleep or on
+  another page" says why it may not match the phone in their hand.
+
 **The Workbook's Mobile Preview with a real guest** (v0.16, v0.17). The
 two phones are the patient's, labelled with the name on the Patient
 Summary, and one physician's at a time. Until a physician joins, the
@@ -939,6 +964,10 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.21 (2026-12-19): an in-person visit is kept on the patient's MAIA and
+  every screen is drawn from it: phones go back to it by themselves,
+  listening goes on after an interruption, `/c` opens to it, and *Your
+  guests* has **End visit** (§6.10).
 - v0.20 (2026-12-19): *Your guests* is a badge for the current guest, with
   **History** for the earlier ones; each says when they were last seen, how
   they joined and whether they have a passkey, and can be removed, which

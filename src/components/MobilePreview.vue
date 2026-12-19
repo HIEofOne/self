@@ -29,12 +29,12 @@
         </div>
         <div class="mp__fit" :style="fullScreen ? {} : fitStyle">
           <div class="mp__phone" :class="{ 'mp__phone--idle': side === 'physician' && idle }" :style="fullScreen ? {} : phoneStyle" role="group" :aria-label="side === 'patient' ? 'The patient\'s phone' : 'The physician\'s phone'">
-            <div class="mp__screen">
+            <div class="mp__screen" @pointerdown.capture="touched(side)" @keydown.capture="touched(side)">
               <div class="mp__island"></div>
               <div class="mp__status"><span>{{ clock }}</span><span class="mp__status-icons"><q-icon name="signal_cellular_alt" /><q-icon name="wifi" /><q-icon name="battery_full" /></span></div>
               <div class="mp__appbar">
-                <a v-if="live" href="/c" class="mp__nav mp__back" aria-label="Your patients"><q-icon name="chevron_left" size="24px" /></a>
-                <button v-else-if="patientPhone" type="button" class="mp__nav mp__back" aria-label="Full MAIA" @click="emit('full-app')"><q-icon name="apps" size="22px" /><q-tooltip>Full MAIA: chat, Workbook, rules</q-tooltip></button>
+                <a v-if="live && !visit" href="/c?list" class="mp__nav mp__back" aria-label="Your patients"><q-icon name="chevron_left" size="24px" /></a>
+                <button v-else-if="!live && patientPhone" type="button" class="mp__nav mp__back" aria-label="Full MAIA" @click="emit('full-app')"><q-icon name="apps" size="22px" /><q-tooltip>Full MAIA: chat, Workbook, rules</q-tooltip></button>
                 <div class="mp__head">
                   <div class="mp__apptitle">{{ titleOf(side) }}</div>
                   <div class="mp__appsub">{{ subtitleOf(side) }}</div>
@@ -50,7 +50,7 @@
                     <q-icon name="delete_outline" size="20px" />
                     <q-tooltip>Delete this conversation</q-tooltip>
                   </button>
-                  <button v-if="canListen(side) && (hearing(side) || !onMe(side))" type="button" class="mp__nav mp__plus" :class="{ 'mp__mic--on': hearing(side) }" :disabled="hear.starting"
+                  <button v-if="canListen(side) && (hearing(side) || paused(side) || !!visit || !onMe(side))" type="button" class="mp__nav mp__plus" :class="{ 'mp__mic--on': hearing(side), 'mp__mic--paused': paused(side) }" :disabled="hear.starting && !paused(side)"
                     :aria-label="hearing(side) ? 'Stop listening' : 'Listen to the visit'" :aria-pressed="hearing(side)" @click="onMic(side)">
                     <q-icon :name="hearing(side) ? 'mic' : 'mic_none'" size="21px" />
                     <q-tooltip>{{ hearing(side) ? 'Stop listening' : 'Listen to the visit' }}</q-tooltip>
@@ -84,24 +84,35 @@
               </div>
               <div v-if="side === 'physician' && guestMe.error" class="mp__n mp__n--error mp__bar" role="alert">{{ guestMe.error }}</div>
               <div v-else-if="flash[side]" class="mp__n mp__n--plain mp__bar" role="status"><q-icon name="check_circle" size="16px" /><span>{{ flash[side] }}</span></div>
+              <!-- Another page during a visit: the phone goes back by itself after a minute, or with a tap -->
+              <button v-if="offVisit(side)" type="button" class="mp__tovisit" @click="toVisit(side)">
+                <q-icon name="groups" size="18px" /><span>Your visit{{ side === 'patient' && visit?.physicianName ? ` with ${visit.physicianName}` : '' }} is on</span><strong>Back to it</strong>
+              </button>
               <!-- Listening in a visit: this phone, or the other one -->
               <template v-if="hearing(side)">
                 <div class="mp__listen" role="status"><span class="mp__dot"></span><span>Listening · {{ elapsed(hear.since) }}</span><button type="button" class="mp__link" @click="stopListening">Stop</button></div>
                 <div v-if="hear.partial" class="mp__partial" aria-live="off">{{ hear.partial }}</div>
               </template>
+              <div v-else-if="paused(side)" class="mp__listen mp__listen--paused" role="status"><span class="mp__dot"></span>
+                <span>{{ hear.needsTap ? 'Listening is paused. Tap anywhere to go on.' : 'Listening is paused, starting again…' }}</span><button type="button" class="mp__link" data-listen-stop @click.stop="stopListening">Stop</button>
+              </div>
+              <div v-else-if="pausedElsewhere(side)" class="mp__listen mp__listen--paused" role="status"><span class="mp__dot"></span><span>{{ pausedElsewhere(side) }}</span>
+                <button v-if="canListen(side)" type="button" class="mp__link" :disabled="hear.starting" @click="listenHere">Listen here</button>
+              </div>
               <div v-else-if="whoListens(side)" class="mp__listen mp__listen--other" role="status"><span class="mp__dot"></span><span>{{ whoListens(side) }}</span></div>
-              <div v-if="hear.error && hear.errorSide === side" class="mp__n mp__n--warn mp__bar" role="alert">
+              <div v-if="side === 'physician' && mirrorAway" class="mp__listen mp__listen--paused" role="status"><span class="mp__dot"></span><span>{{ mirrorAway }}</span></div>
+              <div v-if="hear.error && canListen(side)" class="mp__n mp__n--warn mp__bar" role="alert">
                 <span>{{ hear.error }}</span>
-                <button v-if="hear.takeOver && canListen(side)" type="button" class="mp__link" @click="takeOverListening(side)">Listen here instead</button>
+                <button v-if="hear.takeOver" type="button" class="mp__link" @click="takeOverListening">Listen here instead</button>
                 <button v-else type="button" class="mp__link" @click="hear.error = ''">OK</button>
               </div>
-              <div v-if="hear.offer === side" class="mp__policy mp__offer">
+              <div v-if="mic.offer && canListen(side)" class="mp__policy mp__offer">
                 <div class="mp__policy-head"><q-icon name="mic" size="16px" /> Listening in a visit</div>
                 <div class="mp__policy-rule">Your phone listens and writes out what is said. The first time each voice speaks, either phone taps who it is. Say “MAIA” first to put a question to MAIA.</div>
                 <div class="mp__policy-warn">The audio goes to {{ speech.provider }} to be written out and isn’t kept. What was said is kept with the conversation until you delete it.</div>
                 <div class="mp__pair">
-                  <button type="button" class="mp__btn mp__btn--primary" :disabled="hear.starting" @click="turnOnListening(side)">Turn on and listen</button>
-                  <button type="button" class="mp__btn mp__btn--plain" :disabled="hear.starting" @click="hear.offer = null">Not now</button>
+                  <button type="button" class="mp__btn mp__btn--primary" :disabled="hear.starting" @click="turnOnListening">Turn on and listen</button>
+                  <button type="button" class="mp__btn mp__btn--plain" :disabled="hear.starting" @click="mic.offer = false">Not now</button>
                 </div>
               </div>
               <div class="mp__viewport">
@@ -135,6 +146,20 @@
                         <button v-for="x in ME_EXAMPLES" :key="x" type="button" class="mp__chip" :disabled="say.busy || me.busy" @click="askMe(x)">{{ x }}</button>
                       </div>
                     </div>
+                    <!-- A visit in which nothing was said or asked yet: the physician sees what they may ask -->
+                    <div v-if="side === 'physician' && isEmptyVisit(c)" class="mp__blank">
+                      <q-icon name="chat_bubble_outline" size="36px" color="grey-5" />
+                      <div>You're connected to {{ patientLabel }}'s MAIA</div>
+                      <div class="mp__n">Ask about their records below. {{ patientLabel }} sees what you ask and what MAIA answers.</div>
+                      <div class="mp__examples">
+                        <button v-for="x in GUEST_EXAMPLES" :key="x" type="button" class="mp__chip" :disabled="ask.busy || gone || mirrorOnly" @click="ask.text = x">{{ x }}</button>
+                      </div>
+                    </div>
+                    <div v-else-if="isEmptyVisit(c)" class="mp__blank">
+                      <q-icon name="how_to_reg" size="36px" color="grey-5" />
+                      <div>{{ visit?.thread === c.id ? `${physicianOf(c) || 'Your guest'} is your guest` : `Your visit with ${physicianOf(c) || 'your guest'}` }}</div>
+                      <div class="mp__n">{{ visit?.thread !== c.id ? 'Nothing was said or asked in it.' : `What ${physicianOf(c) || 'they'} and you say or ask shows here.` }}</div>
+                    </div>
                     <div v-if="c.blank" class="mp__blank">
                       <q-icon :name="side === 'patient' && arrivals[c.physician || ''] ? 'how_to_reg' : 'add_comment'" size="36px" color="grey-5" />
                       <div>{{ side === 'patient' && arrivals[c.physician || ''] ? `${c.physician} is your guest` : 'New conversation' }}</div>
@@ -142,8 +167,8 @@
                         ? (channelFor(c) ? `Write to ${c.physician || 'the physician'} or ask your twin below.` : `${c.physician || 'They'} can ask from their phone; it shows here. You can write to them once they have.`)
                         : `Write to ${patientLabel} or ask their twin below.` }}</div>
                     </div>
-                    <div v-if="side === 'patient' && !c.me && arrivals[physicianOf(c)]" class="mp__n mp__n--plain mp__arrived" role="status">
-                      <q-icon name="how_to_reg" size="16px" /><span>{{ arrivals[physicianOf(c)] }}</span>
+                    <div v-if="side === 'patient' && arrivalWords(c)" class="mp__n mp__n--plain mp__arrived" role="status">
+                      <q-icon name="how_to_reg" size="16px" /><span>{{ arrivalWords(c) }}</span>
                     </div>
                     <template v-for="it in itemsOf(c, side)" :key="it.key">
                       <!-- A message: who wrote it, to whom, and whether a person or the twin did -->
@@ -193,7 +218,7 @@
                           <div class="mp__n mp__n--prompt"><span>Who said this?</span></div>
                           <div class="mp__pair mp__pair--wrap">
                             <button v-for="o in whoOptions(it.said.c)" :key="o.speaker" type="button" class="mp__btn" :class="o.speaker === 'other' ? 'mp__btn--plain' : 'mp__btn--outline'"
-                                    :disabled="hear.naming === it.said.s.id" @click="nameSpeaker(it.said.c, it.said.s, o.speaker)">{{ o.label }}</button>
+                                    :disabled="mic.naming === it.said.s.id" @click="nameSpeaker(it.said.c, it.said.s, o.speaker)">{{ o.label }}</button>
                           </div>
                         </template>
                         <template v-else-if="side === 'patient' && it.said.s.speaker === 'patient'">
@@ -313,7 +338,7 @@
                   <div v-if="w.s.more" class="mp__n mp__n--plain">{{ w.s.more === 1 ? 'One more thing this voice said waits' : `${w.s.more} more things this voice said wait` }} for a name.</div>
                   <div class="mp__pair mp__pair--wrap">
                     <button v-for="o in whoOptions(w.c)" :key="o.speaker" type="button" class="mp__btn" :class="o.speaker === 'other' ? 'mp__btn--plain' : 'mp__btn--primary'"
-                            :disabled="hear.naming === w.s.id" @click="nameSpeaker(w.c, w.s, o.speaker)">{{ o.label }}</button>
+                            :disabled="mic.naming === w.s.id" @click="nameSpeaker(w.c, w.s, o.speaker)">{{ o.label }}</button>
                   </div>
                 </div>
                 <template v-if="side === 'physician' && mirrorOnly">
@@ -398,6 +423,7 @@
                           <span class="mp__pills"><span v-for="t in tagsOf(currentGuest)" :key="t" class="mp__pill">{{ t }}</span></span>
                         </span>
                       </button>
+                      <button v-if="visit && visit.physicianName === currentGuest.name" type="button" class="mp__link mp__guest-end" @click="endVisit">End visit</button>
                       <button type="button" class="mp__guest-remove" :aria-label="`Remove ${currentGuest.name}`" :disabled="inv.busy" @click="removeGuest(currentGuest)"><q-icon name="delete_outline" size="21px" /></button>
                     </div>
                     <button v-if="pastGuests.length" type="button" class="mp__sheet-opt mp__sheet-opt--row" @click="plus.history = true">
@@ -434,6 +460,11 @@
                     <q-icon name="picture_as_pdf" size="22px" class="mp__sheet-icon" />
                     <span class="mp__sheet-text"><span class="mp__sheet-label">Save the patient record in my Files</span><span class="mp__sheet-sub">A PDF of every conversation with {{ patientLabel }}, with the record pages MAIA cited to you.</span></span>
                   </button>
+                  <!-- In a visit the way out is here, not beside the conversation where a stray tap finds it -->
+                  <a v-if="visit" href="/c?list" class="mp__sheet-opt">
+                    <q-icon name="groups" size="22px" class="mp__sheet-icon" />
+                    <span class="mp__sheet-text"><span class="mp__sheet-label">Your patients</span><span class="mp__sheet-sub">Every patient you can open here, and Sign out. The visit stays on.</span></span>
+                  </a>
                   <button type="button" class="mp__sheet-cancel" @click="docSheet = false">Cancel</button>
                 </div>
               </div>
@@ -556,14 +587,14 @@
 
               <!-- Send: to the other person, or to MAIA -->
               <!-- A guest just arrived: listen to the visit? The microphone opens from this tap (v0.22) -->
-              <div v-if="side === 'patient' && listenOffer.open" class="mp__sheet-back" @click.self="listenOffer.open = false">
+              <div v-if="side === 'patient' && listenOffer" class="mp__sheet-back" @click.self="declineListening">
                 <div class="mp__card" role="alertdialog" aria-label="Activate listening">
                   <div class="mp__card-head"><span>Activate listening</span></div>
-                  <div class="mp__n mp__n--plain">{{ listenOffer.name }} is your guest. Your phone listens to the visit and writes out what is said. The first time each voice speaks, either phone taps who it is.</div>
+                  <div class="mp__n mp__n--plain">{{ listenOffer }} is your guest. Your phone listens to the visit and writes out what is said. The first time each voice speaks, either phone taps who it is.</div>
                   <div v-if="!speech.enabled" class="mp__n mp__n--warn">The audio goes to {{ speech.provider }} to be written out and isn’t kept. What was said is kept with the conversation until you delete it.</div>
                   <div class="mp__pair">
                     <button type="button" class="mp__btn mp__btn--primary" :disabled="hear.starting" @click="activateListening">Activate listening</button>
-                    <button type="button" class="mp__btn mp__btn--plain" @click="listenOffer.open = false">Not now</button>
+                    <button type="button" class="mp__btn mp__btn--plain" @click="declineListening">Not now</button>
                   </div>
                 </div>
               </div>
@@ -631,11 +662,12 @@ import { useQuasar } from 'quasar';
 import PdfViewerModal from './PdfViewerModal.vue';
 import { SCOPE_OPTIONS, PURPOSE_OPTIONS, type PolicyCard } from '../utils/policyCards';
 import { answerToHtml, compactCitations, draftWords } from '../gnap/requestForm';
-import { Listener, type HeardStatement, type EndReason } from '../speech/listener';
-import { isQuestion, withoutWake, spellMaia } from '../speech/question';
+import { hear, openMic, startListening, stopListening, goOnNow, halt, followVisit, onListeningChange, DEVICE, type Visit, type ListenTarget } from '../speech/visitListening';
+import { visitScreens, guestSignedOutSince } from '../composables/useVisitScreens';
+import { isQuestion, withoutWake } from '../speech/question';
 import {
   draftRequest, startRequest, loadRequests, loadInstance, saveRequest, poll, withdraw, readAnswer,
-  type SavedRequest, type SavedInstance, type Draft, type Answer, type PatientEntry
+  type SavedRequest, type SavedInstance, type Draft, type Answer, type PatientEntry, claimLetInDevice
 } from '../gnap/client';
 import { syncRequestLog } from '../utils/requestLog';
 import { useFolderPdfs } from '../composables/useFolderPdfs';
@@ -769,7 +801,7 @@ interface Statement {
   /** A command to its person's own phone, asked before it is done. */
   command?: 'sign-out' | 'stop-listening' | 'new-conversation' | 'save-record';
 }
-interface Encounter { thread: string; physicianName: string; createdAt: string; listening: { by: Side; since: string } | null; statements: Statement[] }
+interface Encounter { thread: string; physicianName: string; createdAt: string; listening: { by: Side; since: string } | null; visitAt?: string; statements: Statement[] }
 
 /** The most requests kept: the newest ones. */
 const MAX_ROWS = 80;
@@ -810,6 +842,14 @@ const convOf = (r: Row) => r.thread || (r.id.startsWith(ROW_PREFIX) ? r.id.slice
 // What was said in each visit (spec §4.4), on each phone; and whether listening is on and offered here.
 const encs = reactive<Record<Side, Encounter[]>>({ patient: [], physician: [] });
 const speech = reactive({ enabled: false, configured: false, provider: 'AssemblyAI', loaded: false });
+/**
+ * The visit going on (server/gnap/visit.js), the one thing every phone and
+ * window agrees on: whose it is, its conversation, and whether it is being
+ * listened to. Nothing here remembers a visit on its own.
+ */
+const visit = ref<Visit | null>(null);
+/** A visit's conversation with nothing in it stays this long once it is over. */
+const EMPTY_VISIT_MS = 24 * 60 * 60 * 1000;
 /** This phone's own view of a visit (the physician's has the suggestions), else the other's. */
 const encFor = (side: Side, thread: string) => encs[side].find((e) => e.thread === thread) || null;
 const encOf = (thread: string) => encFor('patient', thread) || encFor('physician', thread);
@@ -825,7 +865,11 @@ const convs = computed<Conv[]>(() => {
   for (const r of rows.value) (r.replies || []).forEach((e, i) => get(e.thread || convOf(r), ms(e.at)).entries.push({ row: r, e, i }));
   for (const r of rows.value) (r.twinAsks || []).forEach((a) => get(a.thread || convOf(r), ms(a.at)).asks.push({ row: r, a }));
   // What was said in a visit is a conversation too, with the requests made in it.
-  for (const side of SIDES) for (const e of encs[side]) if (e.statements.length || e.listening) get(e.thread, ms(e.createdAt)).spoken = true;
+  for (const side of SIDES) for (const e of encs[side]) {
+    if (e.statements.length || e.listening || (e.visitAt && now.value - ms(e.visitAt) < EMPTY_VISIT_MS)) get(e.thread, ms(e.createdAt)).spoken = true;
+  }
+  // The visit going on is a conversation from the moment it opens, said or asked in it or not.
+  if (visit.value) { const c = get(visit.value.thread, ms(visit.value.openedAt)); c.spoken = true; c.physician = visit.value.physicianName; }
   return [...map.values()].sort((a, b) => a.start - b.start);
 });
 const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
@@ -842,6 +886,8 @@ const physicianOf = (c: Conv | null) => {
   return encOf(c.id)?.physicianName || c.physician || (invited ? nameOf(invited)
     : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row) : c.asks[0] ? nameOf(c.asks[0].row) : '');
 };
+
+const isEmptyVisit = (c: Conv) => !!c.spoken && !c.blank && !c.rows.length && !c.entries.length && !c.asks.length && !encOf(c.id)?.statements.length;
 
 /** A conversation + just started on one phone: empty until something is sent in it. */
 const blank = reactive<Record<Side, { id: string; physician?: string; invitation?: string } | null>>({ patient: null, physician: null });
@@ -910,10 +956,15 @@ const onMe = (side: Side) => side === 'patient' && !!shown('patient')?.me;
 const moved: Record<Side, number> = { patient: 0, physician: 0 };
 /** A page a phone is sliding to: the pages it passes on the way are not where it is. */
 const aiming: Record<Side, { n: number; until: number } | null> = { patient: null, physician: null };
+/** The conversation each phone is on, by name: the list may change around it. */
+const onPage: Record<Side, string> = { patient: '', physician: '' };
+/** When its person last turned a phone away from the visit, or touched it there (0: it is where it should be). */
+const awayAt = reactive<Record<Side, number>>({ patient: 0, physician: 0 });
 const place = (side: Side, i: number, smooth = true) => {
   moved[side]++;
   const count = pagesOf(side).length;
   const n = Math.min(Math.max(0, i), Math.max(0, count - 1));
+  onPage[side] = pagesOf(side)[n]?.id || '';
   const sliding = smooth && !reducedMotion;
   aiming[side] = sliding && n !== at[side] ? { n, until: Date.now() + 1500 } : null;
   at[side] = n;
@@ -921,7 +972,7 @@ const place = (side: Side, i: number, smooth = true) => {
   const el = tracks[side];
   if (el) el.scrollTo({ left: n * el.clientWidth, behavior: sliding ? 'smooth' : 'auto' });
 };
-const goTo = (side: Side, i: number) => place(side, i);
+const goTo = (side: Side, i: number) => { awayAt[side] = Date.now(); place(side, i); };
 const onScroll = (side: Side) => {
   const el = tracks[side];
   if (!el || !el.clientWidth) return;
@@ -934,6 +985,8 @@ const onScroll = (side: Side) => {
   }
   if (n === at[side] || n < 0 || n >= count) return;
   at[side] = n;
+  onPage[side] = pagesOf(side)[n]?.id || '';
+  awayAt[side] = Date.now();
   if (n >= count - 1) fresh[side] = 0;
 };
 const reducedMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -964,7 +1017,48 @@ const onUp = () => {
   const start = Math.round(d.left / el.clientWidth);
   const n = Math.abs(pages) > 0.2 ? start + Math.sign(pages) * Math.max(1, Math.round(Math.abs(pages))) : start;
   el.classList.remove('mp__track--drag');
-  place(d.side, n);
+  goTo(d.side, n);
+};
+/**
+ * Whatever changes the list (a conversation starts, ends, is deleted), a
+ * phone stays on the conversation it was on, not on its place in the list.
+ */
+watch(() => SIDES.map((s) => pagesOf(s).map((c) => c.id).join(' ')), () => {
+  for (const side of SIDES) {
+    const ids = pagesOf(side).map((c) => c.id);
+    const i = ids.indexOf(onPage[side]);
+    if (i < 0 || (i === at[side] && ids[at[side]] === onPage[side])) continue;
+    at[side] = i;
+    aiming[side] = null;
+    const el = tracks[side];
+    if (el) el.scrollTo({ left: i * el.clientWidth, behavior: 'auto' });
+  }
+}, { flush: 'post' });
+
+// ── During a visit, a phone rests on the visit ──────────────────────────
+/** A phone looking elsewhere goes back to the visit once nobody has touched it for this long. */
+const AWAY_MS = 60 * 1000;
+/** Is there a visit on this phone? (The Workbook's physician phone has one when it shows that guest.) */
+const inVisit = (side: Side) => !!visit.value && (side === 'patient' || live.value || (!demo.value && guest.value?.name === visit.value.physicianName));
+const offVisit = (side: Side) => inVisit(side) && !!pagesOf(side).length && shown(side)?.id !== visit.value!.thread && !(side === 'physician' && mirrorOnly.value);
+const typing = (side: Side) => !!(side === 'patient' ? say.text.trim() || say.busy : ask.text.trim() || ask.busy);
+const touched = (side: Side) => { if (awayAt[side]) awayAt[side] = Date.now(); };
+const toVisit = (side: Side, smooth = true) => {
+  const i = visit.value ? pagesOf(side).findIndex((c) => c.id === visit.value!.thread) : -1;
+  if (i < 0) return;
+  awayAt[side] = 0;
+  if (shown(side)?.id !== visit.value!.thread) place(side, i, smooth);
+};
+/**
+ * Back to the visit: when the phone wakes, reloads or the visit moves to a
+ * fresh page (`atOnce`), and by itself a minute after its person looked
+ * elsewhere. Never from under words being written, which would go to
+ * someone else.
+ */
+const rest = (side: Side, atOnce = false) => {
+  if (!inVisit(side) || typing(side)) return;
+  if (shown(side)?.id === visit.value!.thread) { awayAt[side] = 0; return; }
+  if (atOnce || Date.now() - awayAt[side] > AWAY_MS) toVisit(side, !atOnce);
 };
 
 /** + : a new conversation on this phone. The patient's goes to the physician of the conversation they are on. */
@@ -972,11 +1066,25 @@ const canStart = (side: Side) => (side === 'physician' ? !!asId.value : !!channe
 const blankFor = (side: Side): Conv => ({ id: '', rows: [], entries: [], asks: [], start: Infinity, blank: true, physician: side === 'patient' ? physicianOf(shown('patient')) : '' });
 const startNew = async (side: Side) => {
   if (shown(side)?.blank) return;
+  // In a visit, a fresh page is the visit's: both phones go to it, and listening goes on there.
+  if (inVisit(side) && !demo.value && await freshPage(side)) return;
   blank[side] = { id: newThread(), ...(side === 'patient' ? { physician: physicianOf(shown('patient')) } : {}) };
   if (side === 'physician') standIn.add(blank[side]!.id);
   if (side === 'physician') { cancelReview(); ask.note = ''; ask.error = ''; } else { say.error = ''; }
   await nextTick();
   place(side, pagesOf(side).length - 1);
+};
+
+const freshPage = async (side: Side) => {
+  const v = visit.value;
+  if (!v) return false;
+  const r = await post(stepUrl(v.thread, 'page'), { to: newThread() }).catch(() => null);
+  if (!r?.ok) return false;
+  if (side === 'physician') { cancelReview(); ask.note = ''; ask.error = ''; } else say.error = '';
+  await loadEncounters();
+  await nextTick();
+  toVisit(side);
+  return true;
 };
 
 // ── Words ───────────────────────────────────────────────────────────────
@@ -1334,7 +1442,7 @@ const subtitleOf = (side: Side) => {
   if (c.me) return 'Only you see this';
   if (c.blank) return 'New conversation';
   const r = c.rows.find((x) => nameOf(x) === physicianOf(c)) || c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
-  if (!r) return c.spoken ? 'What was said in your visit' : '';
+  if (!r) return guestOf(physicianOf(c))?.note || (c.spoken ? 'What was said in your visit' : '');
   if (r.route === 'gnap-group' && r.groupName) return `Through ${r.groupName}`;
   // How a guest came in (Phone_First_Setup.md §6.6, §6.10): let in, in person, or by a link.
   if (r.requester?.invited) {
@@ -1376,7 +1484,13 @@ const load = async () => {
     const res = live.value
       ? await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/conversations`, { credentials: 'include', cache: 'no-store' })
       : await fetch(`/api/user-groups/requests?${q()}`, { credentials: 'include' });
-    if (res.status === 401) { signedOut.value = true; return; }
+    if (res.status === 401) {
+      // A guest in the room with no passkey is signed in again by the device they asked from, with nothing to do.
+      // Not when they signed out in another tab.
+      if (live.value && !signedOut.value && !guestSignedOutSince(openedAt) && await claimLetInDevice(props.clinicianAsId || '').catch(() => null)) { void load(); return; }
+      signedOut.value = true;
+      return;
+    }
     if (live.value && res.status === 404) { gone.value = true; return; }
     const d = await res.json();
     if (!res.ok || !d.success) return;
@@ -1427,12 +1541,13 @@ const load = async () => {
     for (const side of SIDES) {
       const ids = pagesOf(side).map((c) => c.id);
       const arrived = ids.filter((id) => !before[side].includes(id)).length;
-      if (first) place(side, side === 'patient' ? firstPage(pagesOf(side)) : ids.length - 1, false);
+      if (first) { place(side, side === 'patient' ? firstPage(pagesOf(side)) : ids.length - 1, false); rest(side, true); }
       else if (turnTo[side] && ids.includes(turnTo[side])) { place(side, ids.indexOf(turnTo[side])); turnTo[side] = ''; }
       // Turned while this loaded (a guest arrived, + was tapped): it stays where it was turned.
       else if (moved[side] !== movesBefore[side]) { if (arrived && !shown(side)?.blank) fresh[side] += arrived; }
       // A conversation that just started slides in, unless this phone is in the middle of writing.
-      else if (arrived && (onLast[side] || follow[side]) && !shown(side)?.blank && !(side === 'patient' ? say.text.trim() : ask.text.trim())) {
+      // (In a visit, the phone stays with it.)
+      else if (arrived && !inVisit(side) && (onLast[side] || follow[side]) && !shown(side)?.blank && !(side === 'patient' ? say.text.trim() : ask.text.trim())) {
         place(side, ids.length - 1);
         follow[side] = false;
       }
@@ -1636,9 +1751,11 @@ const removeGuest = (g: Guest) => {
 const plusWith = async (name: string, invitation?: string) => {
   plus.open = false;
   say.error = '';
+  // The guest the visit is with: a fresh page for both.
+  if (visit.value && visit.value.physicianName === name && await freshPage('patient')) return;
   blank.patient = { id: newThread(), physician: name, ...(invitation ? { invitation } : {}) };
   await nextTick();
-  place('patient', pagesOf('patient').length - 1);
+  goTo('patient', pagesOf('patient').length - 1);
 };
 const openCard = (view: 'qr' | 'link' | 'here') => {
   plus.open = false;
@@ -1695,16 +1812,37 @@ let knownRedeemed: Set<string> | null = null;
 let knownOut: Set<string> | null = null;
 const arrived = async (i: Invitation) => {
   const name = i.redeemerName || i.name || 'Your guest';
-  showGuest(name);
   const how = i.letIn ? 'is in: you let them in' : i.inPerson ? 'joined with the code on your phone' : 'accepted your invitation';
   arrivals[name] = `${name} ${how}. ${i.anything ? 'They may ask anything, and see real names.' : 'Each of their questions waits for you.'}`;
   if (inv.open && (inv.view === 'here' || (inv.made && inv.made.id === i.id))) inv.open = false;
   if (inv.here?.id === i.id) { inv.here = null; inv.hereImg = ''; }
+  showGuest(name);
+  // In the room: their visit is open on MAIA (server/gnap/visit.js), and the phones go to it.
+  if (!i.remote) { if (i.letIn) showFlash('patient', `${name} is in.`); await loadEncounters(); return; }
   // Let in: their request is already a conversation, which comes into view as it updates.
-  if (i.letIn) { follow.patient = true; showFlash('patient', `${name} is in.`); offerListening(name); return; }
+  if (i.letIn) { follow.patient = true; showFlash('patient', `${name} is in.`); return; }
+  // From anywhere, by a link: a page for them, unless someone is here now.
+  if (visit.value) { showFlash('patient', `${name} accepted your invitation.`); return; }
   await plusWith(name, i.id);
-  // In the room: offer to listen to the visit (a link may be used from anywhere, so it isn't offered then).
-  if (i.inPerson) offerListening(name, blank.patient?.id, i.id);
+};
+/** How this page's guest came in: said when they arrive, and from the visit itself on a page that was reloaded. */
+const arrivalWords = (c: Conv) => {
+  if (c.me) return '';
+  const name = physicianOf(c);
+  if (arrivals[name]) return arrivals[name];
+  const v = visit.value;
+  if (!v || v.thread !== c.id || v.how === 'listening' || !isEmptyVisit(c)) return '';
+  return `${name} ${v.how === 'let-in' ? 'is in: you let them in' : 'joined with the code on your phone'}. ${v.anything ? 'They may ask anything, and see real names.' : 'Each of their questions waits for you.'}`;
+};
+/** The patient ends the visit: listening stops, and the guest stays a guest. */
+const endVisit = async () => {
+  const v = visit.value;
+  if (!v) return;
+  plus.open = false;
+  if (hear.session || hear.paused) await stopListening();
+  await post(stepUrl(v.thread, 'end')).catch(() => null);
+  await loadEncounters();
+  showFlash('patient', `Your visit${v.physicianName ? ` with ${v.physicianName}` : ''} is over.`);
 };
 
 const loadInvites = async () => {
@@ -1728,7 +1866,7 @@ const loadInvites = async () => {
       for (const i of redeemed) { const n = i.redeemerName || i.name; signedIn.set(n, !!signedIn.get(n) || !i.signedOutAt); }
       const out = new Set([...signedIn].filter(([, yes]) => !yes).map(([n]) => n));
       for (const i of all) if (removedGuest(guestName(i))) out.add(guestName(i));
-      if (!live.value && guest.value && out.has(guest.value.name)) {
+      if (!live.value && guest.value && out.has(guest.value.name) && guest.value.name !== visit.value?.physicianName) {
         if (knownOut && !removedGuest(guest.value.name)) showFlash('patient', `${guest.value.name} signed out.`);
         guest.value = null;
       } else if (knownOut && !live.value && !demo.value && !guest.value) {
@@ -1936,14 +2074,17 @@ const patientChannel = computed(() => {
   const c = shown('patient');
   return c ? channelFor(c) : null;
 });
+/** A visit in which they haven't asked MAIA anything: what the patient writes is carried by a request of theirs, so there is none yet. */
+const notAsked = computed(() => { const c = shown('patient'); return !!c?.spoken && !c.rows.length; });
 const noChannelWords = computed(() => {
   const who = physicianOf(shown('patient')) || 'They';
+  if (notAsked.value) return `${who === 'They' ? 'They haven’t' : `${who} hasn’t`} asked MAIA anything here yet. You can write to them once they do.`;
   return `${who} can't get anything new in this conversation: it was closed, or their hour to read has passed. They can write again.`;
 });
 const patientPlaceholder = computed(() => {
   if (onMe('patient')) return 'Ask your MAIA';
   const ch = patientChannel.value;
-  return ch ? `Write to ${ch.to} or ask your twin` : 'Nobody to send to here';
+  return ch ? `Write to ${ch.to} or ask your twin` : notAsked.value ? 'Nothing to answer yet' : 'Nobody to send to here';
 });
 const say = reactive({ text: '', busy: false, asking: false, since: '', error: '' });
 const afterSent = async (ch: Channel) => {
@@ -2137,6 +2278,8 @@ const showGuest = (name: string) => {
   guest.value = { name };
   follow.physician = true;
 };
+/** Is it a conversation with the stand-in (Demo as Dr. Preview)? Nobody's phone is behind that one. */
+const isStandIn = (thread: string) => standIn.has(thread) || !!convs.value.find((c) => c.id === thread)?.rows.some((r) => mineByRow.value.has(r.id));
 const startDemo = async () => {
   // A guest's phone it was showing comes back when the demo ends.
   demo.value = true;
@@ -2297,7 +2440,7 @@ let invTimer: ReturnType<typeof setTimeout> | undefined;
 const onChanged = (e: MessageEvent) => {
   let id = '';
   try { id = String(JSON.parse(String(e.data || '{}')).id || ''); } catch { /* a change without a request */ }
-  if (id.startsWith('encounter:')) { clearTimeout(encTimer); encTimer = setTimeout(() => { void loadEncounters(); }, 100); return; }
+  if (id === 'visit' || id.startsWith('encounter:')) { clearTimeout(encTimer); encTimer = setTimeout(() => { void loadEncounters(); }, 100); return; }
   if (id === ME_EVENT) { clearTimeout(meTimer); meTimer = setTimeout(() => { void loadMe(); }, 100); return; }
   if (id) { changedIds.add(id); nudge(id); } else for (const m of mine.value) if (m.status === 'waiting') keep({ ...m, nextPollAt: 0 });
   // An invitation changed (used, withdrawn): the patient's phone looks for a guest who arrived.
@@ -2320,10 +2463,32 @@ const connectEvents = () => {
   events = new EventSource(url, { withCredentials: true });
   events.addEventListener('ready', () => { streamUp = true; });
   events.addEventListener('changed', onChanged as EventListener);
-  // The browser reconnects by itself; a refusal (signed out, withdrawn) closes it, and checking takes over.
-  events.onerror = () => { streamUp = false; };
+  // The browser reconnects by itself, unless the answer was a refusal (a restart of the host, signed out): then it is asked again in a while. Checking goes on meanwhile.
+  const mine = events;
+  events.onerror = () => {
+    streamUp = false;
+    if (mine.readyState !== EventSource.CLOSED || events !== mine) return;
+    events = null;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => { if (!signedOut.value && !gone.value) connectEvents(); }, 10000);
+  };
 };
-const closeEvents = () => { events?.close(); events = null; streamUp = false; clearTimeout(changeTimer); clearTimeout(encTimer); };
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+const openedAt = Date.now();
+/** Back on screen (a locked phone, another desktop, another app): what changed meanwhile, and the visit, at once. */
+let hiddenAt = 0;
+const onWake = () => {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  const slept = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = 0;
+  now.value = Date.now();
+  if (events?.readyState === EventSource.CLOSED) { events = null; }
+  connectEvents();
+  void load();
+  if (!live.value && props.userId) void loadInvites();
+  if (slept > 5000) for (const side of SIDES) rest(side, true);
+};
+const closeEvents = () => { events?.close(); events = null; streamUp = false; clearTimeout(reconnectTimer); clearTimeout(changeTimer); clearTimeout(encTimer); };
 
 const collect = async (m: SavedRequest) => {
   const row = rows.value.find((r) => r.id === rowIdOf(m)) || null;
@@ -2382,16 +2547,17 @@ const loadEncounters = async () => {
     speech.loaded = true;
     if (typeof d.provider === 'string') speech.provider = d.provider;
     const list = (d.encounters || []) as Encounter[];
+    const v = (d.visit || null) as Visit | null;
+    const movedTo = v && v.thread !== visit.value?.thread ? v : null;
+    visit.value = v;
+    // The Workbook's physician phone shows the guest the visit is with, also after a reload.
+    if (movedTo && !live.value && movedTo.physicianName && guest.value?.name !== movedTo.physicianName && !isStandIn(movedTo.thread)) showGuest(movedTo.physicianName);
     if (live.value) encs.physician = list;
     else { encs.patient = list; encs.physician = preview ? ((d.physician || []) as Encounter[]) : []; }
     for (const side of SIDES) if (blank[side] && convs.value.some((c) => c.id === blank[side]!.id && c.spoken)) blank[side] = null;
-    // Another phone of the patient's (or the Workbook's preview) started listening: the offer here goes.
-    if (listenOffer.open && !hear.starting && encs.patient.some((e) => e.listening)) listenOffer.open = false;
-    // Stopped from the other phone ("stop listening", confirmed there): this one stops too.
-    if (hear.session && hear.side && !hear.starting && Date.now() - ms(hear.since) > 10000) {
-      const e = encs[hear.side].find((x) => x.thread === hear.thread);
-      if (e && !e.listening) { showFlash(hear.side, 'Listening stopped.'); listener?.stop(); }
-    }
+    // Listening on this device follows the visit, and goes on by itself where it was interrupted.
+    if (!live.value && props.userId) followVisit(props.userId, v);
+    if (movedTo) { await nextTick(); for (const side of SIDES) rest(side, true); }
     await nextTick();
     turnToVoices();
   } catch { /* the next refresh tries again */ }
@@ -2428,15 +2594,20 @@ const whoOptions = (c: Conv): { speaker: Speaker; label: string }[] => [
   { speaker: 'other', label: 'Someone else' }
 ];
 
-const hear = reactive({
-  side: null as Side | null, thread: '', session: '', since: '', partial: '', starting: false,
-  error: '', errorSide: null as Side | null, offer: null as Side | null, takeOver: false, naming: ''
-});
-let listener: Listener | null = null;
-let beatTimer: ReturnType<typeof setInterval> | undefined;
-const hearing = (side: Side) => hear.side === side && !!hear.session;
-const sayListen = (side: Side, text: string) => { hear.error = text; hear.errorSide = side; };
+const mic = reactive({ offer: false, naming: '' });
+const hearing = (side: Side) => canListen(side) && !!hear.session && hear.userId === props.userId;
+const paused = (side: Side) => canListen(side) && hear.paused && hear.userId === props.userId;
+const sayListen = (text: string) => { hear.error = text; };
 const stepUrl = (thread: string, op: string) => `${encBase()}/${encodeURIComponent(thread)}/${op}${encQuery()}`;
+/** The visit's listening was interrupted on another phone, which goes on by itself when it can. */
+const pausedElsewhere = (side: Side) => {
+  if (visit.value?.listening !== 'paused' || !inVisit(side)) return '';
+  if (side === 'patient') return visit.value.device === DEVICE ? '' : 'Listening is paused on your other device.';
+  return `${patientLabel.value}’s phone paused listening.`;
+};
+/** The Workbook's physician phone shows what the guest's shows; when theirs isn't on it, it says so. */
+const mirrorAway = computed(() => (mirrorOnly.value && visit.value && guest.value?.name === visit.value.physicianName && visit.value.here === false
+  ? `${guest.value.name}’s phone is asleep or on another page.` : ''));
 /** Another phone listening now, in any conversation. */
 const whoListens = (side: Side) => {
   if (side === 'physician' && idle.value) return '';
@@ -2448,199 +2619,94 @@ const whoListens = (side: Side) => {
   return l.by === 'physician' ? `${physician}’s phone is listening.` : `${patientLabel.value}’s phone is listening.`;
 };
 /**
- * The microphone, opened from the tap itself: every iPhone browser (WebKit)
- * asks for it, and lets audio start, only within the tap, before anything
- * is awaited. So each button that starts listening opens it first.
+ * Where this phone listens: in the visit, whatever page it is on, so what is
+ * said never lands in another physician's conversation. With no visit (or
+ * on a page just started with someone else), the conversation on screen,
+ * which becomes the visit; or why it can't.
  */
-const openMic = () => {
-  const mic = new Listener();
-  void mic.open().catch(() => undefined);
-  return mic;
+const listenTarget = (): ListenTarget | { error: string } => {
+  const c = shown('patient');
+  const userId = props.userId || '';
+  const v = visit.value;
+  if (v && !(c?.blank && c.physician && c.physician !== v.physicianName)) return { userId, thread: v.thread, who: v.physicianName };
+  const invitation = c?.blank && blank.patient?.id === c.id ? blank.patient.invitation : undefined;
+  if (!c || c.me || (c.blank && !channelFor(c) && !invitation)) return { error: 'Listening starts in a conversation with your physician.' };
+  return { userId, thread: c.id, who: physicianOf(c), row: c.rows[c.rows.length - 1]?.id || channelFor(c)?.row.id || '', ...(invitation ? { invitation } : {}) };
 };
-/** What to say when the microphone couldn't be opened; the error's name helps when trying it on a new phone. */
-const micRefused = (e: unknown) => {
-  const name = e instanceof DOMException ? e.name : '';
-  const ua = navigator.userAgent;
-  const iphone = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-  const app = /CriOS/.test(ua) ? 'Chrome' : /FxiOS/.test(ua) ? 'Firefox' : /EdgiOS/.test(ua) ? 'Edge' : 'Safari';
-  const tag = name ? ` (${name})` : '';
-  if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return iphone
-      ? `This phone didn’t let MAIA use the microphone. In the iPhone’s Settings → Apps → ${app}, allow the Microphone; then close ${app} completely, open this page again and tap the microphone.${tag}`
-      : `MAIA needs the microphone. Allow it for this site in the browser’s settings, then try again.${tag}`;
-  }
-  if (name === 'NotFoundError') return `This device has no microphone MAIA can use.${tag}`;
-  if (name === 'NotReadableError' || name === 'AbortError') return `The microphone is busy: another app may be using it. Close that app, then try again.${tag}`;
-  return `${e instanceof Error && e.message ? e.message : 'Listening couldn’t start.'}${tag}`;
+/** Listen there (the microphone was opened by the tap), and show it. */
+const listen = async (target: ListenTarget, opened: ReturnType<typeof openMic>, takeOver = false) => {
+  if (!(await startListening(target, opened, { takeOver }))) return;
+  await loadEncounters();
+  await nextTick();
+  toVisit('patient');
 };
-type ListenTarget = { thread: string; row: string; invitation?: string };
-/** Where this phone would listen: its conversation (a new one if it has none), or why it can't. A guest's arrival page listens before either has written: its invitation names them. */
-const listenTarget = (side: Side): ListenTarget | { error: string } => {
-  const c = shown(side);
-  const guest = side === 'patient' && c?.blank && blank.patient?.id === c.id ? blank.patient.invitation : undefined;
-  if (side === 'patient' && (!c || c.blank && !channelFor(c) && !guest)) return { error: 'Listening starts in a conversation with your physician.' };
-  let thread = c?.id || '';
-  if (!thread) { blank[side] = { id: newThread() }; thread = blank[side]!.id; }
-  return { thread, row: side === 'patient' ? (c?.rows[c.rows.length - 1]?.id || channelFor(c)?.row.id || '') : '', ...(guest ? { invitation: guest } : {}) };
-};
-/** The microphone on a phone's top bar. */
+/** The microphone on the patient's top bar. */
 const onMic = (side: Side) => {
   hear.error = '';
-  if (hearing(side)) { stopListening(); return; }
+  if (hearing(side)) { void stopListening(); return; }
+  if (paused(side)) { goOnNow(); return; } // Stop is beside it
   if (hear.starting) return;
-  if (!speech.configured) { sayListen(side, 'Listening isn’t set up on this MAIA host.'); return; }
-  if (!speech.enabled) {
-    if (side === 'patient') hear.offer = side;
-    else sayListen(side, `${patientLabel.value} hasn’t turned on listening.`);
-    return;
-  }
-  const target = listenTarget(side);
-  if ('error' in target) { sayListen(side, target.error); return; }
-  void startListening(side, target, openMic());
+  if (!speech.configured) { sayListen('Listening isn’t set up on this MAIA host.'); return; }
+  if (!speech.enabled) { mic.offer = true; return; }
+  const target = listenTarget();
+  if ('error' in target) { sayListen(target.error); return; }
+  void listen(target, openMic());
 };
-/** "Listen here instead": this phone takes over from the one listening. */
-const takeOverListening = (side: Side) => {
+/** "Listen here": this device takes over from the one that is listening, or was. */
+const takeOverListening = () => {
   hear.error = '';
   if (hear.starting) return;
-  const target = listenTarget(side);
-  if ('error' in target) { sayListen(side, target.error); return; }
-  void startListening(side, target, openMic(), true);
+  const target = listenTarget();
+  if ('error' in target) { sayListen(target.error); return; }
+  void listen(target, openMic(), true);
 };
+const listenHere = () => (speech.enabled ? takeOverListening() : onMic('patient'));
 /** The patient turns listening on, from their own phone (POST /api/user-features: only their click does). → whether it is on. */
-const enableListening = async (side: Side, mic: Listener) => {
-  hear.starting = true;
+const enableListening = async () => {
   try {
     const r = await post(`/api/user-features?${q()}`, { feature: 'encounter-listening', on: true });
-    if (r.status === 401) { mic.cancel(); signedOut.value = true; return false; }
-    if (!r.ok) { mic.cancel(); sayListen(side, 'Listening couldn’t be turned on. Try again.'); return false; }
+    if (r.status === 401) { signedOut.value = true; return false; }
+    if (!r.ok) throw new Error();
     speech.enabled = true;
-    hear.offer = null;
+    mic.offer = false;
     return true;
   } catch {
-    mic.cancel();
-    sayListen(side, 'Listening couldn’t be turned on. Try again.');
+    sayListen('Listening couldn’t be turned on. Try again.');
     return false;
-  } finally { hear.starting = false; }
+  }
 };
-const turnOnListening = async (side: Side) => {
+/** Turn listening on, if it isn't yet, and listen: the microphone first, within the tap (iPhone browsers allow it only there). */
+const turnOnListening = async () => {
   if (hear.starting) return;
-  const target = listenTarget(side);
-  if ('error' in target) { hear.offer = null; sayListen(side, target.error); return; }
-  const mic = openMic();
-  if (!(await enableListening(side, mic))) return;
-  await startListening(side, target, mic);
+  const target = listenTarget();
+  if ('error' in target) { mic.offer = false; sayListen(target.error); return; }
+  const opened = openMic();
+  if (!speech.enabled && !(await enableListening())) { opened.cancel(); return; }
+  await listen(target, opened);
 };
 /**
- * A guest just arrived (in person, or let in): the patient's phone asks
- * once whether to listen to the visit (v0.22). The tap opens the
- * microphone, and turns listening on if it isn't yet (the box names where
- * the audio goes). Only on the patient's own phone, where the host can listen.
+ * A guest just arrived, or came back (in person, or let in): the patient's
+ * phones ask once whether to listen to the visit (v0.22). From the visit,
+ * so a phone that was asleep or reloaded asks too; only while it is new.
  */
-const listenOffer = reactive({ open: false, name: '', thread: '', invitation: '' });
-const offerListening = (name: string, thread = '', invitation = '') => {
-  if (live.value || !speech.configured || hear.session || hear.starting) return;
-  Object.assign(listenOffer, { open: true, name, thread, invitation });
-};
-const activateListening = async () => {
-  if (hear.starting) return;
-  // The microphone first, within the tap (iPhone browsers allow it only there).
-  const mic = openMic();
-  listenOffer.open = false;
-  // Their arrival page (in person), or the conversation with their request (let in).
-  let target: ListenTarget | { error: string };
-  if (listenOffer.thread) target = { thread: listenOffer.thread, row: '', ...(listenOffer.invitation ? { invitation: listenOffer.invitation } : {}) };
-  else {
-    const c = [...pagesOf('patient')].reverse().find((x) => !x.me && physicianOf(x) === listenOffer.name) || null;
-    target = c ? { thread: c.id, row: c.rows[c.rows.length - 1]?.id || channelFor(c)?.row.id || '' } : { error: 'Listening starts in a conversation with your physician.' };
-  }
-  if ('error' in target) { mic.cancel(); sayListen('patient', target.error); return; }
-  if (!speech.enabled && !(await enableListening('patient', mic))) return;
-  await startListening('patient', target, mic);
-};
-/** Listen on this phone: the microphone first (opened at the tap), then a session and a token from MAIA, then the stream. */
-const startListening = async (side: Side, target: ListenTarget, mic: Listener, takeOver = false) => {
-  if (hear.starting || hear.session) { mic.cancel(); return; }
-  const { thread, row, invitation } = target;
-  hear.starting = true;
-  hear.takeOver = false;
-  try {
-    // Refused or unavailable: no session is started.
-    try { await mic.open(); } catch (e) { mic.cancel(); sayListen(side, micRefused(e)); return; }
-    const r = await post(stepUrl(thread, 'listen'), { row, takeOver, ...(invitation ? { invitation } : {}) });
-    const d = await r.json().catch(() => ({}));
-    if (r.status === 401) { mic.cancel(); signedOut.value = true; return; }
-    if (r.status === 409 && d.error === 'LISTENING_ELSEWHERE') {
-      mic.cancel();
-      hear.takeOver = true;
-      sayListen(side, d.by === side ? 'Your other device is listening.' : d.by === 'physician' ? 'The physician’s phone is listening.' : `${patientLabel.value}’s phone is listening.`);
-      return;
-    }
-    if (!r.ok || !d.success) {
-      mic.cancel();
-      sayListen(side, d.error === 'TOO_MANY_TODAY' ? 'This MAIA has listened as much as it may today.'
-        : d.error === 'SPEECH_UNAVAILABLE' ? 'The speech service couldn’t be reached. Try again.' : 'Listening couldn’t start. Try again.');
-      return;
-    }
-    Object.assign(hear, { side, thread, session: d.session, since: new Date().toISOString(), partial: '', error: '' });
-    turnTo[side] = thread;
-    const session = d.session as string;
-    mic.on({
-      partial: (text) => { if (hear.session === session) hear.partial = spellMaia(text); },
-      statements: (items) => { void sendSaid(thread, session, items); },
-      ended: (reason, detail) => { void listeningEnded(thread, session, reason, detail); }
-    });
-    listener = mic;
-    try {
-      await mic.start(d.url);
-    } catch (e) {
-      mic.cancel();
-      listener = null;
-      void post(stepUrl(thread, 'stop'), { session });
-      Object.assign(hear, { side: null, thread: '', session: '', partial: '' });
-      sayListen(side, micRefused(e));
-      return;
-    }
-    clearInterval(beatTimer);
-    beatTimer = setInterval(() => {
-      void post(stepUrl(thread, 'beat'), { session }).then((b) => { if (b.status === 409 && hear.session === session) { sayListen(side, 'Another phone is listening now.'); listener?.stop(); } });
-    }, d.beatMs || 20000);
-    await loadEncounters();
-    await nextTick();
-    const i = pagesOf(side).findIndex((x) => x.id === thread);
-    if (i >= 0) place(side, i);
-  } catch {
-    mic.cancel();
-    sayListen(side, 'Listening couldn’t start. Try again.');
-  } finally { hear.starting = false; }
-};
-const sendSaid = async (thread: string, session: string, items: HeardStatement[]) => {
-  const r = await post(stepUrl(thread, 'said'), { session, items }).catch(() => null);
-  if (r?.status === 409 && hear.session === session) { sayListen(hear.side || 'patient', 'Another phone is listening now.'); listener?.stop(); }
-  else void loadEncounters();
-};
-const stopListening = () => { listener?.stop(); };
-const listeningEnded = async (thread: string, session: string, reason: EndReason, detail?: string) => {
-  const side = hear.side;
-  clearInterval(beatTimer);
-  listener = null;
-  if (hear.session === session) Object.assign(hear, { side: null, thread: '', session: '', partial: '' });
-  await post(stepUrl(thread, 'stop'), { session }).catch(() => null);
-  const why: Record<EndReason, string> = {
-    stopped: '', closed: 'Listening ended: an hour is the most at once. Tap the microphone to go on.',
-    quiet: 'Listening stopped after ten quiet minutes.', hidden: 'Listening stopped when the screen turned off. Tap the microphone to listen again.',
-    error: `Listening stopped${detail ? `: ${detail}` : '.'}`
-  };
-  if (side && why[reason]) sayListen(side, why[reason]);
-  void loadEncounters();
-};
+const OFFER_MS = 15 * 60 * 1000;
+const declined = reactive(new Set<string>());
+const offerKey = () => `${visit.value?.thread}:${visit.value?.returnedAt || visit.value?.openedAt}`;
+const listenOffer = computed(() => {
+  const v = visit.value;
+  if (!v || live.value || !speech.configured || v.listening !== 'off' || v.listened || hear.session || hear.starting || hear.paused || declined.has(offerKey())) return '';
+  return now.value - ms(v.returnedAt || v.openedAt) < OFFER_MS ? v.physicianName || 'Your physician' : '';
+});
+const declineListening = () => { declined.add(offerKey()); };
+const activateListening = () => { const key = offerKey(); void turnOnListening().finally(() => { if (hear.error) declined.add(key); }); };
 /** Who said it, from either phone: one of a voice's statements names the whole voice (the server's nameStatement). */
 const nameSpeaker = async (c: Conv, s: Statement, speaker: Speaker) => {
-  hear.naming = s.id;
+  mic.naming = s.id;
   try {
     const r = await post(stepUrl(c.id, 'voice'), { statement: s.id, speaker });
     if (r.status === 401) signedOut.value = true;
     await loadEncounters();
-  } finally { hear.naming = ''; }
+  } finally { mic.naming = ''; }
 };
 const deleteSaid = (c: Conv) => {
   $q.dialog({
@@ -2670,7 +2736,7 @@ const deleteConv = (c: Conv | null) => {
       + `${who ? ` It is gone from ${who}'s phone too, and MAIA stops anything it still shares with them; what they already saved stays with them.` : ''} Your rules stay.`,
     cancel: true, persistent: false, ok: { label: 'Delete', color: 'negative', flat: true }
   }).onOk(async () => {
-    if (hear.session && hear.thread === c.id) stopListening();
+    if ((hear.session || hear.paused) && hear.thread === c.id) await stopListening();
     const res = await fetch(`/api/user-groups/requests/conversations/${encodeURIComponent(c.id)}?${q()}`, { method: 'DELETE', credentials: 'include' }).catch(() => null);
     if (res?.status === 401) { signedOut.value = true; return; }
     const d = res ? await res.json().catch(() => ({})) : {};
@@ -2921,7 +2987,7 @@ const runCommand = async (side: Side, cmd: { thread: string; s: Statement }) => 
   dropCommand(cmd);
   if (cmd.s.command === 'sign-out') { emit('sign-out'); return; }
   if (cmd.s.command === 'stop-listening') {
-    if (hearing(side)) { stopListening(); return; }
+    if (hearing(side)) { void stopListening(); return; }
     // The other phone listens: MAIA tells it to stop.
     await post(stepUrl(cmd.thread, 'stop'), { statement: cmd.s.id }).catch(() => null);
     await loadEncounters();
@@ -2994,6 +3060,7 @@ const clock = ref(timeNow());
 let timer: ReturnType<typeof setInterval> | null = null;
 let second: ReturnType<typeof setInterval> | null = null;
 let sizes: ResizeObserver | null = null;
+let offListening: (() => void) | null = null;
 onMounted(() => {
   void load();
   void setUpAsking();
@@ -3012,7 +3079,12 @@ onMounted(() => {
     now.value = Date.now();
     clock.value = timeNow();
     void step();
+    for (const side of SIDES) rest(side);
   }, 1000);
+  visitScreens.value++;
+  offListening = onListeningChange(() => { void loadEncounters(); });
+  document.addEventListener('visibilitychange', onWake);
+  window.addEventListener('pageshow', onWake);
   if (!fullScreen.value) { fit(); window.addEventListener('resize', fit); }
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
@@ -3023,8 +3095,11 @@ onMounted(() => {
   }
 });
 onUnmounted(() => {
-  if (listener) listener.stop();
-  clearInterval(beatTimer);
+  // Listening goes on without this page (ListeningPill.vue says so): the visit isn't over.
+  visitScreens.value--;
+  offListening?.();
+  document.removeEventListener('visibilitychange', onWake);
+  window.removeEventListener('pageshow', onWake);
   if (timer) clearInterval(timer);
   closeEvents();
   if (second) clearInterval(second);
@@ -3036,8 +3111,9 @@ onUnmounted(() => {
 });
 watch(() => [props.userId, props.clinicianAsId], () => {
   first = true; rows.value = []; asId.value = ''; mine.value = []; blank.patient = null; blank.physician = null; sourceFile = null;
-  if (listener) listener.stop();
-  encs.patient = []; encs.physician = [];
+  // Another person's MAIA on this screen: the microphone was for the last one's visit.
+  if (hear.userId && hear.userId !== props.userId) halt();
+  encs.patient = []; encs.physician = []; visit.value = null;
   gone.value = false;
   closeEvents();
   void load(); void setUpAsking();
@@ -3180,6 +3256,9 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 @media (prefers-reduced-motion: reduce) { .mp__dot { animation: none; } }
 .mp__partial { flex: none; padding: 4px 14px 6px; font-size: 12.5px; line-height: 1.35; color: #6b6b72; font-style: italic; max-height: 3.4em; overflow: hidden; border-bottom: 1px solid #ececf0; }
 .mp__mic--on { color: #fff; background: #d32f2f; }
+.mp__mic--paused { color: #fff; background: #b26a00; }
+.mp__listen--paused { color: #7a4a00; background: #fff8ec; border-bottom-color: #f0dfc0; }
+.mp__listen--paused .mp__dot { background: #b26a00; }
 .mp__offer { flex: none; margin: 8px 12px 4px; }
 .mp__pair--wrap { flex-wrap: wrap; }
 .mp__policy .mp__btn { border-radius: 2px; min-height: 40px; font-size: 15px; }
@@ -3257,6 +3336,11 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__sheet-opt:disabled { cursor: default; background: #f1f1f4; }
 .mp__sheet-opt:disabled .mp__sheet-label, .mp__sheet-opt:disabled .mp__sheet-icon { color: #9aa0a6; }
 .mp__sheet-opt:focus-visible, .mp__sheet-cancel:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
+.mp__tovisit { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: #e8f0fe; color: #174ea6; padding: 10px 16px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.mp__tovisit strong { margin-left: auto; white-space: nowrap; }
+.mp__tovisit:focus-visible { outline: 3px solid #90caf9; outline-offset: -3px; }
+a.mp__sheet-opt { text-decoration: none; color: inherit; }
+.mp__guest-end { flex: none; white-space: nowrap; }
 .mp__sheet-opt--row { align-items: center; }
 .mp__sheet-more { flex: none; margin-left: auto; color: #9aa0a6; }
 .mp__sheet-back-btn { align-self: flex-start; display: inline-flex; align-items: center; border: 0; background: none; padding: 4px 6px 4px 0; font: inherit; font-size: 16px; color: #1565c0; cursor: pointer; }

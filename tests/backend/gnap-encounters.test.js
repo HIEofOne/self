@@ -315,7 +315,7 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
           ? { ok: true, draft: { action: 'ask', datatypes: ['patient-summary'], question: text.replace(/^MAIA,\s*/, '') }, words: 'an answer from Patient Summary', by: 'whole-picture' }
           : { ok: false, reason: 'not-a-request' };
       },
-      log: () => {}
+      now: () => clock, log: () => {}
     });
     server = await serve(app);
     baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -377,8 +377,13 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
     expect(doc.voices).toEqual({});
     expect(doc.listening).toBeNull();
     expect(JSON.stringify(doc)).not.toMatch(/audio|wav|pcm/i);
-    // The patient deletes it.
-    expect((await asPatient(request(server).delete(`/api/user-groups/encounters/${THREAD}?userId=pat01`))).status).toBe(200);
+    // The patient deletes it: the words go; the visit going on in it stays.
+    const forget = () => asPatient(request(server).delete(`/api/user-groups/encounters/${THREAD}?userId=pat01`));
+    expect((await forget()).status).toBe(200);
+    expect((await list()).encounters).toMatchObject([{ thread: THREAD, statements: [] }]);
+    // Once the visit is over, the conversation goes too.
+    expect((await step(THREAD, 'end')).body.success).toBe(true);
+    expect((await forget()).status).toBe(200);
     expect((await list()).encounters).toEqual([]);
   });
 
@@ -398,7 +403,7 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
     await turnOn();
     await step(THREAD, 'listen');
     const doc = [...cloudant.db('maia_gnap').values()].find((d) => d.type === 'gnap_encounter');
-    doc.sessions = Array.from({ length: SESSIONS_PER_DAY }, () => ({ at: new Date().toISOString(), by: 'patient' }));
+    doc.sessions = Array.from({ length: SESSIONS_PER_DAY }, () => ({ at: new Date(clock).toISOString(), by: 'patient' }));
     await cloudant.saveDocument('maia_gnap', doc);
     expect((await step(THREAD, 'listen', { takeOver: true })).body.error).toBe('TOO_MANY_TODAY');
   });
@@ -534,6 +539,173 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
       const OTHER = 'arrival-0003-abcdef';
       await step(OTHER, 'listen', { invitation: 'inv_nope', takeOver: true });
       expect((await theirList('lee')).encounters.map((e) => e.thread)).toEqual([ARRIVAL]);
+    });
+
+    describe('a visit (gnap/visit.js): one record on the patient\'s MAIA, which every phone is drawn from', () => {
+      const MIN = 60 * 1000;
+      const DEV = 'the-mac-000001';
+      /** A guest scans the code on the patient's phone and is in, with a name only. */
+      const joins = async (session, name) => {
+        const made = (await asPatient(request(server).post('/api/invitations')).send({ userId: 'pat01', inPerson: true, anything: true })).body.invitation;
+        const phone = newDevice();
+        const r = await signed(phone, session, 'POST', `/gnap/invite/${made.url.split('/i/')[1]}/join`, { key: phone.pub, name });
+        expect(r.body.success).toBe(true);
+        return { phone, instanceId: r.body.instanceId, invitationId: made.id };
+      };
+      const visit = async () => (await list()).visit;
+      const theirVisit = async (session) => (await theirList(session)).visit;
+      const signsOut = (session) => request(server).post('/gnap/clinician/logout').set('x-test-session', session).send({});
+      const listens = async (over = {}) => (await step((await visit()).thread, 'listen', { device: DEV, ...over })).body;
+
+      it('opens when a guest joins, in one conversation on both phones, before a word is said', async () => {
+        expect(await visit()).toBeNull();
+        const { invitationId } = await joins('ruiz', 'Dr. Ana Ruiz');
+        const v = await visit();
+        expect(v).toMatchObject({ physicianName: 'Dr. Ana Ruiz', how: 'in-person', anything: true, listening: 'off', listened: false, invitation: invitationId });
+        expect(await theirVisit('ruiz')).toEqual({ thread: v.thread, physicianName: 'Dr. Ana Ruiz', openedAt: v.openedAt, listening: 'off' });
+        expect((await list()).encounters).toMatchObject([{ thread: v.thread, statements: [], visitAt: v.openedAt }]);
+        // A question they ask there is in the visit's conversation.
+        expect((await request(server).get('/gnap/clinician/me').set('x-test-session', 'ruiz')).body.patients[0].visit).toBe(true);
+      });
+
+      it('stays when its listening is interrupted with nothing said, and the same phone goes on by itself (the Mac\'s other desktop)', async () => {
+        await turnOn();
+        await joins('olsen', 'Dr. Old Guest');
+        const yesterday = (await visit()).thread;
+        clock += 20 * 60 * MIN;
+        expect(await visit()).toBeNull(); // nothing for hours: that visit is over
+        await joins('ruiz', 'Dr. Ana Ruiz');
+        const { thread } = await visit();
+        const { session } = await listens();
+        clock += 8000;
+        await step(thread, 'stop', { session, reason: 'lost' });
+        expect(await visit()).toMatchObject({ thread, physicianName: 'Dr. Ana Ruiz', listening: 'paused', device: DEV });
+        expect((await list()).encounters.map((e) => e.thread)).toContain(thread);
+        // Their phones see the pause too, not which device it is.
+        expect(await theirVisit('ruiz')).toMatchObject({ thread, listening: 'paused' });
+        expect(await theirVisit('ruiz')).not.toHaveProperty('device');
+        // Only the phone that was listening goes on unasked, and only in this visit.
+        expect((await step(thread, 'listen', { resume: true, device: 'another-phone-2' })).body.error).toBe('NOT_WANTED');
+        expect((await step(yesterday, 'listen', { resume: true, device: DEV })).body.error).toBe('NOT_WANTED');
+        const again = await listens({ resume: true });
+        expect(again.success).toBe(true);
+        expect(await visit()).toMatchObject({ thread, listening: 'on' });
+        const said = await step(thread, 'said', { session: again.session, items: [{ text: 'Where were we?', voice: 'A' }] });
+        expect(said.body.success).toBe(true);
+        expect((await list()).encounters.find((e) => e.thread === yesterday)?.statements).toEqual([]);
+      });
+
+      it('goes on by itself only for ten minutes, and never after its person stopped it', async () => {
+        await turnOn();
+        await joins('ruiz', 'Dr. Ana Ruiz');
+        const { thread } = await visit();
+        // A phone that died without a word: paused once it is missed, then off.
+        await listens();
+        clock += LISTEN_STALE_MS + 1000;
+        expect((await visit()).listening).toBe('paused');
+        clock += 10 * MIN;
+        expect((await visit()).listening).toBe('off');
+        expect((await listens({ resume: true })).error).toBe('NOT_WANTED');
+        const { session } = await listens();
+        await step(thread, 'stop', { session });
+        expect((await visit()).listening).toBe('off');
+        expect((await listens({ resume: true })).error).toBe('NOT_WANTED');
+      });
+
+      it('keeps the last words of a phone that just stopped, under the names already given', async () => {
+        await turnOn();
+        await joins('ruiz', 'Dr. Ana Ruiz');
+        const { thread } = await visit();
+        const { session } = await listens();
+        await step(thread, 'said', { session, items: [{ text: 'How is the knee?', voice: 'A' }] });
+        await step(thread, 'voice', { statement: 's1', speaker: 'physician' });
+        await step(thread, 'stop', { session, reason: 'lost' });
+        expect((await step(thread, 'said', { session, items: [{ text: 'Any swelling there?', voice: 'A' }] })).body.added).toEqual(['s2']);
+        expect((await list()).encounters[0].statements[1]).toMatchObject({ text: 'Any swelling there?', speaker: 'physician' });
+        expect((await visit()).listening).toBe('paused'); // late words don't make it listen again
+        clock += 3 * MIN;
+        expect((await step(thread, 'said', { session, items: [{ text: 'Too late.', voice: 'A' }] })).status).toBe(409);
+      });
+
+      it('ends when the guest signs out, which stops the listening; back soon, they are in the same visit', async () => {
+        await turnOn();
+        const { phone, instanceId } = await joins('ruiz', 'Dr. Ana Ruiz');
+        const { thread } = await visit();
+        const { session } = await listens();
+        await signsOut('ruiz');
+        expect(await visit()).toBeNull();
+        const b = await step(thread, 'beat', { session });
+        expect(b.status).toBe(409);
+        expect(b.body.elsewhere).toBe(false);
+        expect((await list()).encounters.map((e) => e.thread)).toEqual([thread]); // the conversation stays
+        clock += 5 * MIN;
+        const back = await signed(phone, 'ruiz-2', 'POST', `/gnap/clinician/patients/${AS_ID}/claim`, { instanceId });
+        expect(back.body.success).toBe(true);
+        expect(await theirVisit('ruiz-2')).toMatchObject({ thread, listening: 'off' });
+        expect(await visit()).toMatchObject({ thread, listened: false, returnedAt: new Date(clock).toISOString() });
+      });
+
+      it('gives way to the next guest\'s, and what the first one\'s phone hears is never in it', async () => {
+        await turnOn();
+        await joins('ruiz', 'Dr. Ana Ruiz');
+        const first = (await visit()).thread;
+        const { session } = await listens();
+        await joins('kim', 'Dr. Kim Ito');
+        const second = (await visit()).thread;
+        expect(second).not.toBe(first);
+        expect(await theirVisit('ruiz')).toBeNull();
+        expect(await theirVisit('kim')).toMatchObject({ thread: second });
+        expect((await step(first, 'said', { session, items: [{ text: 'Meant for Dr. Ruiz.', voice: 'A' }] })).status).toBe(409);
+        expect((await theirList('kim')).encounters.flatMap((e) => e.statements)).toEqual([]);
+        // The first one signing out now doesn't end it.
+        await signsOut('ruiz');
+        expect(await visit()).toMatchObject({ thread: second });
+      });
+
+      it('goes to a fresh page from either phone, and the listening and the names go along', async () => {
+        await turnOn();
+        await joins('ruiz', 'Dr. Ana Ruiz');
+        const { thread } = await visit();
+        const { session } = await listens();
+        await step(thread, 'said', { session, items: [{ text: 'First things first.', voice: 'A' }] });
+        await step(thread, 'voice', { statement: 's1', speaker: 'physician' });
+        const NEXT = 'fresh-page-0001';
+        expect((await theirs('ruiz', thread, 'page', { to: NEXT })).body).toEqual({ success: true, thread: NEXT });
+        expect(await visit()).toMatchObject({ thread: NEXT, listening: 'on', physicianName: 'Dr. Ana Ruiz' });
+        expect(await theirVisit('ruiz')).toMatchObject({ thread: NEXT });
+        // The listening phone hasn't heard yet: what it sends to the old page lands on the new one.
+        expect((await step(thread, 'said', { session, items: [{ text: 'Now the next thing.', voice: 'A' }] })).body.success).toBe(true);
+        const enc = (await list()).encounters;
+        expect(enc.find((e) => e.thread === NEXT).statements).toMatchObject([{ text: 'Now the next thing.', speaker: 'physician' }]);
+        expect(enc.find((e) => e.thread === thread)).toMatchObject({ listening: null, statements: [{ text: 'First things first.' }] });
+        // Not into another guest's conversation, and not once the visit has moved on.
+        expect((await theirs('ruiz', thread, 'page', { to: 'fresh-page-0002' })).status).toBe(409);
+      });
+
+      it('ends when the patient ends it, removes the guest, or deletes its conversation', async () => {
+        await joins('ruiz', 'Dr. Ana Ruiz');
+        expect((await theirs('ruiz', (await visit()).thread, 'end')).status).toBe(404); // the patient's to end; a guest signs out
+        expect((await step((await visit()).thread, 'end')).body).toEqual({ success: true });
+        expect(await visit()).toBeNull();
+        const { invitationId } = await joins('kim', 'Dr. Kim Ito');
+        await asPatient(request(server).post(`/api/invitations/${invitationId}/withdraw`)).send({ userId: 'pat01' });
+        expect(await visit()).toBeNull();
+        await joins('lee', 'Dr. Lee Park');
+        const { thread } = await visit();
+        const d = await asPatient(request(server).delete(`/api/user-groups/requests/conversations/${thread}?userId=pat01`));
+        expect(d.body).toMatchObject({ success: true, said: true });
+        expect(await visit()).toBeNull();
+      });
+
+      it('can\'t be taken to another conversation by a guest who isn\'t in it', async () => {
+        await turnOn();
+        await invited();
+        await joins('kim', 'Dr. Kim Ito');
+        const v = await visit();
+        expect((await theirs('lee', 'elsewhere-0001', 'listen')).body.error).toBe('LISTENING_ELSEWHERE');
+        expect((await theirs('lee', v.thread, 'page', { to: 'elsewhere-0002' })).status).toBe(404);
+        expect((await visit()).thread).toBe(v.thread);
+      });
     });
 
     it('listens only where the patient turned listening on', async () => {
