@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.22 (2026-12-20). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.23 (2026-12-20). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -474,7 +474,7 @@ verified.
 **What the patient sees.** The first page of the encounter screen is always
 *My MAIA*, "Only you see this". **Verify** opens it, with three examples
 under the empty page ("What are my current medications?", "When was my last
-A1c?", "Show me my allergies"). Conversations with doctors follow it, page by
+A1c?", and, since v0.23, "Show me the patient summary"). Conversations with doctors follow it, page by
 page, as now. The entry box reads "Ask your MAIA", and **Send** asks the
 twin: no choice of whom to send to, since nobody else is here. Each answer
 is drawn as in a visit: records the patient asked for come back as the
@@ -584,11 +584,15 @@ sheet of its own, opaque, like an iPhone menu:
   leave, the badge says *Signed out* or *Last seen* and stays, in case they
   come back, until someone else arrives or a day has passed. Everyone else
   is behind **History**, the last seen first, with the same details. A tap
-  on a guest opens their latest conversation, or a new one. The trash
-  removes a guest, after asking: they can no longer ask, and the rule that
-  let them is removed (their invitations are withdrawn), because a guest the
-  patient no longer sees must not keep their access. The conversations stay
-  until deleted. Guests are grouped by name, as someone who joins again in
+  on a guest opens their latest conversation, or a new one. (v0.23) The
+  badge has **Stop access** (and **End visit** during their visit): after
+  asking, MAIA stops answering them and the rule that let them is removed
+  (their invitations are withdrawn), and they move to History as *Access
+  stopped*. A guest leaves History only by its trash, after asking: off the
+  list for good, out if they weren't already, and no more asking to come
+  back. Nothing else takes a guest off the list, because a guest the patient
+  can't see must not keep their access. The conversations stay until
+  deleted. Guests are grouped by name, as someone who joins again in
   person gets a new invitation. *Here now* means the guest's page asked the
   server in the last 45 seconds (it asks every 15 while on screen). *Last
   seen* counts visits to this patient's page only: one patient doesn't learn
@@ -649,12 +653,29 @@ person or is let in by the patient they're with.
   would end the visit for both, and the page then says they are signed out.
 - (v0.22) Both phones follow the conversation down to its latest words, and
   to what comes later under them (**Ask MAIA**, once the words are drafted)
-  or takes room from the page (*Who said this?*, the listening bar). What
-  has to be read (an answer, a request, a message) is shown from its start
-  and isn't pushed off the screen for half a minute, whatever is said
-  meanwhile. Someone who scrolls up is left there: an arrow, **New below**
-  once something came, goes back, and in a visit the page goes back by
-  itself after half a minute untouched (`src/utils/followLatest.ts`).
+  or takes room from the page (*Who said this?*, the listening bar). On the
+  doctor's phone, what they have to read (an answer, a request, a message)
+  is shown from its start and isn't pushed off the screen for half a
+  minute, whatever is said meanwhile; (v0.23) the patient's phone, watching
+  the visit, always goes on to the bottom. Someone who scrolls up is left
+  there: an arrow, **New below** once something came, goes back, and in a
+  visit the page goes back by itself after half a minute untouched
+  (`src/utils/followLatest.ts`).
+- (v0.23) **When the patient interrupts.** If the patient stops the doctor's
+  access, ends the visit or deletes the conversation, the doctor's phone
+  stays on the conversation (what was said stays on screen) and a card says
+  what the patient did, with **Ask to Restart** and **Close Conversation**.
+  The ask shows on the patient's phones: "Dr. Lee asks to restart your
+  conversation", **Let them in** or **Not now**. Let them in puts back the
+  same invitation (their devices, the rule, their conversations) and, for a
+  guest in the room, opens the visit again in the conversation they asked
+  from. After *Not now* they may ask again in ten minutes. Close
+  Conversation takes a stopped doctor to their page for that patient, which
+  says who stopped them and when, and offers Ask to Restart there too; a
+  doctor still invited goes to their patients. *Your patients* is offered
+  only when there is someone on it, and lists the patients who stopped them
+  as well (`POST /gnap/clinician/patients/:asId/restart`,
+  `POST /api/invitations/:id/restart`, `restartAsk` on the invitation).
 - It ends when the doctor signs out, when the patient taps **End visit** in
   *Your guests*, removes the guest or deletes the conversation, when the
   next guest arrives, or after four quiet hours. A doctor who signed out by
@@ -974,6 +995,12 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.23 (2026-12-20): when the patient stops a doctor, ends the visit or
+  deletes the conversation, the doctor's phone stays on it with **Ask to
+  Restart** and **Close Conversation**, and the patient's **Let them in**
+  puts the same invitation back; *Your guests* keeps a stopped guest under
+  History until its trash; the patient's phone always follows to the
+  bottom; *My MAIA* suggests "Show me the patient summary" (§6.9, §6.10).
 - v0.22 (2026-12-20): both phones follow the conversation to its latest
   words, and **Sign out** is in sight on the doctor's phone (§6.10).
 - v0.21 (2026-12-19): an in-person visit is kept on the patient's MAIA and

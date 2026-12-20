@@ -3,7 +3,7 @@
     <div v-if="stage === 'loading'" class="cp__center"><q-spinner size="28px" color="primary" /></div>
 
     <!-- One patient: the physician's phone, full screen -->
-    <MobilePreview v-else-if="stage === 'patient'" :clinician-as-id="asId" @sign-out="signOut" />
+    <MobilePreview v-else-if="stage === 'patient'" :clinician-as-id="asId" @sign-out="signOut" @closed="closed" />
 
     <div v-else class="cp__page">
       <div class="cp__card">
@@ -22,7 +22,7 @@
             <q-btn flat dense no-caps color="primary" label="Sign out" @click="signOut" />
           </div>
           <p class="cp__muted">Signed in as {{ me.name }}.</p>
-          <div v-if="!me.patients.length" class="cp__text">No patient has invited you yet, or every invitation was withdrawn.</div>
+          <div v-if="!me.patients.length && !stoppedBy.length" class="cp__text">No patient has invited you yet.</div>
           <!-- The visit they're in comes first, and opens by itself when nobody touches this page -->
           <button v-for="p in visits" :key="`v${p.asId}`" type="button" class="cp__patient cp__patient--visit" :disabled="busy" @click="open(p.asId)">
             <q-icon name="groups" size="26px" />
@@ -35,12 +35,37 @@
             <span class="cp__since">since {{ dayOf(p.since) }}</span>
             <q-icon name="chevron_right" size="22px" color="grey-6" />
           </button>
+          <!-- Patients who stopped them: each opens what they can still do (ask to restart) -->
+          <button v-for="p in stoppedBy" :key="`s${p.asId}`" type="button" class="cp__patient" :disabled="busy" @click="open(p.asId)">
+            <q-icon name="person_off" size="24px" color="grey-6" />
+            <span class="cp__pname">{{ p.patientName }}<span class="cp__note">{{ p.restart && !p.restart.answer ? 'You asked to restart' : `Stopped your access on ${dayOf(p.stoppedAt)}` }}</span></span>
+            <q-icon name="chevron_right" size="22px" color="grey-6" />
+          </button>
         </template>
 
+        <!-- One patient they can't open: what is known of it, and what they can still do (Phone_First_Setup.md §6.10) -->
         <template v-else-if="stage === 'gone'">
-          <h1 class="cp__title">Not available</h1>
-          <p class="cp__text">This patient's invitation was withdrawn, or you were not invited to this MAIA.</p>
-          <q-btn flat no-caps color="primary" label="Your patients" href="/c" />
+          <template v-if="stopped">
+            <h1 class="cp__title">{{ stopped.removed ? `${stopped.patientName} took you off their list of guests` : `${stopped.patientName} stopped your access` }}</h1>
+            <p class="cp__text">On {{ whenOf(stopped.stoppedAt) }}. MAIA no longer answers you for them{{ stopped.removed ? '.' : ', unless they let you back in.' }}</p>
+            <template v-if="!stopped.removed">
+              <p v-if="restart && !restart.answer" class="cp__text">
+                You asked to restart at {{ timeOf(restart.askedAt) }}. {{ stopped.patientName }}'s phone shows it; when they let you in, your conversation opens here.
+              </p>
+              <p v-else-if="restart?.answer === 'no'" class="cp__text">
+                {{ stopped.patientName }} said not now.{{ againAt > now ? ` You can ask again at ${timeOf(new Date(againAt).toISOString())}.` : '' }}
+              </p>
+              <q-btn v-if="!restart || restart.answer === 'no'" unelevated no-caps color="primary" label="Ask to Restart" :disable="againAt > now" :loading="busy" @click="askRestart" />
+            </template>
+          </template>
+          <template v-else>
+            <h1 class="cp__title">Not available</h1>
+            <p class="cp__text">You weren't invited to this patient's MAIA, or not as the person signed in here ({{ me.name || 'this passkey' }}).</p>
+          </template>
+          <div class="cp__row cp__row--end">
+            <q-btn v-if="me.patients.length" flat no-caps color="primary" label="Your patients" href="/c?list" />
+            <q-btn flat no-caps color="primary" label="Sign out" @click="signOut" />
+          </div>
         </template>
 
         <div v-if="error" class="cp__error">{{ error }}</div>
@@ -70,24 +95,50 @@ import { bindInvitedDevice, claimLetInDevice, loadInstance } from '../gnap/clien
 import { noteGuestSignedOut } from '../composables/useVisitScreens';
 
 type Stage = 'loading' | 'signin' | 'list' | 'patient' | 'gone';
-interface Me { signedIn: boolean; name?: string; patients: { asId: string; patientName: string; since: string; visit?: boolean }[] }
+interface Restart { askedAt: string; answer: 'yes' | 'no' | null; answeredAt: string | null }
+/** A patient who stopped them: when, whether they also took them off their list, and their ask to restart. */
+interface Stopped { asId: string; patientName: string; stoppedAt: string; removed: boolean; restart?: Restart }
+interface Me { signedIn: boolean; name?: string; patients: { asId: string; patientName: string; since: string; visit?: boolean }[]; past: Stopped[] }
 
 const asId = (window.location.pathname.match(/^\/c\/([0-9a-f]{32})\/?$/) || [])[1] || '';
 const stage = ref<Stage>('loading');
-const me = ref<Me>({ signedIn: false, patients: [] });
+const me = ref<Me>({ signedIn: false, patients: [], past: [] });
 const busy = ref(false);
 const error = ref('');
 /** They just signed out here. */
 const left = ref(false);
 
 const dayOf = (iso: string) => { try { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return ''; } };
+const timeOf = (iso: string) => { try { return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); } catch { return ''; } };
+const whenOf = (iso: string) => `${dayOf(iso)} at ${timeOf(iso)}`;
+const now = ref(Date.now());
 const post = async (url: string, body: unknown = {}) => {
   const res = await fetch(url, { method: 'POST', credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return { ok: res.ok, d: await res.json().catch(() => ({})) };
 };
 const loadMe = async () => {
   const d = await fetch('/gnap/clinician/me', { credentials: 'include', cache: 'no-store' }).then((r) => r.json()).catch(() => ({ signedIn: false }));
-  me.value = { signedIn: !!d.signedIn, name: d.name, patients: Array.isArray(d.patients) ? d.patients : [] };
+  me.value = { signedIn: !!d.signedIn, name: d.name, patients: Array.isArray(d.patients) ? d.patients : [], past: Array.isArray(d.past) ? d.past : [] };
+};
+/** This patient stopped them; their ask to restart, and when they may ask again after a "Not now" (as the server allows). */
+const stopped = computed(() => (asId ? me.value.past.find((p) => p.asId === asId) || null : null));
+const restart = computed(() => stopped.value?.restart || null);
+const AGAIN_MS = 10 * 60 * 1000;
+const againAt = computed(() => (restart.value?.answer === 'no' ? Date.parse(restart.value.answeredAt || '') + AGAIN_MS : 0));
+const askRestart = async () => {
+  busy.value = true;
+  error.value = '';
+  try {
+    const r = await post(`/gnap/clinician/patients/${asId}/restart`);
+    if (!r.ok && r.d.error !== 'TOO_SOON') error.value = "Your ask didn't go through. Try again.";
+    await loadMe();
+  } finally { busy.value = false; }
+};
+/** Close Conversation on their phone: stopped, this page says what they can still do; otherwise, their patients. */
+const closed = async (kind: string) => {
+  if (kind !== 'stopped') { window.location.replace('/c?list'); return; }
+  await loadMe();
+  stage.value = me.value.signedIn ? 'gone' : 'signin';
 };
 /** Show one patient's conversation, after making sure this device may ask there. */
 const show = async (id: string) => {
@@ -100,6 +151,7 @@ const show = async (id: string) => {
 };
 const open = (id: string) => { window.location.replace(`/c/${id}`); };
 const visits = computed(() => me.value.patients.filter((p) => p.visit));
+const stoppedBy = computed(() => me.value.past.filter((p) => !p.removed));
 const others = computed(() => me.value.patients.filter((p) => !p.visit));
 /** The list during a visit is left again after this long untouched. */
 const BACK_MS = 60 * 1000;
@@ -108,6 +160,14 @@ let touchedAt = Date.now();
 let checkedAt = Date.now();
 const touch = () => { touchedAt = Date.now(); };
 const look = async () => {
+  now.value = Date.now();
+  // Asked to restart: the patient's yes opens their conversation.
+  if (stage.value === 'gone' && restart.value && !restart.value.answer && !busy.value && Date.now() - checkedAt > 3000) {
+    checkedAt = Date.now();
+    await loadMe();
+    if (me.value.patients.some((p) => p.asId === asId)) open(asId);
+    return;
+  }
   if (stage.value !== 'list' || busy.value || document.visibilityState === 'hidden') return;
   if (Date.now() - checkedAt > 15000) {
     checkedAt = Date.now();
@@ -146,7 +206,7 @@ const login = async () => {
 const signOut = async () => {
   noteGuestSignedOut();
   await post('/gnap/clinician/logout').catch(() => null);
-  me.value = { signedIn: false, patients: [] };
+  me.value = { signedIn: false, patients: [], past: [] };
   left.value = true;
   stage.value = 'signin';
 };
@@ -171,6 +231,7 @@ onUnmounted(() => {
 .cp__card { width: 100%; max-width: 440px; background: #fff; border-radius: 16px; padding: 22px 20px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06); display: flex; flex-direction: column; gap: 12px; }
 .cp__brand { font-weight: 700; letter-spacing: 0.08em; color: #1565c0; font-size: 14px; }
 .cp__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cp__row--end { justify-content: flex-end; }
 .cp__title { font-size: 21px; line-height: 1.25; font-weight: 600; margin: 0; }
 .cp__text { margin: 0; font-size: 16px; line-height: 1.45; }
 .cp__muted { margin: 0; font-size: 14px; color: #5f6368; line-height: 1.45; }
@@ -180,5 +241,6 @@ onUnmounted(() => {
 .cp__patient:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
 .cp__pname { flex: 1; font-size: 17px; font-weight: 500; }
 .cp__since { font-size: 13px; color: #6b6b72; }
+.cp__note { display: block; font-size: 13px; font-weight: 400; color: #6b6b72; margin-top: 2px; }
 .cp__error { color: #b3261e; font-size: 14px; }
 </style>

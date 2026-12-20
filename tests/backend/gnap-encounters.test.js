@@ -684,9 +684,13 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
 
       it('ends when the patient ends it, removes the guest, or deletes its conversation', async () => {
         await joins('ruiz', 'Dr. Ana Ruiz');
+        expect((await theirList('ruiz')).ended).toBeUndefined();
         expect((await theirs('ruiz', (await visit()).thread, 'end')).status).toBe(404); // the patient's to end; a guest signs out
-        expect((await step((await visit()).thread, 'end')).body).toEqual({ success: true });
+        const ended = (await visit()).thread;
+        expect((await step(ended, 'end')).body).toEqual({ success: true });
         expect(await visit()).toBeNull();
+        // Their phone is told the patient ended it, so it can offer to ask to restart (Phone_First_Setup.md §6.10).
+        expect(await theirList('ruiz')).toMatchObject({ visit: null, ended: { thread: ended, at: expect.any(String) } });
         const { invitationId } = await joins('kim', 'Dr. Kim Ito');
         await asPatient(request(server).post(`/api/invitations/${invitationId}/withdraw`)).send({ userId: 'pat01' });
         expect(await visit()).toBeNull();

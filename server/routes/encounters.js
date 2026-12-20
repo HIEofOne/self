@@ -26,7 +26,7 @@ import {
   newEncounter, loadEncounter, changeEncounter, listEncounters, deleteEncounter, encounterView,
   startListening, beat, stopListening, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion, claimStatement, stopByCommand
 } from '../gnap/encounters.js';
-import { loadVisit, openVisit, endVisit, movePage, noteListening, listeningState, visitView } from '../gnap/visit.js';
+import { loadVisit, openVisit, endVisit, movePage, noteListening, listeningState, visitView, endedByPatient, visitIdFor } from '../gnap/visit.js';
 import { isGuestHere } from '../gnap/events.js';
 import { SPEECH_PROVIDER } from '../speech.js';
 
@@ -267,9 +267,12 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
       if (!s) return;
       const docs = await listEncounters(cloudant, s.inv.userId, { subject: s.inv.subject });
       const now = clock();
+      const visit = await visitFor(s.inv.userId, 'physician', now, s.inv.subject);
+      // Ended by the patient: their phone says so, and offers to ask to restart (Phone_First_Setup.md §6.10).
+      const ended = visit ? null : endedByPatient(await getDoc(cloudant, visitIdFor(s.inv.userId)), s.inv.subject, now);
       res.json({
         success: true, enabled: isFeatureEnabled(FEATURE, s.userDoc), configured: !!speech?.configured?.(), provider: SPEECH_PROVIDER,
-        visit: await visitFor(s.inv.userId, 'physician', now, s.inv.subject),
+        visit, ...(ended ? { ended } : {}),
         encounters: docs.map((d) => encounterView(d, { side: 'physician', now }))
       });
     } catch (e) {

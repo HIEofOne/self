@@ -8,7 +8,9 @@
  * change of its size or its content's, whatever made it.
  *
  * A message marked `data-read` (its time) has to be read by this phone's
- * person; one without it, they said themselves or heard.
+ * person; one without it, they said themselves or heard. Only the
+ * physician's phone marks any: the patient's, watching the visit, always
+ * goes on to the latest.
  */
 
 /** How long something to read, or a person reading further up, keeps the page still while newer things arrive. */

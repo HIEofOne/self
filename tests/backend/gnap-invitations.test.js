@@ -780,6 +780,88 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
       expect(patient().sharingPolicies).toEqual([]);
     });
 
+    const stop = (id, body = {}) => asPatient(request(server).post(`/api/invitations/${id}/withdraw`)).send({ userId: 'pat01', ...body });
+    const askRestart = (session, thread) => request(server).post(`/gnap/clinician/patients/${AS_ID}/restart`).set('x-test-session', session).send(thread ? { thread } : {});
+    const answer = (id, yes) => asPatient(request(server).post(`/api/invitations/${id}/restart`)).send({ userId: 'pat01', answer: yes ? 'yes' : 'no' });
+    const me = async (session) => (await request(server).get('/gnap/clinician/me').set('x-test-session', session)).body;
+    const listedAs = async (id) => (await listed()).find((i) => i.id === id);
+
+    it('stopped, stay on the patient\'s list until its trash under History takes them off; then they can\'t ask to restart', async () => {
+      const { id } = await joins('room', 'Dr. Kim Ito');
+      expect((await stop(id)).status).toBe(200);
+      expect(await listedAs(id)).toMatchObject({ state: 'withdrawn', redeemerName: 'Dr. Kim Ito', offList: false, restart: null });
+      // Their page says who stopped them, and when.
+      expect(await me('room')).toMatchObject({ patients: [], past: [{ asId: AS_ID, patientName: 'Pat Doe', stoppedAt: at(), removed: false }] });
+      clock += MIN;
+      expect((await stop(id, { offList: true })).status).toBe(200);
+      expect(await listedAs(id)).toMatchObject({ state: 'withdrawn', offList: true });
+      expect((await me('room')).past[0]).toMatchObject({ removed: true });
+      expect((await askRestart('room')).status).toBe(404);
+    });
+
+    it('stopped, they ask to restart; the patient\'s yes puts back the same invitation, its device, its rule and the conversation they asked from', async () => {
+      const { device, instanceId, id } = await joins('room', 'Dr. Kim Ito');
+      const thread = 'conv-kim-1';
+      const asked = await signed(device, null, 'POST', `/gnap/as/${AS_ID}`, { body: { access_token: { access: [access()] }, client: instanceId, maia_thread: thread } });
+      expect(asked.status).toBe(200);
+      expect(patient().sharingPolicies).toHaveLength(1);
+      clock += MIN;
+      await stop(id);
+      expect((await ask(device, instanceId)).status).toBeGreaterThanOrEqual(400);
+      expect(patient().sharingPolicies).toEqual([]);
+      clock += MIN;
+      const r = await askRestart('room', thread);
+      expect(r.body).toMatchObject({ success: true, restart: { askedAt: at(), answer: null } });
+      const askedAt = at();
+      clock += MIN;
+      // Asked again while it waits: the same ask.
+      expect((await askRestart('room', thread)).body.restart.askedAt).toBe(askedAt);
+      expect(await listedAs(id)).toMatchObject({ state: 'withdrawn', restart: { askedAt, answer: null } });
+      expect((await me('room')).past[0].restart).toMatchObject({ askedAt, answer: null });
+      clock += MIN;
+      const yes = await answer(id, true);
+      expect(yes.body).toMatchObject({ success: true, invitation: { state: 'redeemed', restart: { answer: 'yes', answeredAt: at() }, arrivedAt: at() } });
+      expect(await me('room')).toMatchObject({ patients: [{ asId: AS_ID, visit: true, restart: { answer: 'yes' } }], past: [] });
+      expect((await ask(device, instanceId)).status).toBe(200);
+      expect(patient().sharingPolicies).toHaveLength(1);
+      expect(cloudant.db('maia_gnap').get('visit_pat01')).toMatchObject({ thread, subject: expect.any(String), how: 'restart' });
+      expect(cloudant.db('maia_gnap').get('visit_pat01').endedAt).toBeUndefined();
+      // Answered: it can't be answered again.
+      expect((await answer(id, true)).status).toBe(409);
+    });
+
+    it('a "Not now" stands for ten minutes; then they may ask again', async () => {
+      const { id } = await joins('room', 'Dr. Kim Ito');
+      await stop(id);
+      await askRestart('room');
+      clock += MIN;
+      expect((await answer(id, false)).body.invitation).toMatchObject({ state: 'withdrawn', restart: { answer: 'no', answeredAt: at() } });
+      expect((await me('room')).past[0].restart).toMatchObject({ answer: 'no' });
+      clock += 5 * MIN;
+      expect((await askRestart('room')).body).toMatchObject({ success: false, error: 'TOO_SOON', restart: { answer: 'no' } });
+      clock += 6 * MIN;
+      expect((await askRestart('room')).body).toMatchObject({ success: true, restart: { askedAt: at(), answer: null } });
+      // Taken off the list while it waits: the ask is answered, and goes no further.
+      await stop(id, { offList: true });
+      expect((await listedAs(id)).restart).toMatchObject({ answer: 'no' });
+      expect((await answer(id, true)).status).toBe(409);
+    });
+
+    it('still invited after their visit ended, a guest\'s ask to restart opens the visit again; nobody else can ask', async () => {
+      const { id } = await joins('room', 'Dr. Kim Ito');
+      const visit = cloudant.db('maia_gnap').get('visit_pat01');
+      await cloudant.saveDocument('maia_gnap', { ...visit, endedAt: at(), endedBy: 'patient' });
+      clock += MIN;
+      expect((await askRestart('room')).body.success).toBe(true);
+      expect((await answer(id, true)).body.invitation).toMatchObject({ state: 'redeemed', restart: { answer: 'yes' } });
+      const again = cloudant.db('maia_gnap').get('visit_pat01');
+      expect(again.endedAt).toBeUndefined();
+      expect(again.thread).not.toBe(visit.thread); // no conversation of theirs there yet: a fresh page
+      expect((await request(server).post(`/gnap/clinician/patients/${AS_ID}/restart`).send({})).status).toBe(401);
+      await register('other', 'Dr. Ana Ruiz');
+      expect((await askRestart('other')).status).toBe(404);
+    });
+
     it('stay on the list however many unused codes came after them, which leave it', async () => {
       const { id } = await joins('room', 'Dr. Kim Ito');
       for (let i = 0; i < 60; i++) {
