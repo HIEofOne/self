@@ -953,7 +953,7 @@ const ME = '~my-maia';
 const ME_CONV: Conv = { id: ME, rows: [], entries: [], asks: [], start: -Infinity, me: true };
 const ME_EXAMPLES = ['What are my current medications?', 'When was my last A1c?', 'Show me the patient summary'];
 /** A guest's first screen (Phone_First_Setup.md §6.10): what they might ask. */
-const GUEST_EXAMPLES = ['What medications are they taking?', 'Any allergies?', 'What was their last A1c?'];
+const GUEST_EXAMPLES = ['Show the patient summary', 'What medications are they taking?', 'What was their last A1c?'];
 /** The guest signed in here: whether they have a passkey yet (D13). */
 const guestMe = reactive({ loaded: false, hasPasskey: true, busy: false, saved: false, error: '' });
 const loadGuestMe = async () => {
@@ -1919,7 +1919,7 @@ const makeHere = async (anything: boolean) => {
       return;
     }
     inv.here = { id: d.invitation.id, url: d.invitation.url, expiresAt: d.invitation.expiresAt, anything: !!d.invitation.anything };
-    inv.hereImg = await qrOf(d.invitation.url, 260);
+    inv.hereImg = await qrToScan(d.invitation.url);
   } catch {
     inv.error = "The code couldn't be made. Try again.";
   } finally { inv.busy = false; }
@@ -2017,14 +2017,25 @@ const loadInvites = async () => {
     if (p?.success) sharingOn.value = !!p.asState?.enabled;
   } catch { /* the list is a convenience */ }
 };
+/** A QR code to save as a picture (PNG, at this width). */
 const qrOf = async (url: string, width = 220) => { try { return await QRCode.toDataURL(url, { margin: 1, width }); } catch { return ''; } };
+/**
+ * A QR code to scan from the screen: drawn as SVG, so its squares stay sharp
+ * however the phone is scaled (the Mac fits the phone to the window, an
+ * iPhone draws at three pixels a point), with the standard four-square white
+ * border a camera looks for. A soft-edged code makes the camera's link come
+ * and go, and a tap on it can miss.
+ */
+const qrToScan = async (url: string) => {
+  try { return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(await QRCode.toString(url, { type: 'svg', margin: 4 })); } catch { return ''; }
+};
 /** S9: the patient's request link as a QR code; a doctor who scans it lands on the request page (D1). */
 const loadQr = async () => {
   inv.qrError = '';
   try {
     const d = await (await fetch(`/api/gnap/request-link?${q()}`, { credentials: 'include', cache: 'no-store' })).json();
     if (!d?.success || !d.pageUrl) throw new Error();
-    inv.qrImg = await qrOf(d.pageUrl, 260);
+    inv.qrImg = await qrToScan(d.pageUrl);
     if (!inv.qrImg) throw new Error();
     // Named as the Patient Summary names them, with their MAIA ID: on the card and on the saved image.
     const label = { name: typeof d.patientName === 'string' ? d.patientName : patientName.value, id: d.userId || props.userId };
@@ -2104,7 +2115,7 @@ const makeInvite = async () => {
       return;
     }
     inv.made = d.invitation;
-    inv.qr = await qrOf(d.invitation.url);
+    inv.qr = await qrToScan(d.invitation.url);
     inv.name = '';
     inv.anything = true;
     inv.askEmail = false;
@@ -3521,8 +3532,8 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__tick input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
 .mp__primary { border: 0; border-radius: 12px; background: #1565c0; color: #fff; font: inherit; font-size: 16px; font-weight: 600; padding: 11px; cursor: pointer; }
 .mp__primary:disabled { background: #9db8dc; cursor: default; }
-.mp__qr { align-self: center; width: 180px; height: 180px; }
-.mp__qr--big { width: 240px; height: 240px; }
+.mp__qr { align-self: center; width: 210px; height: 210px; }
+.mp__qr--big { width: min(300px, 100%); height: auto; aspect-ratio: 1; }
 .mp__qr--wait { display: flex; align-items: center; justify-content: center; }
 .mp__qr-label { align-self: center; text-align: center; margin-top: -4px; }
 .mp__qr-name { font-weight: 700; font-size: 15px; color: #111; }
