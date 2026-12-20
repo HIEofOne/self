@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.21 (2026-12-19). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.22 (2026-12-20). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -641,10 +641,20 @@ person or is let in by the patient they're with.
   doesn't end it: it goes on by itself, and a pill at the top of the full
   MAIA says it is on, with **Stop**. If the browser wants a tap first, any
   tap will do. Once someone stops it, it stays stopped.
-- The doctor's phone has no back arrow during a visit. *Your patients* (and
-  *Sign out*) is in their **+**; that list shows "Back to your visit with
-  …" first and goes back by itself after a minute. Opening `/c` goes
-  straight to the visit.
+- The doctor's phone has no back arrow during a visit. *Your patients* is in
+  their **+**; that list shows "Back to your visit with …" first and goes
+  back by itself after a minute. Opening `/c` goes straight to the visit.
+- (v0.22) **Sign out** is always in sight on the doctor's phone, left of
+  their +. It asks once ("This ends your visit with …"), since a stray tap
+  would end the visit for both, and the page then says they are signed out.
+- (v0.22) Both phones follow the conversation down to its latest words, and
+  to what comes later under them (**Ask MAIA**, once the words are drafted)
+  or takes room from the page (*Who said this?*, the listening bar). What
+  has to be read (an answer, a request, a message) is shown from its start
+  and isn't pushed off the screen for half a minute, whatever is said
+  meanwhile. Someone who scrolls up is left there: an arrow, **New below**
+  once something came, goes back, and in a visit the page goes back by
+  itself after half a minute untouched (`src/utils/followLatest.ts`).
 - It ends when the doctor signs out, when the patient taps **End visit** in
   *Your guests*, removes the guest or deletes the conversation, when the
   next guest arrives, or after four quiet hours. A doctor who signed out by
@@ -964,6 +974,8 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.22 (2026-12-20): both phones follow the conversation to its latest
+  words, and **Sign out** is in sight on the doctor's phone (§6.10).
 - v0.21 (2026-12-19): an in-person visit is kept on the patient's MAIA and
   every screen is drawn from it: phones go back to it by themselves,
   listening goes on after an interruption, `/c` opens to it, and *Your

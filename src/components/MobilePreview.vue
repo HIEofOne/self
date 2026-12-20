@@ -55,6 +55,8 @@
                     <q-icon :name="hearing(side) ? 'mic' : 'mic_none'" size="21px" />
                     <q-tooltip>{{ hearing(side) ? 'Stop listening' : 'Listen to the visit' }}</q-tooltip>
                   </button>
+                  <!-- The physician's way out, always in sight; the preview shows it as their phone does. It asks first: a stray tap would end the visit -->
+                  <button v-if="side === 'physician' && !signedOut && (live || (mirrorOnly && guest))" type="button" class="mp__signout" :disabled="!live" @click="leaving = true">Sign out</button>
                   <!-- One + on the patient's phone: what to start, who to invite (Phone_First_Setup.md §6.10) -->
                   <button v-if="side === 'patient'" type="button" class="mp__nav mp__plus" aria-label="New, your guests and invitations" @click="openPlus">
                     <q-icon name="add" size="22px" />
@@ -137,7 +139,7 @@
                   </template>
                 </div>
                 <div :ref="trackRef[side]" class="mp__track" @scroll.passive="onScroll(side)" @pointerdown="onDown(side, $event)" @click="onPageLink">
-                  <section v-for="c in pagesOf(side)" :key="c.id" class="mp__page">
+                  <section v-for="c in pagesOf(side)" :key="c.id" v-follow="{ side, id: c.id }" class="mp__page"><div class="mp__page-in">
                     <div v-if="c.me && me.loaded && !me.entries.length" class="mp__blank">
                       <q-icon name="smart_toy" size="36px" color="grey-5" />
                       <div>Ask your MAIA about your records</div>
@@ -172,7 +174,7 @@
                     </div>
                     <template v-for="it in itemsOf(c, side)" :key="it.key">
                       <!-- A message: who wrote it, to whom, and whether a person or the twin did -->
-                      <div v-if="it.bubble" class="mp__msg" :class="it.bubble.mine ? 'mp__msg--mine' : 'mp__msg--theirs'">
+                      <div v-if="it.bubble" class="mp__msg" :class="it.bubble.mine ? 'mp__msg--mine' : 'mp__msg--theirs'" :data-read="it.bubble.mine || it.bubble.aloud ? undefined : it.bubble.at || '-'">
                         <div class="mp__label">
                           <q-icon :name="it.bubble.icon" size="15px" />
                           <span>{{ it.bubble.label }}</span><span v-if="it.bubble.tag" class="mp__tag">{{ it.bubble.tag }}</span><span v-if="it.bubble.at" class="mp__label-time">{{ timeOf(it.bubble.at) }}</span>
@@ -322,8 +324,13 @@
                         </div>
                       </template>
                     </template>
-                  </section>
+                  </div></section>
                 </div>
+                <!-- Further up than the latest: back to it (src/utils/followLatest.ts) -->
+                <button v-if="belowOf(side)" type="button" class="mp__down" :class="{ 'mp__down--new': belowOf(side) === 'new', 'mp__down--up': fresh[side] && at[side] < pagesOf(side).length - 1 }"
+                        :aria-label="belowOf(side) === 'new' ? 'New below: go to the latest' : 'Go to the latest'" @click="toLatest(side, true)">
+                  <template v-if="belowOf(side) === 'new'">New below</template><q-icon name="arrow_downward" size="18px" />
+                </button>
                 <button v-if="fresh[side] && at[side] < pagesOf(side).length - 1" type="button" class="mp__fresh" @click="goTo(side, pagesOf(side).length - 1)">
                   {{ fresh[side] === 1 ? 'New conversation' : `${fresh[side]} new conversations` }} <q-icon name="chevron_right" size="16px" />
                 </button>
@@ -460,10 +467,10 @@
                     <q-icon name="picture_as_pdf" size="22px" class="mp__sheet-icon" />
                     <span class="mp__sheet-text"><span class="mp__sheet-label">Save the patient record in my Files</span><span class="mp__sheet-sub">A PDF of every conversation with {{ patientLabel }}, with the record pages MAIA cited to you.</span></span>
                   </button>
-                  <!-- In a visit the way out is here, not beside the conversation where a stray tap finds it -->
+                  <!-- In a visit the way to the list is here, not beside the conversation where a stray tap finds it -->
                   <a v-if="visit" href="/c?list" class="mp__sheet-opt">
                     <q-icon name="groups" size="22px" class="mp__sheet-icon" />
-                    <span class="mp__sheet-text"><span class="mp__sheet-label">Your patients</span><span class="mp__sheet-sub">Every patient you can open here, and Sign out. The visit stays on.</span></span>
+                    <span class="mp__sheet-text"><span class="mp__sheet-label">Your patients</span><span class="mp__sheet-sub">Every patient you can open here. The visit stays on.</span></span>
                   </a>
                   <button type="button" class="mp__sheet-cancel" @click="docSheet = false">Cancel</button>
                 </div>
@@ -598,12 +605,23 @@
                   </div>
                 </div>
               </div>
+              <div v-if="side === 'physician' && live && leaving" class="mp__sheet-back" @click.self="leaving = false">
+                <div class="mp__card" role="alertdialog" aria-label="Sign out?">
+                  <div class="mp__card-head"><span>Sign out?</span></div>
+                  <div class="mp__n mp__n--plain">{{ visit ? `This ends your visit with ${patientLabel}.` : '' }} What was said and asked stays on {{ patientLabel }}'s MAIA.</div>
+                  <div v-if="noPasskey" class="mp__n mp__n--warn">You haven't saved a passkey, so after signing out you may need a new invitation to come back.</div>
+                  <div class="mp__pair">
+                    <button type="button" class="mp__btn mp__btn--primary" @click="leaving = false; emit('sign-out')">Sign out</button>
+                    <button type="button" class="mp__btn mp__btn--plain" @click="leaving = false">Not now</button>
+                  </div>
+                </div>
+              </div>
               <!-- A command its person just said: done only with a tap, and gone once anyone says more (spec §4.4, v0.22) -->
               <div v-for="cmd in commandFor(side)" :key="cmd.s.id" class="mp__sheet-back" @click.self="dropCommand(cmd)">
                 <div class="mp__card" role="alertdialog" :aria-label="COMMAND_WORDS[cmd.s.command!].title">
                   <div class="mp__card-head"><span>{{ COMMAND_WORDS[cmd.s.command!].title }}</span></div>
                   <div class="mp__n mp__n--plain">You said “{{ cmd.s.text }}”</div>
-                  <div v-if="cmd.s.command === 'sign-out' && side === 'physician' && guestMe.loaded && !guestMe.hasPasskey && !guestMe.saved" class="mp__n mp__n--warn">
+                  <div v-if="cmd.s.command === 'sign-out' && side === 'physician' && noPasskey" class="mp__n mp__n--warn">
                     You haven't saved a passkey, so after signing out you may need a new invitation to come back.
                   </div>
                   <div class="mp__pair">
@@ -657,7 +675,7 @@
  * rule MAIA suggests is in a square box. A page of the source file an
  * answer cites, "(p. 12)", opens in the PDF viewer on either phone.
  */
-import { ref, computed, reactive, onMounted, onUnmounted, watch, nextTick, type ComponentPublicInstance } from 'vue';
+import { ref, computed, reactive, onMounted, onUnmounted, watch, nextTick, type ComponentPublicInstance, type Directive } from 'vue';
 import { useQuasar } from 'quasar';
 import PdfViewerModal from './PdfViewerModal.vue';
 import { SCOPE_OPTIONS, PURPOSE_OPTIONS, type PolicyCard } from '../utils/policyCards';
@@ -669,6 +687,7 @@ import {
   draftRequest, startRequest, loadRequests, loadInstance, saveRequest, poll, withdraw, readAnswer,
   type SavedRequest, type SavedInstance, type Draft, type Answer, type PatientEntry, claimLetInDevice
 } from '../gnap/client';
+import { followLatest, type Below, type Follower } from '../utils/followLatest';
 import { syncRequestLog } from '../utils/requestLog';
 import { useFolderPdfs } from '../composables/useFolderPdfs';
 import QRCode from 'qrcode';
@@ -782,6 +801,8 @@ interface MeEntry {
 interface Bubble {
   mine: boolean; model: boolean; icon: string; label: string; tag?: string; at?: string | null;
   text?: string; html?: string; records?: RecordPart[]; caption?: string;
+  /** Said aloud: heard, not something this phone's person has to read. */
+  aloud?: boolean;
 }
 /** A status line, alert or prompt: small. `since` adds a running time. */
 interface Note { text: string; tone: 'plain' | 'wait' | 'ok' | 'warn' | 'off'; icon?: string; spin?: boolean; since?: string | null }
@@ -1358,7 +1379,7 @@ const saidItems = (c: Conv, s: Statement, side: Side, seq: number, naming: Namin
       key: `${c.id}:${s.id}`, t, rank: RANK.entry, seq,
       bubble: {
         mine, model: false, icon: s.speaker ? 'record_voice_over' : 'hearing', label: speakerName(c, s, side),
-        tag: `${s.speaker === 'physician' ? 'physician, ' : s.speaker === 'patient' ? 'patient, ' : ''}said aloud${s.toMaia && s.speaker !== 'other' ? ' to MAIA' : ''}`, at: s.at, text: s.text
+        tag: `${s.speaker === 'physician' ? 'physician, ' : s.speaker === 'patient' ? 'patient, ' : ''}said aloud${s.toMaia && s.speaker !== 'other' ? ' to MAIA' : ''}`, at: s.at, text: s.text, aloud: true
       }
     },
     // Right under it, and only when there is something to say: who said it, the physician's Ask MAIA
@@ -1563,21 +1584,27 @@ const load = async () => {
 };
 watch(() => [at.patient, at.physician], loadViews);
 
-// A message that just appeared on the page a phone is showing is brought into view.
-const counts = new Map<string, number>();
-watch(() => SIDES.map((side) => { const c = shown(side); return c ? `${side}|${c.id}|${itemsOf(c, side).length}` : ''; }), async (sigs) => {
-  await nextTick();
-  sigs.forEach((sig, i) => {
-    if (!sig) return;
-    const [side, id, n] = sig.split('|');
-    const key = `${side}|${id}`;
-    const before = counts.get(key);
-    counts.set(key, Number(n));
-    const page = tracks[SIDES[i]]?.children[at[SIDES[i]]] as HTMLElement | undefined;
-    const last = page ? [...page.querySelectorAll<HTMLElement>('.mp__msg')].pop() : undefined;
-    if (before !== undefined && Number(n) > before && page && last) page.scrollTo({ top: Math.max(0, last.offsetTop - 12), behavior: reducedMotion ? 'auto' : 'smooth' });
-  });
-});
+// ── Each page follows its conversation (src/utils/followLatest.ts) ──────
+/** What is below the part a phone shows, by page. */
+const below = reactive<Record<string, Below>>({});
+const followers = new Map<string, Follower>();
+const pageKey = (p: { side: Side; id: string }) => `${p.side}|${p.id}`;
+const vFollow: Directive<HTMLElement, { side: Side; id: string }> = {
+  mounted(el, { value }) {
+    const key = pageKey(value);
+    followers.set(key, followLatest(el, { content: el.firstElementChild as HTMLElement, onBelow: (b) => { below[key] = b; }, smooth: !reducedMotion }));
+  },
+  unmounted(_el, { value }) {
+    const key = pageKey(value);
+    followers.get(key)?.stop();
+    followers.delete(key);
+    delete below[key];
+  }
+};
+const followerOf = (side: Side) => followers.get(pageKey({ side, id: shown(side)?.id || '' }));
+const belowOf = (side: Side): Below => below[pageKey({ side, id: shown(side)?.id || '' })] || '';
+/** To the latest on this phone's page: its person tapped the arrow (`end`), or just sent something. */
+const toLatest = (side: Side, end = false) => followerOf(side)?.resume(end);
 
 // ── The patient's buttons ───────────────────────────────────────────────
 const decide = async (r: Row, decision: 'accept' | 'decline' | 'block', only?: string[]) => {
@@ -2093,6 +2120,7 @@ const afterSent = async (ch: Channel) => {
   viewFor.delete(ch.row.id);
   if (ch.thread) turnTo.patient = ch.thread;
   await load();
+  toLatest('patient');
   emit('changed');
   void syncRequestLog(props.userId || '').catch(() => null);
 };
@@ -2169,6 +2197,7 @@ const askMe = async (words?: string) => {
   say.busy = true;
   say.error = '';
   if (fromBox) say.text = '';
+  toLatest('patient');
   me.entries = [...me.entries, { id: `local-${Date.now()}`, kind: 'ask', at: new Date().toISOString(), question: text, status: 'pending' }];
   me.busy = true;
   try {
@@ -2341,6 +2370,7 @@ const afterAsked = async (saved: SavedRequest, thread: string, before: Set<strin
   keep(saved);
   turnTo.physician = thread;
   await load();
+  toLatest('physician');
   if (!saved.continueUri) {
     // Answered at once by a rule: no continuation names the request, so it is the one that just arrived.
     const row = rows.value.filter((r) => !before.has(r.id)).pop();
@@ -2822,6 +2852,9 @@ const askSpokenAnyway = async (c: Conv, s: Statement) => {
 
 // ── The physician's record of this patient, as a PDF in Files (Phone_First_Setup.md §6.7) ──
 const docSheet = ref(false);
+/** Sign out was tapped on the physician's phone: asked once, as when they say it. */
+const leaving = ref(false);
+const noPasskey = computed(() => guestMe.loaded && !guestMe.hasPasskey && !guestMe.saved);
 const record = reactive({ open: false, busy: false, error: '', file: null as File | null, pages: 0, conversations: 0, missing: 0, saved: false });
 /** The most cited pages one record carries. */
 const MAX_RECORD_PAGES = 60;
@@ -3079,7 +3112,7 @@ onMounted(() => {
     now.value = Date.now();
     clock.value = timeNow();
     void step();
-    for (const side of SIDES) rest(side);
+    for (const side of SIDES) { rest(side); followerOf(side)?.tick(inVisit(side)); }
   }, 1000);
   visitScreens.value++;
   offListening = onListeningChange(() => { void loadEncounters(); });
@@ -3164,8 +3197,10 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__nav { border: 0; background: none; padding: 4px; color: #1565c0; cursor: pointer; display: flex; border-radius: 50%; }
 .mp__nav:disabled { color: #c2c2c9; cursor: default; }
 .mp__plus { margin-left: 4px; background: #e3ecf8; }
+.mp__signout { border: 0; background: none; min-height: 36px; padding: 4px 6px; margin: 0 2px; font: inherit; font-size: 15px; font-weight: 600; color: #1565c0; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; cursor: pointer; }
+.mp__signout:disabled { color: #8a8a92; cursor: default; }
 .mp__plus:disabled { background: none; }
-.mp__nav:focus-visible, .mp__send:focus-visible, .mp__link:focus-visible, .mp__fresh:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
+.mp__nav:focus-visible, .mp__send:focus-visible, .mp__link:focus-visible, .mp__fresh:focus-visible, .mp__down:focus-visible, .mp__signout:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
 
 /* One conversation is one page; each phone scrolls its own pages sideways. */
 .mp__viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; }
@@ -3177,9 +3212,11 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__track--drag { scroll-snap-type: none; cursor: grabbing; user-select: none; }
 .mp__page {
   flex: 0 0 100%; min-width: 0; height: 100%; overflow-y: auto; scroll-snap-align: start; scroll-snap-stop: always;
-  display: flex; flex-direction: column; padding: 2px 14px 22px; scrollbar-width: none; position: relative;
+  scrollbar-width: none; position: relative;
 }
-.mp__page > * { flex: none; }
+/* What grows, inside what scrolls (followLatest.ts watches both). */
+.mp__page-in { display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; padding: 2px 14px 22px; }
+.mp__page-in > * { flex: none; }
 .mp__home { position: absolute; bottom: 8px; left: 50%; width: 140px; height: 5px; margin-left: -70px; border-radius: 3px; background: #1c1c1e; opacity: 0.85; z-index: 5; }
 .mp__empty, .mp__blank { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 0 40px; color: #555; }
 .mp__empty { position: absolute; inset: 0; }
@@ -3189,6 +3226,13 @@ watch(() => [props.userId, props.clinicianAsId], () => {
   background: #1565c0; color: #fff; font: inherit; font-size: 13px; font-weight: 600; border-radius: 16px; padding: 5px 8px 5px 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
+.mp__down {
+  position: absolute; right: 12px; bottom: 10px; z-index: 2; min-width: 36px; height: 36px; padding: 0 9px; border: 1px solid #c4c8d0; border-radius: 18px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 4px; background: #fff; color: #1565c0; font: inherit; font-size: 13px; font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+.mp__down--new { background: #1565c0; border-color: #1565c0; color: #fff; padding: 0 10px 0 14px; }
+.mp__down--up { bottom: 50px; }
 
 /* Messages: white when a person wrote it, light gray when the twin did. */
 .mp__msg { display: flex; flex-direction: column; margin-top: 14px; max-width: 90%; }
@@ -3222,7 +3266,8 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__n--error { color: #b3261e; margin-top: 8px; padding: 0 6px; }
 .mp__n--plain { color: #5a5a62; }
 .mp__bar { flex: none; align-items: center; padding: 6px 14px; border-bottom: 1px solid #e3e3e8; background: #fafafc; }
-.mp__bar .mp__link { margin-left: auto; }
+.mp__n.mp__bar { flex-wrap: nowrap; gap: 8px; }
+.mp__bar .mp__link { margin-left: auto; white-space: nowrap; }
 .mp__n--prompt { color: #1c4f8f; padding: 0 6px 6px; justify-content: space-between; }
 .mp__n--after { margin-top: 10px; padding: 0 6px; }
 .mp__link { flex: none; border: 0; background: none; padding: 0; font: inherit; font-size: 13px; color: #1565c0; text-decoration: underline; cursor: pointer; }
