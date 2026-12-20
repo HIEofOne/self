@@ -63,7 +63,7 @@
                     <q-tooltip>New topic or conversation, your guests, invite someone, your MAIA card</q-tooltip>
                   </button>
                   <!-- The physician's own phone: a new conversation, or their record of this patient in Files (Phone_First_Setup.md §6.7) -->
-                  <button v-else-if="live" type="button" class="mp__nav mp__plus" aria-label="New conversation, or save the patient record" @click="docSheet = true">
+                  <button v-else-if="live" type="button" class="mp__nav mp__plus" aria-label="New conversation, or save the patient record" :disabled="gone" @click="docSheet = true">
                     <q-icon name="add" size="22px" />
                   </button>
                   <button v-else-if="!idle" type="button" class="mp__nav mp__plus" :disabled="!demo || !canStart(side)" aria-label="Start a new conversation" @click="startNew(side)">
@@ -77,7 +77,7 @@
                 <span>{{ live ? 'Your sign-in has ended. Sign in again to keep going.' : 'Your sign-in has ended. Reload the page and sign in again.' }}</span>
                 <button type="button" class="mp__link" @click="reloadPage">{{ live ? 'Sign in' : 'Reload' }}</button>
               </div>
-              <div v-else-if="gone" class="mp__n mp__n--warn mp__bar" role="alert">{{ patientLabel }} withdrew your invitation, so MAIA no longer answers you for them.</div>
+              <div v-else-if="gone && !cut.kind" class="mp__n mp__n--warn mp__bar" role="alert">{{ patientLabel }} stopped your access, so MAIA no longer answers you for them.</div>
               <!-- In person or let in, no passkey yet (D13): offered once something was answered -->
               <div v-else-if="side === 'physician' && passkeyOffer" class="mp__n mp__n--plain mp__bar" role="status">
                 <q-icon name="key" size="16px" />
@@ -86,6 +86,16 @@
               </div>
               <div v-if="side === 'physician' && guestMe.error" class="mp__n mp__n--error mp__bar" role="alert">{{ guestMe.error }}</div>
               <div v-else-if="flash[side]" class="mp__n mp__n--plain mp__bar" role="status"><q-icon name="check_circle" size="16px" /><span>{{ flash[side] }}</span></div>
+              <!-- A guest the patient stopped, or whose visit or conversation they ended, asks to restart (Phone_First_Setup.md §6.10) -->
+              <template v-if="side === 'patient'">
+                <div v-for="r in restartAsks" :key="r.id" class="mp__n mp__n--plain mp__bar mp__restart" role="alert">
+                  <q-icon name="replay" size="16px" />
+                  <span>{{ guestName(r) }} asks to restart your conversation.</span>
+                  <button type="button" class="mp__link" :disabled="!!restarting.busy" @click="answerRestart(r, true)">Let them in</button>
+                  <button type="button" class="mp__link" :disabled="!!restarting.busy" @click="answerRestart(r, false)">Not now</button>
+                </div>
+                <div v-if="restarting.error" class="mp__n mp__n--error mp__bar" role="alert"><span>{{ restarting.error }}</span><button type="button" class="mp__link" @click="restarting.error = ''">OK</button></div>
+              </template>
               <!-- Another page during a visit: the phone goes back by itself after a minute, or with a tap -->
               <button v-if="offVisit(side)" type="button" class="mp__tovisit" @click="toVisit(side)">
                 <q-icon name="groups" size="18px" /><span>Your visit{{ side === 'patient' && visit?.physicianName ? ` with ${visit.physicianName}` : '' }} is on</span><strong>Back to it</strong>
@@ -173,8 +183,9 @@
                       <q-icon name="how_to_reg" size="16px" /><span>{{ arrivalWords(c) }}</span>
                     </div>
                     <template v-for="it in itemsOf(c, side)" :key="it.key">
-                      <!-- A message: who wrote it, to whom, and whether a person or the twin did -->
-                      <div v-if="it.bubble" class="mp__msg" :class="it.bubble.mine ? 'mp__msg--mine' : 'mp__msg--theirs'" :data-read="it.bubble.mine || it.bubble.aloud ? undefined : it.bubble.at || '-'">
+                      <!-- A message: who wrote it, to whom, and whether a person or the twin did. The physician's phone shows
+                           what they have to read from its start; the patient's always goes on to the latest (src/utils/followLatest.ts) -->
+                      <div v-if="it.bubble" class="mp__msg" :class="it.bubble.mine ? 'mp__msg--mine' : 'mp__msg--theirs'" :data-read="side === 'patient' || it.bubble.mine || it.bubble.aloud ? undefined : it.bubble.at || '-'">
                         <div class="mp__label">
                           <q-icon :name="it.bubble.icon" size="15px" />
                           <span>{{ it.bubble.label }}</span><span v-if="it.bubble.tag" class="mp__tag">{{ it.bubble.tag }}</span><span v-if="it.bubble.at" class="mp__label-time">{{ timeOf(it.bubble.at) }}</span>
@@ -392,7 +403,7 @@
 
               <!-- +: a new topic or conversation, a guest, or a way in for someone (Phone_First_Setup.md §6.10) -->
               <div v-if="side === 'patient' && plus.open" class="mp__sheet-back mp__sheet-back--dim" @click.self="plus.open = false">
-                <!-- Earlier guests: when they were last seen, how they joined, and Remove, which ends their access -->
+                <!-- Earlier guests: when they were last seen, how they joined, whether their access was stopped; the trash is the only way off this list -->
                 <div v-if="plus.history" class="mp__sheet mp__sheet--scroll" role="dialog" aria-label="Earlier guests">
                   <button type="button" class="mp__sheet-back-btn" @click="plus.history = false"><q-icon name="chevron_left" size="22px" />Back</button>
                   <div class="mp__sheet-title">History</div>
@@ -430,8 +441,11 @@
                           <span class="mp__pills"><span v-for="t in tagsOf(currentGuest)" :key="t" class="mp__pill">{{ t }}</span></span>
                         </span>
                       </button>
-                      <button v-if="visit && visit.physicianName === currentGuest.name" type="button" class="mp__link mp__guest-end" @click="endVisit">End visit</button>
-                      <button type="button" class="mp__guest-remove" :aria-label="`Remove ${currentGuest.name}`" :disabled="inv.busy" @click="removeGuest(currentGuest)"><q-icon name="delete_outline" size="21px" /></button>
+                      <!-- Stop access moves them to History; only its trash takes them off the list -->
+                      <span class="mp__guest-acts">
+                        <button v-if="visit && visit.physicianName === currentGuest.name" type="button" class="mp__link mp__guest-end" @click="endVisit">End visit</button>
+                        <button type="button" class="mp__link mp__link--danger mp__guest-end" :disabled="inv.busy" @click="stopGuest(currentGuest)">Stop access</button>
+                      </span>
                     </div>
                     <button v-if="pastGuests.length" type="button" class="mp__sheet-opt mp__sheet-opt--row" @click="plus.history = true">
                       <q-icon name="history" size="22px" class="mp__sheet-icon" />
@@ -616,6 +630,24 @@
                   </div>
                 </div>
               </div>
+              <!-- The patient stopped them, ended the visit or deleted the conversation: the phone stays where it was, and says so (Phone_First_Setup.md §6.10) -->
+              <div v-if="side === 'physician' && live && cut.kind && !leaving" class="mp__sheet-back">
+                <div class="mp__card" role="alertdialog" :aria-label="cutTitle">
+                  <div class="mp__card-head"><span>{{ cutTitle }}</span></div>
+                  <div class="mp__n mp__n--plain">{{ cutWords }}</div>
+                  <div v-if="cut.asked && !cut.answer" class="mp__n mp__n--plain" role="status">
+                    <q-spinner size="14px" /> You asked at {{ timeOf(cut.asked) }}. {{ patientLabel }}'s phone shows it; when they let you in, your conversation goes on here.
+                  </div>
+                  <div v-else-if="cut.answer === 'no'" class="mp__n mp__n--warn" role="status">
+                    {{ patientLabel }} said not now.{{ againAt > now ? ` You can ask again at ${timeOf(new Date(againAt).toISOString())}.` : '' }}
+                  </div>
+                  <div v-if="cut.error" class="mp__n mp__n--error" role="alert">{{ cut.error }}</div>
+                  <div class="mp__pair">
+                    <button v-if="!cut.asked || cut.answer === 'no'" type="button" class="mp__btn mp__btn--primary" :disabled="cut.busy || againAt > now" @click="askRestart">Ask to Restart</button>
+                    <button type="button" class="mp__btn mp__btn--plain" @click="closeConversation">Close Conversation</button>
+                  </div>
+                </div>
+              </div>
               <!-- A command its person just said: done only with a tap, and gone once anyone says more (spec §4.4, v0.22) -->
               <div v-for="cmd in commandFor(side)" :key="cmd.s.id" class="mp__sheet-back" @click.self="dropCommand(cmd)">
                 <div class="mp__card" role="alertdialog" :aria-label="COMMAND_WORDS[cmd.s.command!].title">
@@ -729,7 +761,7 @@ const showFlash = (side: Side, text: string) => {
 };
 /** The pages of the patient's file this clinician may open: cited to them with real names (server/routes/invitations.js). */
 const livePages = ref<Set<number>>(new Set());
-const emit = defineEmits<{ changed: []; 'full-app': []; 'sign-out': [] }>();
+const emit = defineEmits<{ changed: []; 'full-app': []; 'sign-out': []; closed: [kind: 'stopped' | 'ended' | 'deleted'] }>();
 const { saveSharingPoliciesPdf } = useFolderPdfs();
 const $q = useQuasar();
 
@@ -869,6 +901,8 @@ const speech = reactive({ enabled: false, configured: false, provider: 'Assembly
  * listened to. Nothing here remembers a visit on its own.
  */
 const visit = ref<Visit | null>(null);
+/** The guest's phone: the last visit it saw, kept on screen once it ends. */
+const lastVisit = ref<Visit | null>(null);
 /** A visit's conversation with nothing in it stays this long once it is over. */
 const EMPTY_VISIT_MS = 24 * 60 * 60 * 1000;
 /** This phone's own view of a visit (the physician's has the suggestions), else the other's. */
@@ -889,8 +923,10 @@ const convs = computed<Conv[]>(() => {
   for (const side of SIDES) for (const e of encs[side]) {
     if (e.statements.length || e.listening || (e.visitAt && now.value - ms(e.visitAt) < EMPTY_VISIT_MS)) get(e.thread, ms(e.createdAt)).spoken = true;
   }
-  // The visit going on is a conversation from the moment it opens, said or asked in it or not.
-  if (visit.value) { const c = get(visit.value.thread, ms(visit.value.openedAt)); c.spoken = true; c.physician = visit.value.physicianName; }
+  // The visit going on is a conversation from the moment it opens, said or asked in it or not;
+  // on the guest's phone the last one stays once it ended, so the phone stays where it was (§6.10).
+  const v = visit.value || (live.value ? lastVisit.value : null);
+  if (v) { const c = get(v.thread, ms(v.openedAt)); c.spoken = true; c.physician = v.physicianName; }
   return [...map.values()].sort((a, b) => a.start - b.start);
 });
 const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
@@ -915,7 +951,7 @@ const blank = reactive<Record<Side, { id: string; physician?: string; invitation
 // The patient's phone always starts with their own conversation with their twin (Phone_First_Setup.md §6.9).
 const ME = '~my-maia';
 const ME_CONV: Conv = { id: ME, rows: [], entries: [], asks: [], start: -Infinity, me: true };
-const ME_EXAMPLES = ['What are my current medications?', 'When was my last A1c?', 'Show me my allergies'];
+const ME_EXAMPLES = ['What are my current medications?', 'When was my last A1c?', 'Show me the patient summary'];
 /** A guest's first screen (Phone_First_Setup.md §6.10): what they might ask. */
 const GUEST_EXAMPLES = ['What medications are they taking?', 'Any allergies?', 'What was their last A1c?'];
 /** The guest signed in here: whether they have a passkey yet (D13). */
@@ -1055,6 +1091,17 @@ watch(() => SIDES.map((s) => pagesOf(s).map((c) => c.id).join(' ')), () => {
     if (el) el.scrollTo({ left: i * el.clientWidth, behavior: 'auto' });
   }
 }, { flush: 'post' });
+
+/** The guest's phone: the conversation it was on, with something in it, went from the list, which only the patient's delete does. */
+const hasWords = (c: Conv) => !c.blank && !!(c.rows.length || c.entries.length || encOf(c.id)?.statements.length);
+/** The page on the guest's screen as last drawn (kept after the list changes, which this watcher runs before). */
+let onScreen = '';
+watch(() => (live.value ? shown('physician')?.id || '' : ''), (id) => { onScreen = id; }, { flush: 'post' });
+watch(() => (live.value ? pagesOf('physician').filter(hasWords).map((c) => c.id) : []), (ids, before) => {
+  const was = onScreen || onPage.physician;
+  // (What was said, deleted from the visit going on, leaves the visit where it is.)
+  if (live.value && !gone.value && was && before?.includes(was) && !ids.includes(was) && visit.value?.thread !== was) interrupt('deleted', was);
+});
 
 // ── During a visit, a phone rests on the visit ──────────────────────────
 /** A phone looking elsewhere goes back to the visit once nobody has touched it for this long. */
@@ -1512,7 +1559,12 @@ const load = async () => {
       signedOut.value = true;
       return;
     }
-    if (live.value && res.status === 404) { gone.value = true; return; }
+    if (live.value && res.status === 404) {
+      gone.value = true;
+      visit.value = null;
+      interrupt('stopped', shown('physician')?.id || '');
+      return;
+    }
     const d = await res.json();
     if (!res.ok || !d.success) return;
     signedOut.value = false;
@@ -1662,7 +1714,9 @@ interface Invitation {
   redeemedAt: string | null; redeemerName: string | null; letIn?: boolean; inPerson?: boolean; askEmail?: boolean; redeemerEmail?: string | null; url?: string;
   signedOutAt?: string | null;
   /** A guest: when they last had the patient's page open, when they last arrived or came back, how they joined. */
-  lastSeenAt?: string | null; arrivedAt?: string | null; remote?: boolean; hasPasskey?: boolean; here?: boolean
+  lastSeenAt?: string | null; arrivedAt?: string | null; remote?: boolean; hasPasskey?: boolean; here?: boolean;
+  /** Withdrawn: when; taken off the list by the trash under History; a guest's ask to restart and the patient's answer. */
+  withdrawnAt?: string | null; offList?: boolean; restart?: { askedAt: string; answer: 'yes' | 'no' | null; answeredAt: string | null } | null
 }
 const inv = reactive({
   open: false, name: '', anything: true, days: 7, askEmail: false, busy: false, error: '', copied: false, qr: '',
@@ -1695,26 +1749,33 @@ const noteOfGuest = (i: Invitation) => {
 const guestOf = (name: string) => {
   const i = inv.all.find((x) => x.state === 'redeemed' && guestName(x) === name);
   if (i) return { name, note: noteOfGuest(i) };
-  return removedGuest(name) ? { name, note: 'No longer your guest' } : null;
+  return removedGuest(name) ? { name, note: 'Access stopped' } : null;
 };
 /** Someone the patient removed (or whose invitation they withdrew), and who hasn't joined again. */
 const removedGuest = (name: string) => inv.all.some((x) => x.state === 'withdrawn' && !!x.redeemedAt && guestName(x) === name)
   && !inv.all.some((x) => x.state === 'redeemed' && guestName(x) === name);
-interface Guest { name: string; ids: string[]; here: boolean; signedOut: boolean; remote: boolean; passkey: boolean; lastSeenAt: string; arrivedAt: string }
-/** Everyone with a standing invitation, one entry a name (a name joins again with each in-person code), latest to arrive first. */
+interface Guest {
+  name: string; ids: string[]; here: boolean; signedOut: boolean; remote: boolean; passkey: boolean; lastSeenAt: string; arrivedAt: string;
+  /** Every invitation of theirs was withdrawn (Stop access): still listed, until the trash under History. */
+  stopped: boolean
+}
+/** Everyone who was a guest, one entry a name (a name joins again with each in-person code), latest to arrive first: off the list only by its trash. */
 const allGuests = computed<Guest[]>(() => {
   const out = new Map<string, Guest>();
   for (const i of inv.all) {
     const name = guestName(i);
-    if (i.state !== 'redeemed' || !name) continue;
+    const listed = i.state === 'redeemed' || (i.state === 'withdrawn' && !!i.redeemedAt && !i.offList);
+    if (!listed || !name) continue;
+    const stopped = i.state === 'withdrawn';
     const arrivedAt = i.arrivedAt || i.redeemedAt || '';
     const lastSeenAt = i.lastSeenAt || i.redeemedAt || '';
     const g = out.get(name);
-    if (!g) { out.set(name, { name, ids: [i.id], here: !!i.here, signedOut: !!i.signedOutAt, remote: !!i.remote, passkey: !!i.hasPasskey, lastSeenAt, arrivedAt }); continue; }
+    if (!g) { out.set(name, { name, ids: [i.id], here: !stopped && !!i.here, signedOut: !!i.signedOutAt, remote: !!i.remote, passkey: !!i.hasPasskey, lastSeenAt, arrivedAt, stopped }); continue; }
     g.ids.push(i.id);
-    g.here = g.here || !!i.here;
-    g.signedOut = g.signedOut && !!i.signedOutAt;
+    g.here = g.here || (!stopped && !!i.here);
+    g.signedOut = g.signedOut && (stopped || !!i.signedOutAt);
     g.passkey = g.passkey || !!i.hasPasskey;
+    g.stopped = g.stopped && stopped;
     if (ms(lastSeenAt) > ms(g.lastSeenAt)) g.lastSeenAt = lastSeenAt;
     if (ms(arrivedAt) > ms(g.arrivedAt)) { g.arrivedAt = arrivedAt; g.remote = !!i.remote; }
   }
@@ -1722,10 +1783,10 @@ const allGuests = computed<Guest[]>(() => {
 });
 /** The badge stays this long after its guest was last seen, unless someone else arrives first. */
 const CURRENT_GUEST_MS = 24 * 60 * 60 * 1000;
-/** The last to arrive, or to come back: their badge, until the next one or a day after they were last seen. */
+/** The last to arrive, or to come back: their badge, until the next one, a day after they were last seen, or Stop access. */
 const currentGuest = computed<Guest | null>(() => {
   const g = allGuests.value[0];
-  return g && (g.here || now.value - ms(g.lastSeenAt) < CURRENT_GUEST_MS) ? g : null;
+  return g && !g.stopped && (g.here || now.value - ms(g.lastSeenAt) < CURRENT_GUEST_MS) ? g : null;
 });
 const pastGuests = computed(() => allGuests.value.filter((g) => g.name !== currentGuest.value?.name).sort((a, b) => ms(b.lastSeenAt) - ms(a.lastSeenAt)));
 const tagsOf = (g: Guest) => [g.remote ? 'Remote' : 'In person', g.passkey ? 'Has passkey' : 'No passkey'];
@@ -1736,7 +1797,8 @@ const seenWords = (iso: string) => {
   if (d.toDateString() === today.toDateString()) return `Last seen today at ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
   return `Last seen on ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) })}`;
 };
-const statusOf = (g: Guest) => (g.here ? 'Here now' : g.signedOut ? `Signed out · ${seenWords(g.lastSeenAt).replace(/^L/, 'l')}` : seenWords(g.lastSeenAt));
+const statusOf = (g: Guest) => (g.here ? 'Here now' : g.stopped ? `Access stopped · ${seenWords(g.lastSeenAt).replace(/^L/, 'l')}`
+  : g.signedOut ? `Signed out · ${seenWords(g.lastSeenAt).replace(/^L/, 'l')}` : seenWords(g.lastSeenAt));
 const initialsOf = (name: string) => {
   const w = name.replace(/^(dr|mr|mrs|ms|prof)\b\.?\s*/i, '').split(/\s+/).filter(Boolean);
   return ((w[0]?.[0] || name[0] || '?') + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase();
@@ -1752,27 +1814,65 @@ const openGuest = async (name: string) => {
   }
   await plusWith(name);
 };
-/** Off the list, and out: a guest the patient no longer sees must not keep their access. */
+/** Withdraw each of a guest's invitations; `offList`, also take them off the list. → whether all went through. */
+const withdrawGuest = async (g: Guest, offList: boolean) => {
+  let failed = false;
+  for (const id of g.ids) {
+    const res = await post(`/api/invitations/${encodeURIComponent(id)}/withdraw`, offList ? { offList: true } : {}).catch(() => null);
+    if (res?.status === 401) { signedOut.value = true; return false; }
+    if (!res?.ok) failed = true;
+  }
+  await loadInvites();
+  void load();
+  return !failed;
+};
+/** Stop access (the badge): MAIA stops answering them and the visit ends; they stay under History, and may ask to come back. */
+const stopGuest = (g: Guest) => {
+  $q.dialog({
+    title: `Stop ${g.name}'s access?`,
+    message: `MAIA stops answering them${visit.value?.physicianName === g.name ? ', and your visit ends' : ''}. They move to History, where its trash takes them off your list. They can ask you to let them back in.`,
+    cancel: true, ok: { label: 'Stop access', color: 'negative', flat: true }
+  }).onOk(async () => {
+    inv.busy = true;
+    try {
+      if (!await withdrawGuest(g, false) && !signedOut.value) $q.dialog({ title: `${g.name}'s access wasn't stopped`, message: 'They can still ask your MAIA. Try again.', ok: { label: 'OK', flat: true } });
+    } finally { inv.busy = false; }
+  });
+};
+/** The trash under History, the only way off the list: out for good, and no asking to come back. */
 const removeGuest = (g: Guest) => {
   $q.dialog({
     title: `Remove ${g.name}?`,
-    message: 'They come off your list and can no longer ask your MAIA. Your conversations with them stay until you delete them, and what they already received stays with them.',
+    message: `They come off your list for good${g.stopped ? '' : ' and can no longer ask your MAIA'}, and can't ask you to let them back in. Your conversations with them stay until you delete them, and what they already received stays with them.`,
     cancel: true, ok: { label: 'Remove', color: 'negative', flat: true }
   }).onOk(async () => {
     inv.busy = true;
     try {
-      let failed = false;
-      for (const id of g.ids) {
-        const res = await post(`/api/invitations/${encodeURIComponent(id)}/withdraw`).catch(() => null);
-        if (res?.status === 401) { signedOut.value = true; return; }
-        if (!res?.ok) failed = true;
-      }
-      await loadInvites();
-      void load();
-      if (failed) $q.dialog({ title: `${g.name} wasn't removed`, message: 'They can still ask your MAIA. Try again.', ok: { label: 'OK', flat: true } });
+      if (!await withdrawGuest(g, true)) { if (!signedOut.value) $q.dialog({ title: `${g.name} wasn't removed`, message: 'Try again.', ok: { label: 'OK', flat: true } }); }
       else if (!pastGuests.value.length) plus.history = false;
     } finally { inv.busy = false; }
   });
+};
+/** Guests asking to restart (Phone_First_Setup.md §6.10): Let them in puts the same invitation back, Not now leaves them out. */
+const restartAsks = computed(() => inv.all.filter((i) => !!i.redeemedAt && !i.offList && !!i.restart && !i.restart.answer));
+const restarting = reactive({ busy: '', error: '' });
+const answerRestart = async (i: Invitation, yes: boolean) => {
+  restarting.busy = i.id;
+  restarting.error = '';
+  try {
+    const res = await post(`/api/invitations/${encodeURIComponent(i.id)}/restart`, { answer: yes ? 'yes' : 'no' }).catch(() => null);
+    if (res?.status === 401) { signedOut.value = true; return; }
+    const d = res ? await res.json().catch(() => ({})) : {};
+    if (!res?.ok && d.error !== 'NOT_ASKED') {
+      restarting.error = d.error === 'TOO_MANY' ? 'You have too many guests and links. Remove a guest (+, then History) or withdraw a link first.' : "That didn't go through. Try again.";
+    }
+    await loadInvites();
+    if (yes && res?.ok) {
+      await loadEncounters();
+      void load();
+      showFlash('patient', `${guestName(i)} is back.`);
+    }
+  } finally { restarting.busy = ''; }
 };
 /** A new page with this guest: their latest conversation's reply channel carries what the patient sends. */
 const plusWith = async (name: string, invitation?: string) => {
@@ -2569,6 +2669,8 @@ const loadEncounters = async () => {
   try {
     const preview = !live.value && !props.patientPhone;
     const res = await fetch(`${encBase()}${encQuery()}${preview ? '&preview=1' : ''}`, { credentials: 'include', cache: 'no-store' });
+    // Out (the patient stopped them): no visit any more, whatever this phone last knew.
+    if (live.value && res.status === 404) { visit.value = null; return; }
     if (!res.ok) return;
     const d = await res.json();
     if (!d.success) return;
@@ -2580,6 +2682,9 @@ const loadEncounters = async () => {
     const v = (d.visit || null) as Visit | null;
     const movedTo = v && v.thread !== visit.value?.thread ? v : null;
     visit.value = v;
+    // The guest's phone: a visit it saw going on that the patient ended.
+    if (live.value && v) { seenVisits.add(v.thread); lastVisit.value = v; }
+    if (live.value && !v && d.ended?.thread && seenVisits.has(d.ended.thread)) interrupt('ended', d.ended.thread);
     // The Workbook's physician phone shows the guest the visit is with, also after a reload.
     if (movedTo && !live.value && movedTo.physicianName && guest.value?.name !== movedTo.physicianName && !isStandIn(movedTo.thread)) showGuest(movedTo.physicianName);
     if (live.value) encs.physician = list;
@@ -2640,7 +2745,8 @@ const mirrorAway = computed(() => (mirrorOnly.value && visit.value && guest.valu
   ? `${guest.value.name}’s phone is asleep or on another page.` : ''));
 /** Another phone listening now, in any conversation. */
 const whoListens = (side: Side) => {
-  if (side === 'physician' && idle.value) return '';
+  // (A guest the patient stopped, or whose visit ended, is told by the card instead: nothing is listening for them.)
+  if (side === 'physician' && (idle.value || (live.value && (gone.value || !!cut.kind)))) return '';
   const e = [...encs.patient, ...encs.physician].find((x) => x.listening);
   const l = e?.listening;
   if (!l) return '';
@@ -2855,6 +2961,80 @@ const docSheet = ref(false);
 /** Sign out was tapped on the physician's phone: asked once, as when they say it. */
 const leaving = ref(false);
 const noPasskey = computed(() => guestMe.loaded && !guestMe.hasPasskey && !guestMe.saved);
+
+// ── Interrupted by the patient (Phone_First_Setup.md §6.10) ─────────────
+/**
+ * On the guest's own phone: the patient stopped their access, ended the
+ * visit, or deleted the conversation on screen. The phone stays where it
+ * was, says what the patient did, and offers Ask to Restart (shown on the
+ * patient's phones with Let them in) or Close Conversation.
+ */
+type Cut = '' | 'stopped' | 'ended' | 'deleted';
+const CUT_RANK: Record<Cut, number> = { '': 0, ended: 1, deleted: 2, stopped: 3 };
+const cut = reactive({ kind: '' as Cut, thread: '', asked: '', answer: '' as '' | 'yes' | 'no', answeredAt: '', busy: false, error: '', checkedAt: 0 });
+/** The visits this phone saw going on: one of them ended by the patient is news, an old one isn't. */
+const seenVisits = new Set<string>();
+const interrupt = (kind: Exclude<Cut, ''>, thread = '') => {
+  if (!live.value || CUT_RANK[kind] <= CUT_RANK[cut.kind]) return;
+  cut.kind = kind;
+  if (thread) cut.thread = thread;
+  cut.error = '';
+  docSheet.value = false;
+};
+const cutTitle = computed(() => (cut.kind === 'stopped' ? `${patientLabel.value} stopped your access`
+  : cut.kind === 'deleted' ? `${patientLabel.value} deleted this conversation` : `${patientLabel.value} ended the visit`));
+const cutWords = computed(() => (cut.kind === 'stopped' ? 'MAIA no longer answers you for them. What was said stays on your screen until you close it.'
+  : cut.kind === 'deleted' ? 'It is gone from both phones.' : 'Listening has stopped. What was said stays on your screen.'));
+/** After a "Not now", when they may ask again (as the server allows). */
+const AGAIN_MS = 10 * 60 * 1000;
+const againAt = computed(() => (cut.answer === 'no' ? ms(cut.answeredAt) + AGAIN_MS : 0));
+const applyRestart = (r?: { askedAt?: string; answer?: string | null; answeredAt?: string | null } | null) => {
+  if (!r?.askedAt) return;
+  cut.asked = r.askedAt;
+  cut.answer = r.answer === 'yes' || r.answer === 'no' ? r.answer : '';
+  cut.answeredAt = r.answeredAt || '';
+};
+const askRestart = async () => {
+  cut.busy = true;
+  cut.error = '';
+  try {
+    const res = await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/restart`, {
+      method: 'POST', credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cut.thread ? { thread: cut.thread } : {})
+    }).catch(() => null);
+    if (res?.status === 401) { signedOut.value = true; return; }
+    const d = res ? await res.json().catch(() => ({})) : {};
+    applyRestart(d.restart);
+    if (!res?.ok && d.error !== 'TOO_SOON') {
+      cut.error = d.error === 'NOT_INVITED' ? `${patientLabel.value} took you off their list of guests.` : "Your ask didn't go through. Try again.";
+    }
+  } finally { cut.busy = false; }
+};
+/** Waiting for the patient's answer: their yes puts this phone back in the conversation. */
+const checkRestart = async () => {
+  cut.checkedAt = Date.now();
+  const d = await fetch('/gnap/clinician/me', { credentials: 'include', cache: 'no-store' }).then((r) => r.json()).catch(() => null);
+  if (!d?.signedIn || !cut.kind) return;
+  const asIdNow = props.clinicianAsId || '';
+  const standing = (d.patients || []).find((p: { asId: string }) => p.asId === asIdNow);
+  const stopped = (d.past || []).find((p: { asId: string }) => p.asId === asIdNow);
+  applyRestart((standing || stopped)?.restart);
+  if (standing && (cut.kind === 'stopped' || cut.answer === 'yes')) await resumed();
+};
+const resumed = async () => {
+  Object.assign(cut, { kind: '', thread: '', asked: '', answer: '', answeredAt: '', error: '' });
+  gone.value = false;
+  await load();
+  await loadEncounters();
+  if (events?.readyState === EventSource.CLOSED) events = null;
+  connectEvents();
+  rest('physician', true);
+};
+/** Close Conversation: stopped, to what their page says of this patient; otherwise to their patients. */
+const closeConversation = () => {
+  const kind = cut.kind || 'stopped';
+  emit('closed', kind);
+};
 const record = reactive({ open: false, busy: false, error: '', file: null as File | null, pages: 0, conversations: 0, missing: 0, saved: false });
 /** The most cited pages one record carries. */
 const MAX_RECORD_PAGES = 60;
@@ -3113,6 +3293,7 @@ onMounted(() => {
     clock.value = timeNow();
     void step();
     for (const side of SIDES) { rest(side); followerOf(side)?.tick(inVisit(side)); }
+    if (live.value && cut.kind && cut.asked && !cut.answer && Date.now() - cut.checkedAt > 3000) void checkRestart();
   }, 1000);
   visitScreens.value++;
   offListening = onListeningChange(() => { void loadEncounters(); });
@@ -3146,8 +3327,9 @@ watch(() => [props.userId, props.clinicianAsId], () => {
   first = true; rows.value = []; asId.value = ''; mine.value = []; blank.patient = null; blank.physician = null; sourceFile = null;
   // Another person's MAIA on this screen: the microphone was for the last one's visit.
   if (hear.userId && hear.userId !== props.userId) halt();
-  encs.patient = []; encs.physician = []; visit.value = null;
+  encs.patient = []; encs.physician = []; visit.value = null; lastVisit.value = null; seenVisits.clear();
   gone.value = false;
+  Object.assign(cut, { kind: '', thread: '', asked: '', answer: '', answeredAt: '', error: '' });
   closeEvents();
   void load(); void setUpAsking();
   connectEvents();
@@ -3386,6 +3568,9 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__tovisit:focus-visible { outline: 3px solid #90caf9; outline-offset: -3px; }
 a.mp__sheet-opt { text-decoration: none; color: inherit; }
 .mp__guest-end { flex: none; white-space: nowrap; }
+.mp__restart { flex-wrap: wrap; row-gap: 4px; }
+.mp__guest-acts { flex: none; align-self: stretch; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 12px; padding: 0 14px 0 6px; }
+.mp__guest-acts .mp__link { font-size: 14px; }
 .mp__sheet-opt--row { align-items: center; }
 .mp__sheet-more { flex: none; margin-left: auto; color: #9aa0a6; }
 .mp__sheet-back-btn { align-self: flex-start; display: inline-flex; align-items: center; border: 0; background: none; padding: 4px 6px 4px 0; font: inherit; font-size: 16px; color: #1565c0; cursor: pointer; }

@@ -162,6 +162,10 @@ export const listeningState = (visit, enc, now = Date.now()) => {
   return now - since < RESUME_MS ? 'paused' : 'off';
 };
 
+/** A guest's visit that the patient ended (or deleted its conversation), lately: what their phone tells them (Phone_First_Setup.md §6.10). */
+export const endedByPatient = (d, subject, now = Date.now()) => (d && d.type === 'gnap_visit' && !!subject && d.subject === subject
+  && d.endedAt && d.endedBy === 'patient' && now - Date.parse(d.endedAt) < VISIT_IDLE_MS ? { at: d.endedAt, thread: d.thread } : null);
+
 /** What a phone is told of the visit. The device that listens is named to the patient's phones alone, so the right one goes on. */
 export const visitView = (visit, enc, { side, here = false, now = Date.now() }) => (visit ? {
   thread: visit.thread, physicianName: visit.physicianName || '', openedAt: visit.openedAt, ...(visit.returnedAt ? { returnedAt: visit.returnedAt } : {}),

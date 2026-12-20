@@ -16,6 +16,12 @@
  * A clinician's identifier at one patient's MAIA (`subject`) is random and
  * kept per patient, so two patients' MAIAs never see the same identifier
  * for the same clinician (spec Step 3).
+ *
+ * A guest the patient stopped, or whose visit the patient ended, may ask to
+ * restart (`restartAsk` on their invitation, Phone_First_Setup.md §6.10):
+ * the patient's *Let them in* puts the same invitation back, with its
+ * devices, its rule and its conversations. A guest the patient removed from
+ * their list (`offListAt`) can't ask.
  */
 import { createHash, randomBytes } from 'crypto';
 import { getDoc, updateDoc } from './store.js';
@@ -32,6 +38,8 @@ export const SEEN_EVERY_MS = 5 * 60 * 1000;
 export const SESSION_GAP_MS = 30 * 60 * 1000;
 /** A redeemed invitation's standing on a device lasts this long, unless withdrawn. */
 export const INVITED_INSTANCE_DAYS = 365;
+/** After the patient's "Not now", a guest may ask to restart again after this long. */
+export const RESTART_AGAIN_MS = 10 * 60 * 1000;
 
 export const TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
 export const newToken = () => randomBytes(24).toString('base64url');
@@ -71,9 +79,18 @@ export const invitationSummary = (inv, now = Date.now()) => ({
   lastSeenAt: inv.redeemedAt ? (inv.seenAt || inv.redeemedAt) : null,
   arrivedAt: inv.redeemedAt ? (inv.sessionAt || inv.redeemedAt) : null,
   remote: !(inv.inPerson || inv.letIn?.withPatient),
+  // Taken off the patient's list of guests (the trash under History): only that takes a guest off it.
+  offList: !!inv.offListAt,
+  // The guest asked to restart, and the patient's answer.
+  restart: restartView(inv),
   // The link, while it can still be used.
   ...(invitationState(inv, now) === 'open' && inv.token ? { token: inv.token } : {})
 });
+
+/** A guest's ask to restart: when, and the patient's answer (`yes`, `no`, or none yet). */
+export const restartView = (inv) => (inv?.restartAsk?.askedAt ? {
+  askedAt: inv.restartAsk.askedAt, answer: inv.restartAsk.answer || null, answeredAt: inv.restartAsk.answeredAt || null
+} : null);
 
 /** Is the invitation a request came in under still standing? (A withdrawn one stops the next read.) */
 export async function invitationStands(cloudant, invitationId) {
@@ -154,6 +171,18 @@ export async function clinicianStanding(cloudant, clin, asId) {
     if (p.userId !== as.userId) continue;
     const inv = await getDoc(cloudant, p.invitationId);
     if (inv && inv.redeemedAt && !inv.withdrawnAt && inv.clinicianId === clin._id.slice(5)) return inv;
+  }
+  return null;
+}
+
+/** The latest invitation by which this clinician stood with the patient at this address, standing or withdrawn. */
+export async function clinicianLastInvitation(cloudant, clin, asId) {
+  const as = /^[0-9a-f]{32}$/.test(String(asId || '')) ? await getDoc(cloudant, `as_${asId}`) : null;
+  if (!as || as.retired || !clin) return null;
+  for (const p of [...(clin.patients || [])].reverse()) {
+    if (p.userId !== as.userId) continue;
+    const inv = await getDoc(cloudant, p.invitationId);
+    if (inv && inv.type === 'gnap_invitation' && inv.redeemedAt && inv.clinicianId === clin._id.slice(5)) return inv;
   }
   return null;
 }

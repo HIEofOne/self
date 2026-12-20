@@ -5,7 +5,10 @@
  *   GET   /api/invitations?userId=            their invitations, newest first, and their visitor setting
  *   POST  /api/invitations                    make one: { name, anything, days, askEmail }, or one in
  *                                             person: { inPerson: true, anything } (ten minutes, no name)
- *   POST  /api/invitations/:id/withdraw       withdraw one, before or after it is used
+ *   POST  /api/invitations/:id/withdraw       withdraw one, before or after it is used; { offList: true }
+ *                                             also takes its guest off the list (the trash under History)
+ *   POST  /api/invitations/:id/restart        { answer: 'yes' | 'no' }: a guest asked to restart; yes puts
+ *                                             the same invitation back (Phone_First_Setup.md §6.10)
  *   POST  /api/invitations/let-in             "Let them in": a waiting request from a verified email, or
  *                                             from someone who says they're with the patient, makes its
  *                                             sender an invited doctor (Phone_First_Setup.md §6.6, §6.10)
@@ -15,13 +18,16 @@
  *   POST  /gnap/invite/:token/state           open, redeemed, expired or withdrawn; nothing about the patient
  *   POST  /gnap/clinician/passkey/register-options, …/register-verify   a new clinician
  *   POST  /gnap/clinician/passkey/login-options,    …/login-verify      a returning one
- *   GET   /gnap/clinician/me                  their name and the patients who invited them
+ *   GET   /gnap/clinician/me                  their name, the patients who invited them, and those who
+ *                                             stopped them (`past`), with any ask to restart and its answer
  *   POST  /gnap/clinician/logout            signs out here; their patients' phones are told (`signedOutAt`)
  *   POST  /gnap/invite/:token/redeem          signed with this device's request key: redeem once
  *   POST  /gnap/invite/:token/join            signed: an in-person invitation, redeemed with a name only
  *   POST  /gnap/invite/:token/email, …/email/verify   the email an invitation asks for, before it is used
  *   POST  /gnap/clinician/patients/:asId/bind signed: another device of theirs, for a patient who invited them
  *   POST  /gnap/clinician/patients/:asId/claim signed: the device a doctor who was let in asked from opens their conversation
+ *   POST  /gnap/clinician/patients/:asId/restart   { thread }: ask the patient to restart, after they stopped
+ *                                             them, ended their visit or deleted their conversation
  *   GET   /gnap/clinician/patients/:asId/conversations   what their own device would be told, request by request
  *   GET   /gnap/clinician/patients/:asId/page/:n          one page of the patient's source file, if something they were told cites it
  *   GET   /gnap/clinician/patients/:asId/events           an event stream: told at once when one of their own requests changes
@@ -48,12 +54,14 @@ import { requestedUserId } from '../utils/api-guard.js';
 import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
 import { loadVisit, openVisit, endVisit, newThread } from '../gnap/visit.js';
 import { conversationOf } from '../gnap/conversations.js';
+import { loadEncounter } from '../gnap/encounters.js';
 import { isThreadId } from '../gnap/grants.js';
 import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk } from '../gnap/httpsig.js';
 import {
   INVITE_DAYS, MAX_INVITE_DAYS, MAX_INVITATIONS, INVITED_INSTANCE_DAYS, TOKEN_RE,
   newToken, invitationIdFor, indexIdFor, newSubject, newClinicianId, clinicianCredIdFor,
-  invitationState, invitationSummary, indexInvitation, clinicianOfSession, clinicianStanding, markClinicianSignedIn, markSeen
+  invitationState, invitationSummary, indexInvitation, clinicianOfSession, clinicianStanding, markClinicianSignedIn, markSeen,
+  clinicianLastInvitation, restartView, RESTART_AGAIN_MS
 } from '../gnap/invitations.js';
 import { normalizeCard, policySentence } from './policies.js';
 import { summaryPatientName } from '../privacyFilter.js';
@@ -289,17 +297,23 @@ export default function setupInvitationRoutes(app, {
       const id = String(req.params.id || '');
       const d = id.startsWith('inv_') ? await getDoc(cloudant, id) : null;
       if (!d || d.type !== 'gnap_invitation' || d.userId !== userId) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      // `offList`: the trash under History, the only thing that takes a guest off the patient's list (§6.10).
+      const offList = req.body?.offList === true;
+      let newly = false;
       const done = await updateDoc(cloudant, id, (x) => {
-        if (x.withdrawnAt) return false;
-        x.withdrawnAt = iso(now());
-        delete x.token;
-        return true;
+        newly = !x.withdrawnAt;
+        let changed = newly;
+        if (newly) { x.withdrawnAt = iso(now()); delete x.token; }
+        if (offList && !x.offListAt) { x.offListAt = iso(now()); changed = true; }
+        // An ask to restart still waiting is answered: no.
+        if (x.restartAsk && !x.restartAsk.answer) { x.restartAsk = { ...x.restartAsk, answer: 'no', answeredAt: iso(now()) }; changed = true; }
+        return changed;
       });
       // Every device it stood on stops, and so does the rule it added.
-      for (const ci of done?.instanceIds || []) {
-        await updateDoc(cloudant, `ci_${ci}`, (i) => { if (i.forgottenAt) return false; i.forgottenAt = iso(now()); return true; });
+      for (const ci of newly ? done?.instanceIds || [] : []) {
+        await updateDoc(cloudant, `ci_${ci}`, (i) => { if (i.forgottenAt) return false; i.forgottenAt = iso(now()); i.forgottenBy = id; return true; });
       }
-      if (done?.subject) {
+      if (newly && done?.subject) {
         await updateUser(userId, (u) => {
           const before = (u.sharingPolicies || []).length;
           u.sharingPolicies = (u.sharingPolicies || []).filter((p) => p?.elements?.party?.invitee !== done.subject);
@@ -307,11 +321,91 @@ export default function setupInvitationRoutes(app, {
         });
         await endVisit(cloudant, userId, { subject: done.subject, by: 'patient' }, now());
       }
-      log('gnap_invitation_withdrawn', { userId, invitation: id, redeemed: !!done?.redeemedAt });
+      if (newly) log('gnap_invitation_withdrawn', { userId, invitation: id, redeemed: !!done?.redeemedAt });
+      if (offList) log('gnap_guest_off_list', { userId, invitation: id });
       res.json({ success: true, invitation: invitationSummary(done || d, now()) });
     } catch (e) {
       console.error('[invitations] withdraw failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to withdraw the invitation' });
+    }
+  });
+
+  /** A conversation of this guest's: its encounter is theirs, or, with none, a request of theirs is in it. */
+  const ownThread = async (inv, thread) => {
+    if (!isThreadId(thread)) return null;
+    const enc = await loadEncounter(cloudant, inv.userId, thread).catch(() => null);
+    if (enc) return enc.subject === inv.subject ? thread : null;
+    const all = (await cloudant.getAllDocuments(AS_REQUESTS_DB).catch(() => [])) || [];
+    return all.some((r) => r?.type === 'as_request' && r.userId === inv.userId && r.invitee === inv.subject && conversationOf(r) === thread) ? thread : null;
+  };
+
+  // A guest asked to restart: the patient stopped them, ended their visit or
+  // deleted their conversation (Phone_First_Setup.md §6.10). Yes puts the same
+  // invitation back, with the devices it stood on, the rule it added and their
+  // conversations, and for a guest in the room opens the visit again where
+  // they asked from. Nothing else puts a withdrawn invitation back.
+  app.post('/api/invitations/:id/restart', async (req, res) => {
+    if (!on()) return off(res);
+    const userId = sessionUser(req, res);
+    if (!userId) return;
+    try {
+      const id = String(req.params.id || '');
+      const d = id.startsWith('inv_') ? await getDoc(cloudant, id) : null;
+      if (!d || d.type !== 'gnap_invitation' || d.userId !== userId || !d.redeemedAt) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      if (!d.restartAsk || d.restartAsk.answer || d.offListAt) return res.status(409).json({ success: false, error: 'NOT_ASKED' });
+      const at = iso(now());
+      if (req.body?.answer !== 'yes') {
+        const done = await updateDoc(cloudant, id, (x) => {
+          if (!x.restartAsk || x.restartAsk.answer) return false;
+          x.restartAsk = { ...x.restartAsk, answer: 'no', answeredAt: at };
+          return true;
+        });
+        log('gnap_restart_answered', { userId, invitation: id, yes: false });
+        return res.json({ success: true, invitation: invitationSummary(done || d, now()) });
+      }
+      if (d.withdrawnAt) {
+        const standing = (await listOf(userId)).filter((x) => ['open', 'redeemed'].includes(invitationState(x, now())));
+        if (standing.length >= MAX_INVITATIONS) return res.status(409).json({ success: false, error: 'TOO_MANY' });
+      }
+      const stoppedAt = d.withdrawnAt || null;
+      const done = await updateDoc(cloudant, id, (x) => {
+        if (!x.restartAsk || x.restartAsk.answer || x.offListAt) return false;
+        x.restartAsk = { ...x.restartAsk, answer: 'yes', answeredAt: at };
+        if (x.withdrawnAt) { x.restoredAt = at; delete x.withdrawnAt; }
+        // Back: a new session on the patient's list of guests, and signed in (they asked from their session).
+        x.sessionAt = at;
+        x.seenAt = at;
+        delete x.sessionOver;
+        delete x.signedOutAt;
+        return true;
+      });
+      if (done?.restartAsk?.answeredAt !== at) return res.status(409).json({ success: false, error: 'NOT_ASKED' });
+      if (stoppedAt) {
+        // The devices the withdrawal stopped, and the rule it took away.
+        const since = Date.parse(stoppedAt) - 60 * 1000;
+        for (const ci of done.instanceIds || []) {
+          await updateDoc(cloudant, `ci_${ci}`, (i) => {
+            const stopped = i.invited?.invitationId === id && !!i.forgottenAt && (i.forgottenBy === id || Date.parse(i.forgottenAt) >= since);
+            if (!stopped) return false;
+            delete i.forgottenAt;
+            delete i.forgottenBy;
+            return true;
+          });
+        }
+        if (done.anything) await addAnythingRule(done, done.redeemerName || done.name || 'Your guest');
+      }
+      // In the room: the visit opens again, in the conversation they asked from when it is theirs.
+      if (done.inPerson || done.letIn?.withPatient) {
+        const thread = (await ownThread(done, done.restartAsk.thread)) || newThread();
+        await openVisit(cloudant, {
+          userId, thread, subject: done.subject, invitation: id, physicianName: done.redeemerName || done.name || '', how: 'restart', anything: !!done.anything
+        }, now());
+      }
+      log('gnap_restart_answered', { userId, invitation: id, yes: true, restored: !!stoppedAt });
+      res.json({ success: true, invitation: invitationSummary(done, now()) });
+    } catch (e) {
+      console.error('[invitations] restart failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to answer' });
     }
   });
 
@@ -586,15 +680,30 @@ export default function setupInvitationRoutes(app, {
     const clin = await clinicianOf(req).catch(() => null);
     if (!clin) return res.json({ signedIn: false });
     const patients = [];
+    // Patients who stopped them (their latest invitation there was withdrawn): what they may still do, ask to restart (§6.10).
+    const stopped = new Map();
     for (const p of clin.patients || []) {
       const d = await getDoc(cloudant, p.invitationId);
-      if (!d || d.withdrawnAt || d.clinicianId !== clin._id.slice(5)) continue;
+      if (!d || d.type !== 'gnap_invitation' || !d.redeemedAt || d.clinicianId !== clin._id.slice(5)) continue;
       const userDoc = await getUser(p.userId);
       if (!userDoc?.asId) continue;
+      const restart = restartView(d);
+      if (d.withdrawnAt) {
+        stopped.set(userDoc.asId, {
+          asId: userDoc.asId, patientName: patientNameOf(userDoc), since: p.since, stoppedAt: d.withdrawnAt, removed: !!d.offListAt,
+          ...(restart && !d.offListAt ? { restart } : {})
+        });
+        continue;
+      }
+      stopped.delete(userDoc.asId);
       const visit = await loadVisit(cloudant, p.userId, now());
-      patients.push({ asId: userDoc.asId, patientName: patientNameOf(userDoc), since: p.since, ...(visit && visit.subject === d.subject ? { visit: true } : {}) });
+      patients.push({
+        asId: userDoc.asId, patientName: patientNameOf(userDoc), since: p.since,
+        ...(visit && visit.subject === d.subject ? { visit: true } : {}), ...(restart ? { restart } : {})
+      });
     }
-    res.json({ signedIn: true, name: clin.name, hasPasskey: (clin.credentials || []).length > 0, patients });
+    const past = [...stopped.values()].filter((x) => !patients.some((p) => p.asId === x.asId));
+    res.json({ signedIn: true, name: clin.name, hasPasskey: (clin.credentials || []).length > 0, patients, past });
   });
 
   app.post('/gnap/clinician/logout', async (req, res) => {
@@ -825,6 +934,40 @@ export default function setupInvitationRoutes(app, {
     } catch (e) {
       console.error('[clinician] claim failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to open the conversation' });
+    }
+  });
+
+  // The patient stopped them, ended their visit or deleted their conversation
+  // (Phone_First_Setup.md §6.10): one ask to restart, shown on the patient's
+  // phones with Let them in. Asked again while it waits, it is the same ask;
+  // after "Not now", again after RESTART_AGAIN_MS. Not once the patient took
+  // them off their list. The answer is on /gnap/clinician/me.
+  app.post('/gnap/clinician/patients/:asId/restart', async (req, res) => {
+    if (!on()) return off(res);
+    try {
+      const clin = await clinicianOf(req);
+      if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
+      const inv = await clinicianLastInvitation(cloudant, clin, req.params.asId);
+      if (!inv || inv.offListAt) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      const thread = isThreadId(req.body?.thread) ? req.body.thread : null;
+      const at = iso(now());
+      let refused = '';
+      const done = await updateDoc(cloudant, inv._id, (d) => {
+        refused = '';
+        const r = d.restartAsk;
+        if (d.offListAt) { refused = 'NOT_INVITED'; return false; }
+        if (r && !r.answer) return false;
+        if (r?.answer === 'no' && now() - Date.parse(r.answeredAt) < RESTART_AGAIN_MS) { refused = 'TOO_SOON'; return false; }
+        d.restartAsk = { askedAt: at, ...(thread ? { thread } : {}) };
+        return true;
+      });
+      if (refused === 'NOT_INVITED') return res.status(404).json({ success: false, error: refused });
+      if (refused) return res.status(409).json({ success: false, error: refused, restart: restartView(done) });
+      if (done?.restartAsk?.askedAt === at) log('gnap_restart_asked', { userId: inv.userId, invitation: inv._id, clinician: clin._id.slice(5), stopped: !!inv.withdrawnAt });
+      res.json({ success: true, restart: restartView(done) });
+    } catch (e) {
+      console.error('[clinician] restart failed:', e?.message || e);
+      res.status(500).json({ success: false, error: 'Failed to ask' });
     }
   });
 
