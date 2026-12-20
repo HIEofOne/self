@@ -270,6 +270,9 @@ export const halt = (text = '') => {
   quit();
 };
 
+/** News of the visit this soon after listening started may be from before it. */
+const START_MS = 10000;
+let earlyTimer: ReturnType<typeof setTimeout> | undefined;
 const OTHER_TAB_MS = 15000;
 let otherTimer: ReturnType<typeof setTimeout> | undefined;
 let waiting: ListenTarget | null = null;
@@ -282,8 +285,12 @@ let waiting: ListenTarget | null = null;
 export const followVisit = (userId: string, visit: Visit | null) => {
   if (hear.starting) return;
   if (hear.session && hear.userId === userId) {
-    // What was asked before it started may still be on its way.
-    if (Date.now() - Date.parse(hear.since) < 10000) return;
+    // What was asked before it started may still be on its way: if it says listening is over, ask again once it can't be.
+    const early = START_MS - (Date.now() - Date.parse(hear.since));
+    if (early > 0) {
+      if (!visit || visit.listening === 'off') { clearTimeout(earlyTimer); earlyTimer = setTimeout(tell, early + 50); }
+      return;
+    }
     if (!visit) { halt(`Listening stopped: the visit${hear.who ? ` with ${hear.who}` : ''} ended.`); return; }
     if (visit.listening === 'off') { halt('Listening stopped.'); return; }
     if (target && visit.device === DEVICE && visit.thread !== target.thread) { target.thread = visit.thread; hear.thread = visit.thread; }

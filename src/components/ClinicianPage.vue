@@ -10,8 +10,8 @@
         <div class="cp__brand">MAIA</div>
 
         <template v-if="stage === 'signin'">
-          <h1 class="cp__title">Your patients' MAIAs</h1>
-          <p class="cp__text">Sign in with your MAIA clinician passkey for this site.</p>
+          <h1 class="cp__title">{{ left ? "You're signed out" : "Your patients' MAIAs" }}</h1>
+          <p class="cp__text">{{ left ? 'To come back, sign in' : 'Sign in' }} with your MAIA clinician passkey for this site.</p>
           <q-btn unelevated no-caps color="primary" label="Sign in with passkey" :loading="busy" @click="login" />
           <p class="cp__muted">New here? Open the invitation link a patient sent you; it sets up your passkey.</p>
         </template>
@@ -77,6 +77,8 @@ const stage = ref<Stage>('loading');
 const me = ref<Me>({ signedIn: false, patients: [] });
 const busy = ref(false);
 const error = ref('');
+/** They just signed out here. */
+const left = ref(false);
 
 const dayOf = (iso: string) => { try { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return ''; } };
 const post = async (url: string, body: unknown = {}) => {
@@ -145,6 +147,7 @@ const signOut = async () => {
   noteGuestSignedOut();
   await post('/gnap/clinician/logout').catch(() => null);
   me.value = { signedIn: false, patients: [] };
+  left.value = true;
   stage.value = 'signin';
 };
 

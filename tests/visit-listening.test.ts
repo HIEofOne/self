@@ -109,6 +109,20 @@ describe('stopped', () => {
     expect(mod.hear).toMatchObject({ session: '', paused: false });
   });
 
+  it('a visit that ends just after listening started is asked about again, and the microphone goes off', async () => {
+    let now: ReturnType<typeof visit> | null = visit();
+    const off = mod.onListeningChange(() => mod.followVisit('pat01', now));
+    await listens();
+    await ms(3000);
+    now = null; // the guest signed out
+    mod.followVisit('pat01', now);
+    expect(mod.hear.session).toBe('s1'); // it could be from before
+    await ms(7200);
+    expect(mod.hear).toMatchObject({ session: '', paused: false });
+    expect(mod.hear.error).toContain('ended');
+    off();
+  });
+
   it('wins over a start that is still under way', async () => {
     await listens();
     mics[0].events.ended!('lost');
