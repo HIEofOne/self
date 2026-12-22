@@ -15,8 +15,9 @@
           </q-input>
           <q-btn outline no-caps color="primary" label="End the demo" @click="endDemo" />
         </template>
-        <q-btn v-else unelevated no-caps color="primary" :label="`Demo as ${askingAs}`" :disable="!asId" @click="startDemo">
+        <q-btn v-else unelevated no-caps color="primary" :label="`Demo as ${askingAs}`" :disable="!asId || justMe" @click="startDemo">
           <q-tooltip v-if="!asId">Asking needs your request link (Requests tab).</q-tooltip>
+          <q-tooltip v-else-if="justMe">Just me is on: no physician's phone in it.</q-tooltip>
         </q-btn>
       </div>
     </div>
@@ -98,7 +99,7 @@
               </template>
               <!-- Another page during a visit: the phone goes back by itself after a minute, or with a tap -->
               <button v-if="offVisit(side)" type="button" class="mp__tovisit" @click="toVisit(side)">
-                <q-icon name="groups" size="18px" /><span>Your visit{{ side === 'patient' && visit?.physicianName ? ` with ${visit.physicianName}` : '' }} is on</span><strong>Back to it</strong>
+                <q-icon name="groups" size="18px" /><span>{{ visit?.how === 'just-me' ? 'Just me is on' : `Your visit${side === 'patient' && visit?.physicianName ? ` with ${visit.physicianName}` : ''} is on` }}</span><strong>Back to it</strong>
               </button>
               <!-- Listening in a visit: this phone, or the other one -->
               <template v-if="hearing(side)">
@@ -131,7 +132,11 @@
                 <div v-if="!pagesOf(side).length" class="mp__empty">
                   <q-icon :name="side === 'patient' ? 'forum' : 'chat_bubble_outline'" size="40px" color="grey-5" />
                   <!-- The Workbook's preview: no physician until one joins (the in-person code, + on the patient's phone), or the demo -->
-                  <template v-if="side === 'physician' && idle">
+                  <template v-if="side === 'physician' && justMe">
+                    <div>Just me</div>
+                    <div class="mp__n">No guest in this conversation: it's with someone who isn't on MAIA, in person, on a phone call or Zoom. This phone is off until the patient ends it.</div>
+                  </template>
+                  <template v-else-if="side === 'physician' && idle">
                     <div>Waiting for a physician</div>
                     <div class="mp__n">A physician joins by scanning the in-person code with their own phone: + on the patient's phone, then Someone here now.</div>
                   </template>
@@ -167,6 +172,12 @@
                         <button v-for="x in GUEST_EXAMPLES" :key="x" type="button" class="mp__chip" :disabled="ask.busy || gone || mirrorOnly" @click="ask.text = x">{{ x }}</button>
                       </div>
                     </div>
+                    <!-- Just me with nothing in it yet (Phone_First_Setup.md §6.10) -->
+                    <div v-else-if="c.solo && isEmptyVisit(c)" class="mp__blank">
+                      <q-icon name="record_voice_over" size="36px" color="grey-5" />
+                      <div>{{ visit?.thread === c.id ? 'Just me' : 'Nothing was said or asked here' }}</div>
+                      <div v-if="visit?.thread === c.id" class="mp__n">For a conversation with someone who isn't on MAIA: in person, on a phone call or Zoom. {{ speech.configured ? 'Your phone can listen and write out what is said. ' : '' }}Ask your twin below: only you see it.</div>
+                    </div>
                     <div v-else-if="isEmptyVisit(c)" class="mp__blank">
                       <q-icon name="how_to_reg" size="36px" color="grey-5" />
                       <div>{{ visit?.thread === c.id ? `${physicianOf(c) || 'Your guest'} is your guest` : `Your visit with ${physicianOf(c) || 'your guest'}` }}</div>
@@ -188,7 +199,8 @@
                       <div v-if="it.bubble" class="mp__msg" :class="it.bubble.mine ? 'mp__msg--mine' : 'mp__msg--theirs'" :data-read="side === 'patient' || it.bubble.mine || it.bubble.aloud ? undefined : it.bubble.at || '-'">
                         <div class="mp__label">
                           <q-icon :name="it.bubble.icon" size="15px" />
-                          <span>{{ it.bubble.label }}</span><span v-if="it.bubble.tag" class="mp__tag">{{ it.bubble.tag }}</span><span v-if="it.bubble.at" class="mp__label-time">{{ timeOf(it.bubble.at) }}</span>
+                          <button v-if="it.bubble.rename" type="button" class="mp__label-name" :aria-label="`Give ${it.bubble.label} a name`" @click="askOtherName(it.bubble.rename.s, side)">{{ it.bubble.label }}<q-icon name="edit" size="12px" /></button>
+                          <span v-else>{{ it.bubble.label }}</span><span v-if="it.bubble.tag" class="mp__tag">{{ it.bubble.tag }}</span><span v-if="it.bubble.at" class="mp__label-time">{{ timeOf(it.bubble.at) }}</span>
                         </div>
                         <div class="mp__bubble" :class="it.bubble.model ? 'mp__bubble--model' : 'mp__bubble--human'">
                           <template v-if="it.bubble.records">
@@ -216,9 +228,10 @@
                         <div v-if="it.ask.a.sharedAt" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Shared with {{ nameOf(it.ask.row) }}.</span></div>
                         <div v-else-if="it.ask.a.keptAt" class="mp__n mp__n--off"><q-icon name="lock" size="15px" class="mp__n-icon" /><span>Kept private. {{ nameOf(it.ask.row) }} didn’t see it.</span></div>
                         <template v-else>
-                          <div class="mp__n mp__n--prompt"><span>{{ sharePrompt(it.ask.row, it.ask.a) }}</span></div>
+                          <div v-if="unseenBy(it.ask.row)" class="mp__n mp__n--warn"><span>{{ unseenWords(it.ask.row) }}</span></div>
+                          <div v-else class="mp__n mp__n--prompt"><span>{{ sharePrompt(it.ask.row, it.ask.a) }}</span></div>
                           <div class="mp__pair">
-                            <button type="button" class="mp__btn mp__btn--primary" :disabled="sharing === askKey(it.ask)" @click="shareTwin(it.ask, true)">Share with {{ nameOf(it.ask.row) }}</button>
+                            <button type="button" class="mp__btn mp__btn--primary" :disabled="sharing === askKey(it.ask)" @click="shareTwin(it.ask, true)">{{ unseenBy(it.ask.row) ? 'Add to this conversation' : `Share with ${nameOf(it.ask.row)}` }}</button>
                             <button type="button" class="mp__btn mp__btn--plain" :disabled="sharing === askKey(it.ask)" @click="shareTwin(it.ask, false)">Keep private</button>
                           </div>
                           <div v-if="shareError && shareErrorKey === askKey(it.ask)" class="mp__n mp__n--error">{{ shareError }}</div>
@@ -227,20 +240,34 @@
 
                       <!-- Under something said aloud: who said it, or what MAIA could ask from the physician's words -->
                       <div v-else-if="it.said" class="mp__notes">
-                        <template v-if="!it.said.s.speaker && it.said.naming">
+                        <!-- Someone else: their name, put on everything that voice said (Phone_First_Setup.md §6.10) -->
+                        <template v-if="namingOther(it.said.s, side)">
+                          <div class="mp__n mp__n--prompt"><span>Who is it?</span></div>
+                          <div class="mp__othername" role="group" aria-label="Their name">
+                            <input :ref="focusOnce" v-model="othering.name" class="mp__othername-input" type="text" maxlength="60" autocomplete="off" placeholder="Their name" aria-label="Their name"
+                                   @keydown.enter.prevent="othering.name.trim() && nameOther(it.said.c, it.said.s)" />
+                            <div class="mp__pair mp__pair--wrap">
+                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!othering.name.trim() || mic.naming === it.said.s.id" @click="nameOther(it.said.c, it.said.s)">Save</button>
+                              <button type="button" class="mp__btn mp__btn--outline" :disabled="mic.naming === it.said.s.id" @click="nameOther(it.said.c, it.said.s, false)">{{ it.said.s.speaker === 'other' && it.said.s.name ? 'No name' : 'Without a name' }}</button>
+                              <button type="button" class="mp__btn mp__btn--plain" :disabled="mic.naming === it.said.s.id" @click="othering.id = ''">Back</button>
+                            </div>
+                            <div class="mp__n mp__n--plain">What they said here is relabelled, and what they say next.</div>
+                          </div>
+                        </template>
+                        <template v-else-if="!it.said.s.speaker && it.said.naming">
                           <div class="mp__n mp__n--prompt"><span>Who said this?</span></div>
                           <div class="mp__pair mp__pair--wrap">
                             <button v-for="o in whoOptions(it.said.c)" :key="o.speaker" type="button" class="mp__btn" :class="o.speaker === 'other' ? 'mp__btn--plain' : 'mp__btn--outline'"
-                                    :disabled="mic.naming === it.said.s.id" @click="nameSpeaker(it.said.c, it.said.s, o.speaker)">{{ o.label }}</button>
+                                    :disabled="mic.naming === it.said.s.id" @click="o.speaker === 'other' ? askOtherName(it.said.s, side) : nameSpeaker(it.said.c, it.said.s, o.speaker)">{{ o.label }}</button>
                           </div>
                         </template>
                         <template v-else-if="side === 'patient' && it.said.s.speaker === 'patient'">
                           <div v-if="spokenAskOf(it.said.c, it.said.s)" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Asked your MAIA twin</span></div>
                           <div v-else-if="spokenAsk.id === it.said.s.id" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Your twin is writing the answer · {{ elapsed(spokenAsk.since) }}</span></div>
                           <template v-else>
-                            <div class="mp__n mp__n--prompt"><span>Ask your twin this? Only you see the answer; then you choose whether {{ channelFor(it.said.c)?.to || 'the physician' }} sees it.</span></div>
+                            <div class="mp__n mp__n--prompt"><span>{{ it.said.c.solo ? 'Ask your twin this? Only you see the answer.' : `Ask your twin this? Only you see the answer; then you choose whether ${channelFor(it.said.c)?.to || 'the physician'} sees it.` }}</span></div>
                             <div class="mp__pair">
-                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenAsk.id || say.busy || !channelFor(it.said.c)" @click="askSpoken(it.said.c, it.said.s)">Ask your MAIA twin</button>
+                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!!spokenAsk.id || say.busy || (it.said.c.solo ? me.busy : !channelFor(it.said.c))" @click="askSpoken(it.said.c, it.said.s)">Ask your MAIA twin</button>
                             </div>
                           </template>
                           <div v-if="spokenAsk.errorId === it.said.s.id" class="mp__n mp__n--error">{{ spokenAsk.error }}</div>
@@ -354,9 +381,21 @@
                   <div class="mp__voice-head"><q-icon name="record_voice_over" size="17px" /><span>Who said this?</span></div>
                   <div class="mp__voice-text">“{{ w.s.text }}”</div>
                   <div v-if="w.s.more" class="mp__n mp__n--plain">{{ w.s.more === 1 ? 'One more thing this voice said waits' : `${w.s.more} more things this voice said wait` }} for a name.</div>
-                  <div class="mp__pair mp__pair--wrap">
+                  <template v-if="namingOther(w.s, side)">
+                    <div class="mp__othername" role="group" aria-label="Their name">
+                            <input :ref="focusOnce" v-model="othering.name" class="mp__othername-input" type="text" maxlength="60" autocomplete="off" placeholder="Their name" aria-label="Their name"
+                                   @keydown.enter.prevent="othering.name.trim() && nameOther(w.c, w.s)" />
+                            <div class="mp__pair mp__pair--wrap">
+                              <button type="button" class="mp__btn mp__btn--primary" :disabled="!othering.name.trim() || mic.naming === w.s.id" @click="nameOther(w.c, w.s)">Save</button>
+                              <button type="button" class="mp__btn mp__btn--outline" :disabled="mic.naming === w.s.id" @click="nameOther(w.c, w.s, false)">{{ w.s.speaker === 'other' && w.s.name ? 'No name' : 'Without a name' }}</button>
+                              <button type="button" class="mp__btn mp__btn--plain" :disabled="mic.naming === w.s.id" @click="othering.id = ''">Back</button>
+                            </div>
+                            <div class="mp__n mp__n--plain">What they said here is relabelled, and what they say next.</div>
+                          </div>
+                  </template>
+                  <div v-else class="mp__pair mp__pair--wrap">
                     <button v-for="o in whoOptions(w.c)" :key="o.speaker" type="button" class="mp__btn" :class="o.speaker === 'other' ? 'mp__btn--plain' : 'mp__btn--primary'"
-                            :disabled="mic.naming === w.s.id" @click="nameSpeaker(w.c, w.s, o.speaker)">{{ o.label }}</button>
+                            :disabled="mic.naming === w.s.id" @click="o.speaker === 'other' ? askOtherName(w.s, side) : nameSpeaker(w.c, w.s, o.speaker)">{{ o.label }}</button>
                   </div>
                 </div>
                 <template v-if="side === 'physician' && mirrorOnly">
@@ -388,12 +427,13 @@
                 <template v-else>
                   <div v-if="say.busy && say.asking" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Your twin is writing the answer · {{ elapsed(say.since) }}</span></div>
                   <div v-if="say.error" class="mp__n mp__n--error">{{ say.error }}</div>
-                  <div v-if="!patientChannel && !onMe('patient') && pagesOf('patient').length && !shown('patient')?.blank" class="mp__n mp__n--plain">{{ noChannelWords }}</div>
+                  <div v-if="!patientChannel && !onMe('patient') && !onSolo('patient') && pagesOf('patient').length && !shown('patient')?.blank" class="mp__n mp__n--plain">{{ noChannelWords }}</div>
+                  <div v-else-if="patientChannel && patientUnseen && !onMe('patient')" class="mp__n mp__n--warn" role="status">{{ unseenWords(patientChannel.row) }}</div>
                   <div class="mp__entry">
-                    <textarea v-model="say.text" class="mp__input" :rows="rowsFor(say.text)" maxlength="1000" :disabled="!patientChannel && !onMe('patient')" :readonly="say.busy"
-                              :placeholder="patientPlaceholder" :aria-label="onMe('patient') ? 'Ask your MAIA' : 'Write to the physician or ask your MAIA twin'"
+                    <textarea v-model="say.text" class="mp__input" :rows="rowsFor(say.text)" maxlength="1000" :disabled="!patientChannel && !onMe('patient') && !onSolo('patient')" :readonly="say.busy"
+                              :placeholder="patientPlaceholder" :aria-label="onMe('patient') || onSolo('patient') ? 'Ask your MAIA' : 'Write to the physician or ask your MAIA twin'"
                               @keydown.enter.exact="onEnter($event, () => onSend('patient'))"></textarea>
-                    <button type="button" class="mp__send" :disabled="!say.text.trim() || say.busy || (onMe('patient') ? me.busy : !patientChannel)" aria-label="Send" @click="onSend('patient')">
+                    <button type="button" class="mp__send" :disabled="!say.text.trim() || say.busy || (onMe('patient') || onSolo('patient') ? me.busy : !patientChannel)" aria-label="Send" @click="onSend('patient')">
                       <q-spinner v-if="say.busy" size="18px" color="white" />
                       <q-icon v-else name="arrow_upward" size="20px" />
                     </button>
@@ -429,6 +469,14 @@
                     <q-icon name="add_comment" size="22px" class="mp__sheet-icon" />
                     <span class="mp__sheet-text"><span class="mp__sheet-label">New conversation with {{ physicianOf(shown('patient')) }}</span><span class="mp__sheet-sub">A fresh page with the guest on screen.</span></span>
                   </button>
+                  <!-- Just me going on: the patient ends it here -->
+                  <div v-if="visit && visit.how === 'just-me'" class="mp__guest mp__guest--badge">
+                    <button type="button" class="mp__guest-open" @click="plus.open = false; toVisit('patient')">
+                      <q-icon name="record_voice_over" size="22px" class="mp__sheet-icon" />
+                      <span class="mp__sheet-text"><span class="mp__sheet-label">Just me is on</span><span class="mp__sheet-sub">Since {{ timeOf(visit.openedAt) }} · no guest</span></span>
+                    </button>
+                    <span class="mp__guest-acts"><button type="button" class="mp__link mp__guest-end" @click="endVisit">End</button></span>
+                  </div>
                   <template v-if="currentGuest || pastGuests.length">
                     <div class="mp__sheet-title">Your guests</div>
                     <!-- The current guest's badge: it stays a while after they leave, in case they come back -->
@@ -454,6 +502,11 @@
                     </button>
                   </template>
                   <div class="mp__sheet-title">Invite</div>
+                  <button type="button" class="mp__sheet-opt" :disabled="soloStart.busy" @click="startJustMe">
+                    <q-icon name="person" size="22px" class="mp__sheet-icon" />
+                    <span class="mp__sheet-text"><span class="mp__sheet-label">Just me</span><span class="mp__sheet-sub">No invitation. Help support the conversation in-person, on a phone call or Zoom.</span></span>
+                  </button>
+                  <div v-if="soloStart.error" class="mp__n mp__n--error">{{ soloStart.error }}</div>
                   <button type="button" class="mp__sheet-opt" @click="openCard('here')">
                     <q-icon name="qr_code_scanner" size="22px" class="mp__sheet-icon" />
                     <span class="mp__sheet-text"><span class="mp__sheet-label">Someone here now</span><span class="mp__sheet-sub">A code they scan with their phone: one use, ten minutes, no email.</span></span>
@@ -611,7 +664,8 @@
               <div v-if="side === 'patient' && listenOffer" class="mp__sheet-back" @click.self="declineListening">
                 <div class="mp__card" role="alertdialog" aria-label="Activate listening">
                   <div class="mp__card-head"><span>Activate listening</span></div>
-                  <div class="mp__n mp__n--plain">{{ listenOffer }} is your guest. Your phone listens to the visit and writes out what is said. The first time each voice speaks, either phone taps who it is.</div>
+                  <div v-if="visit?.how === 'just-me'" class="mp__n mp__n--plain">Your phone listens to the conversation, in the room or on speaker, and writes out what is said. The first time each voice speaks, tap who it is: you, or someone else with their name.</div>
+                  <div v-else class="mp__n mp__n--plain">{{ listenOffer }} is your guest. Your phone listens to the visit and writes out what is said. The first time each voice speaks, either phone taps who it is.</div>
                   <div v-if="!speech.enabled" class="mp__n mp__n--warn">The audio goes to {{ speech.provider }} to be written out and isn’t kept. What was said is kept with the conversation until you delete it.</div>
                   <div class="mp__pair">
                     <button type="button" class="mp__btn mp__btn--primary" :disabled="hear.starting" @click="activateListening">Activate listening</button>
@@ -619,13 +673,31 @@
                   </div>
                 </div>
               </div>
+              <!-- Before they go: a passkey to come back with, and their record as a PDF (Phone_First_Setup.md §6.10) -->
               <div v-if="side === 'physician' && live && leaving" class="mp__sheet-back" @click.self="leaving = false">
                 <div class="mp__card" role="alertdialog" aria-label="Sign out?">
                   <div class="mp__card-head"><span>Sign out?</span></div>
                   <div class="mp__n mp__n--plain">{{ visit ? `This ends your visit with ${patientLabel}.` : '' }} What was said and asked stays on {{ patientLabel }}'s MAIA.</div>
-                  <div v-if="noPasskey" class="mp__n mp__n--warn">You haven't saved a passkey, so after signing out you may need a new invitation to come back.</div>
+                  <template v-if="noPasskey">
+                    <div class="mp__n mp__n--warn">You haven't saved a passkey. Without one, you won't see what {{ patientLabel }} writes after you leave, and you may need a new invitation to come back.</div>
+                    <div class="mp__pair">
+                      <button type="button" class="mp__btn mp__btn--primary" :disabled="guestMe.busy" @click="savePasskey">{{ guestMe.busy ? 'Saving…' : 'Save a passkey' }}</button>
+                    </div>
+                  </template>
+                  <div v-else-if="guestMe.saved" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Passkey saved. Sign in with it to come back, on this phone or another.</span></div>
+                  <div v-if="guestMe.error" class="mp__n mp__n--error">{{ guestMe.error }}</div>
+                  <template v-if="hasRecord">
+                    <div class="mp__n mp__n--plain">Keep a copy: every conversation with {{ patientLabel }}, with the pages MAIA cited to you, as a PDF. MAIA keeps no copy of it.</div>
+                    <div v-if="record.busy" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Making the PDF</span></div>
+                    <div v-else-if="record.error" class="mp__n mp__n--error">{{ record.error }}</div>
+                    <div v-if="record.saved" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Saved.</span></div>
+                    <div v-else class="mp__pair">
+                      <button v-if="record.file" type="button" class="mp__btn mp__btn--outline" @click="saveRecord">{{ onApple ? 'Save the PDF to Files' : 'Download the PDF' }}</button>
+                      <button v-else type="button" class="mp__btn mp__btn--outline" :disabled="record.busy" @click="makeRecord(false)">Make the PDF</button>
+                    </div>
+                  </template>
                   <div class="mp__pair">
-                    <button type="button" class="mp__btn mp__btn--primary" @click="leaving = false; emit('sign-out')">Sign out</button>
+                    <button type="button" class="mp__btn" :class="noPasskey ? 'mp__btn--plain' : 'mp__btn--primary'" @click="leaving = false; emit('sign-out')">Sign out</button>
                     <button type="button" class="mp__btn mp__btn--plain" @click="leaving = false">Not now</button>
                   </div>
                 </div>
@@ -723,7 +795,7 @@ import { followLatest, type Below, type Follower } from '../utils/followLatest';
 import { syncRequestLog } from '../utils/requestLog';
 import { useFolderPdfs } from '../composables/useFolderPdfs';
 import QRCode from 'qrcode';
-import { startRegistration } from '@simplewebauthn/browser';
+import { saveClinicianPasskey } from '../utils/clinicianPasskey';
 import { onAppleMobile, saveImage, labelledQr, qrLabelLines } from '../utils/qrImage';
 import { recordPdf, recordFileName, type RecordConversation, type RecordEntry, type RecordPage } from '../utils/recordPdf';
 
@@ -822,12 +894,14 @@ interface RequesterView {
   };
 }
 /** One conversation: its requests, what the patient sent into it (from any request of theirs), and what they asked their twin in it. */
-interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; asks: Array<{ row: Row; a: TwinAsk }>; start: number; blank?: boolean; physician?: string; spoken?: boolean; me?: boolean }
+interface Conv { id: string; rows: Row[]; entries: Array<{ row: Row; e: PatientEntry; i: number }>; asks: Array<{ row: Row; a: TwinAsk }>; start: number; blank?: boolean; physician?: string; spoken?: boolean; me?: boolean; solo?: boolean }
 /** Me and my MAIA (Phone_First_Setup.md §6.9; server/gnap/my-maia.js): one exchange with the twin, or a topic line. */
 interface MeEntry {
   id: string; kind: 'ask' | 'topic'; at: string; question?: string; status?: 'pending' | 'done' | 'error'; error?: string; answeredAt?: string;
   /** Written by the patient's private AI (`generated`), or the records themselves, read under their own policy (spec §3.2.4). */
   generated?: boolean; answer?: string; model?: string | null; records?: RecordPart[]; unavailable?: string[];
+  /** Asked on a Just me page (§6.10), and the statement it was said in. */
+  thread?: string; said?: string;
 }
 /** One message on a phone: who wrote it, to whom, and whether a person or the twin did. */
 interface Bubble {
@@ -835,6 +909,8 @@ interface Bubble {
   text?: string; html?: string; records?: RecordPart[]; caption?: string;
   /** Said aloud: heard, not something this phone's person has to read. */
   aloud?: boolean;
+  /** Someone else who spoke: their label is a tap to give them a name. */
+  rename?: { c: Conv; s: Statement };
 }
 /** A status line, alert or prompt: small. `since` adds a running time. */
 interface Note { text: string; tone: 'plain' | 'wait' | 'ok' | 'warn' | 'off'; icon?: string; spin?: boolean; since?: string | null }
@@ -851,10 +927,12 @@ interface Statement {
   id: string; at: string; by: Side; speaker: Speaker | null; voice: string | null; text: string; session?: string; suggestion?: Suggestion; sent?: string; toMaia?: boolean;
   /** Unnamed (server/gnap/encounters.js encounterView): the first of a voice asks who it is, with how many more wait; the rest wait. */
   nameMe?: boolean; more?: number; held?: boolean;
+  /** Someone else's name, when a phone gave one. */
+  name?: string;
   /** A command to its person's own phone, asked before it is done. */
   command?: 'sign-out' | 'stop-listening' | 'new-conversation' | 'save-record';
 }
-interface Encounter { thread: string; physicianName: string; createdAt: string; listening: { by: Side; since: string } | null; visitAt?: string; statements: Statement[] }
+interface Encounter { thread: string; physicianName: string; createdAt: string; listening: { by: Side; since: string } | null; visitAt?: string; solo?: boolean; statements: Statement[] }
 
 /** The most requests kept: the newest ones. */
 const MAX_ROWS = 80;
@@ -901,6 +979,8 @@ const speech = reactive({ enabled: false, configured: false, provider: 'Assembly
  * listened to. Nothing here remembers a visit on its own.
  */
 const visit = ref<Visit | null>(null);
+/** Just me (§6.10): the patient's visit has no guest, so the Workbook's physician phone is off until it ends. */
+const justMe = computed(() => !live.value && visit.value?.how === 'just-me');
 /** The guest's phone: the last visit it saw, kept on screen once it ends. */
 const lastVisit = ref<Visit | null>(null);
 /** A visit's conversation with nothing in it stays this long once it is over. */
@@ -926,7 +1006,10 @@ const convs = computed<Conv[]>(() => {
   // The visit going on is a conversation from the moment it opens, said or asked in it or not;
   // on the guest's phone the last one stays once it ended, so the phone stays where it was (§6.10).
   const v = visit.value || (live.value ? lastVisit.value : null);
-  if (v) { const c = get(v.thread, ms(v.openedAt)); c.spoken = true; c.physician = v.physicianName; }
+  if (v) { const c = get(v.thread, ms(v.openedAt)); c.spoken = true; c.physician = v.physicianName; if (v.how === 'just-me') c.solo = true; }
+  // Just me (§6.10): the patient's own pages, with someone who isn't on MAIA; what they asked their twin there is on them.
+  for (const e of encs.patient) if (e.solo && map.has(e.thread)) map.get(e.thread)!.solo = true;
+  for (const x of me.entries) if (x.thread) { const c = get(x.thread, ms(x.at)); c.solo = true; c.spoken = true; }
   return [...map.values()].sort((a, b) => a.start - b.start);
 });
 const nameOf = (r: Row) => r.requester?.name || r.fromAlias || 'Someone';
@@ -944,7 +1027,8 @@ const physicianOf = (c: Conv | null) => {
     : c.rows[0] ? nameOf(c.rows[0]) : c.entries[0] ? nameOf(c.entries[0].row) : c.asks[0] ? nameOf(c.asks[0].row) : '');
 };
 
-const isEmptyVisit = (c: Conv) => !!c.spoken && !c.blank && !c.rows.length && !c.entries.length && !c.asks.length && !encOf(c.id)?.statements.length;
+const isEmptyVisit = (c: Conv) => !!c.spoken && !c.blank && !c.rows.length && !c.entries.length && !c.asks.length && !encOf(c.id)?.statements.length
+  && !(c.solo && me.entries.some((e) => e.thread === c.id));
 
 /** A conversation + just started on one phone: empty until something is sent in it. */
 const blank = reactive<Record<Side, { id: string; physician?: string; invitation?: string } | null>>({ patient: null, physician: null });
@@ -967,19 +1051,11 @@ const savePasskey = async () => {
   guestMe.busy = true;
   guestMe.error = '';
   try {
-    const o = await fetch('/gnap/clinician/passkey/register-options', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    const od = await o.json().catch(() => ({}));
-    if (!o.ok) throw new Error();
-    const response = await startRegistration({ optionsJSON: od.options });
-    const v = await fetch('/gnap/clinician/passkey/register-verify', {
-      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challengeId: od.challengeId, response })
-    });
-    if (!v.ok) throw new Error();
+    await saveClinicianPasskey();
     guestMe.saved = true;
     guestMe.hasPasskey = true;
   } catch (e) {
-    const n = (e as { name?: string })?.name;
-    guestMe.error = n === 'NotAllowedError' || n === 'AbortError' ? 'The passkey was cancelled.' : "The passkey couldn't be saved. Try again.";
+    guestMe.error = e instanceof Error ? e.message : "The passkey couldn't be saved. Try again.";
   } finally { guestMe.busy = false; }
 };
 const hasMe = computed(() => !live.value && !!props.userId);
@@ -990,7 +1066,8 @@ const meBusyId = ref('');
 const pagesOf = (side: Side): Conv[] => {
   const b = blank[side];
   // What the patient asked their twin privately is not on the physician's phone, nor a conversation that holds only that.
-  const list = side === 'physician' ? convs.value.filter((c) => (c.rows.length || c.entries.length || c.spoken) && onPhysicianPhone(c))
+  // (A Just me page is the patient's alone, and while one is on the Workbook's physician phone is off.)
+  const list = side === 'physician' ? (justMe.value ? [] : convs.value.filter((c) => !c.solo && (c.rows.length || c.entries.length || c.spoken) && onPhysicianPhone(c)))
     : hasMe.value ? [ME_CONV, ...convs.value] : convs.value;
   return b && !convs.value.some((c) => c.id === b.id)
     ? [...list, { id: b.id, rows: [], entries: [], asks: [], start: Infinity, blank: true, physician: b.physician }]
@@ -1009,6 +1086,8 @@ const trackRef: Record<Side, (el: Element | ComponentPublicInstance | null) => v
 const shown = (side: Side): Conv | null => pagesOf(side)[at[side]] || null;
 /** Is this phone on My MAIA? */
 const onMe = (side: Side) => side === 'patient' && !!shown('patient')?.me;
+/** A Just me page on the patient's phone (§6.10): no guest; what they write asks their twin. */
+const onSolo = (side: Side) => side === 'patient' && !!shown('patient')?.solo;
 /** Each time a phone is turned: a refresh that was loading meanwhile leaves it where it was turned. */
 const moved: Record<Side, number> = { patient: 0, physician: 0 };
 /** A page a phone is sliding to: the pages it passes on the way are not where it is. */
@@ -1330,12 +1409,20 @@ const entryItems = (r: Row, e: PatientEntry, i: number, side: Side, seq: number)
   return out;
 };
 /** My MAIA, in the order it was asked: each question, then the records or a model's answer, then what can be done with it. */
-const meItems = (): Item[] => {
+/**
+ * The patient's exchanges with their twin: on My MAIA (`thread` null), or on
+ * a Just me page, where one said aloud has its statement for its question
+ * and the answer goes right under it.
+ */
+const meItems = (thread: string | null = null): Item[] => {
   const out: Item[] = [];
+  const said = thread ? encFor('patient', thread)?.statements || [] : [];
   me.entries.forEach((e, seq) => {
-    const t = ms(e.at);
+    if ((e.thread || null) !== thread) return;
+    const from = e.said ? said.find((s) => s.id === e.said && ms(s.at) <= ms(e.at)) : null;
+    const t = from ? ms(from.at) : ms(e.at);
     if (e.kind === 'topic') { out.push({ key: `me:${e.id}`, t, rank: RANK.request, seq, topic: e }); return; }
-    out.push({ key: `me:${e.id}:q`, t, rank: RANK.entry, seq, bubble: { mine: true, model: false, icon: 'person', label: 'You', tag: 'to your MAIA', at: e.at, text: e.question || '' } });
+    if (!from) out.push({ key: `me:${e.id}:q`, t, rank: RANK.entry, seq, bubble: { mine: true, model: false, icon: 'person', label: 'You', tag: thread ? 'to your MAIA twin' : 'to your MAIA', at: e.at, text: e.question || '' } });
     if (e.status === 'done') {
       const at = e.answeredAt || e.at;
       out.push({
@@ -1354,7 +1441,7 @@ const meItems = (): Item[] => {
     }
     out.push({ key: `me:${e.id}:n`, t, rank: RANK.prompt, seq, me: e });
   });
-  if (me.entries.some((e) => e.kind === 'ask')) out.push({ key: 'me:end', t: Infinity, rank: RANK.prompt, seq: me.entries.length, meEnd: true });
+  if (!thread && meOwn.value.some((e) => e.kind === 'ask')) out.push({ key: 'me:end', t: Infinity, rank: RANK.prompt, seq: me.entries.length, meEnd: true });
   return out;
 };
 /**
@@ -1402,6 +1489,7 @@ const itemsOf = (c: Conv, side: Side): Item[] => {
   });
   const enc = encFor(side, c.id);
   const said = enc?.statements || [];
+  if (side === 'patient' && c.solo) out.push(...meItems(c.id));
   if (side === 'patient') c.asks.forEach(({ row, a }, n) => out.push(...askItems(row, a, 2000 + n, said.find((s) => askedFrom(a, s)) || null)));
   // A voice nobody has named waits: its first statement asks above the entry box, on both phones (whoSaid).
   // One the service gave no voice asks under itself.
@@ -1416,7 +1504,7 @@ const itemsOf = (c: Conv, side: Side): Item[] => {
 const speakerName = (c: Conv, s: Statement, side: Side) => {
   if (s.speaker === 'physician') return side === 'physician' ? 'You' : physicianOf(c) || 'Physician';
   if (s.speaker === 'patient') return side === 'patient' ? 'You' : patientName.value || 'Patient';
-  return s.speaker === 'other' ? 'Someone else' : 'Not known yet';
+  return s.speaker === 'other' ? s.name || 'Someone else' : 'Not known yet';
 };
 const saidItems = (c: Conv, s: Statement, side: Side, seq: number, naming: Naming): Item[] => {
   const t = ms(s.at);
@@ -1426,13 +1514,15 @@ const saidItems = (c: Conv, s: Statement, side: Side, seq: number, naming: Namin
       key: `${c.id}:${s.id}`, t, rank: RANK.entry, seq,
       bubble: {
         mine, model: false, icon: s.speaker ? 'record_voice_over' : 'hearing', label: speakerName(c, s, side),
-        tag: `${s.speaker === 'physician' ? 'physician, ' : s.speaker === 'patient' ? 'patient, ' : ''}said aloud${s.toMaia && s.speaker !== 'other' ? ' to MAIA' : ''}`, at: s.at, text: s.text, aloud: true
+        tag: `${s.speaker === 'physician' ? 'physician, ' : s.speaker === 'patient' ? 'patient, ' : ''}said aloud${s.toMaia && s.speaker !== 'other' ? ' to MAIA' : ''}`, at: s.at, text: s.text, aloud: true,
+        // Someone else: a tap on who it was gives them a name, on everything that voice said (either person's own phone).
+        ...(s.speaker === 'other' && (side === 'patient' || live.value) ? { rename: { c, s } } : {})
       }
     },
     // Right under it, and only when there is something to say: who said it, the physician's Ask MAIA
     // (drafted, or under any question they said, or being sent because they said MAIA's name),
     // or, under a question the patient said, Ask your MAIA twin.
-    ...(naming || (s.speaker === 'physician' && side === 'physician' && (s.sent || s.suggestion || s.toMaia || isQuestion(s.text)))
+    ...(naming || naming_(s, side) || (s.speaker === 'physician' && side === 'physician' && (s.sent || s.suggestion || s.toMaia || isQuestion(s.text)))
       || (s.speaker === 'patient' && side === 'patient' && (!!spokenAskOf(c, s) || !!s.toMaia || isQuestion(s.text)))
       ? [{ key: `${c.id}:${s.id}:p`, t, rank: RANK.entry, seq: seq + 0.5, said: { c, s, naming } }] : [])
   ];
@@ -1502,12 +1592,13 @@ const decidable = (r: Row) => r.status === 'pending' && !!r.route && !r.document
 
 const titleOf = (side: Side) => (side === 'physician'
   ? (idle.value ? '' : patientName.value || 'Patient')
-  : onMe('patient') ? 'My MAIA' : physicianOf(shown('patient')) || 'MAIA');
+  : onMe('patient') ? 'My MAIA' : shown('patient')?.solo ? 'Just me' : physicianOf(shown('patient')) || 'MAIA');
 const subtitleOf = (side: Side) => {
   if (side === 'physician') return idle.value ? '' : 'Patient, with their MAIA twin';
   const c = shown('patient');
   if (!c) return 'Your digital twin';
   if (c.me) return 'Only you see this';
+  if (c.solo) return 'Only you see this';
   if (c.blank) return 'New conversation';
   const r = c.rows.find((x) => nameOf(x) === physicianOf(c)) || c.rows[0] || c.entries[0]?.row || c.asks[0]?.row;
   if (!r) return guestOf(physicianOf(c))?.note || (c.spoken ? 'What was said in your visit' : '');
@@ -1954,7 +2045,7 @@ const arrived = async (i: Invitation) => {
 };
 /** How this page's guest came in: said when they arrive, and from the visit itself on a page that was reloaded. */
 const arrivalWords = (c: Conv) => {
-  if (c.me) return '';
+  if (c.me || c.solo) return '';
   const name = physicianOf(c);
   if (arrivals[name]) return arrivals[name];
   const v = visit.value;
@@ -1969,7 +2060,32 @@ const endVisit = async () => {
   if (hear.session || hear.paused) await stopListening();
   await post(stepUrl(v.thread, 'end')).catch(() => null);
   await loadEncounters();
-  showFlash('patient', `Your visit${v.physicianName ? ` with ${v.physicianName}` : ''} is over.`);
+  showFlash('patient', v.how === 'just-me' ? 'Just me is over.' : `Your visit${v.physicianName ? ` with ${v.physicianName}` : ''} is over.`);
+};
+
+/**
+ * Just me (+, Phone_First_Setup.md §6.10): no invitation. A fresh page of
+ * the patient's own becomes the visit, for a conversation with someone who
+ * isn't on MAIA: in the room, on a phone call or Zoom. Their phone may
+ * listen there; what they ask their twin stays on that page.
+ */
+const soloStart = reactive({ busy: false, error: '' });
+const clearPhysicianPhone = () => { guest.value = null; if (demo.value) endDemo(); };
+const startJustMe = async () => {
+  if (soloStart.busy) return;
+  soloStart.busy = true;
+  soloStart.error = '';
+  try {
+    const r = await post(stepUrl(newThread(), 'just-me')).catch(() => null);
+    if (r?.status === 401) { signedOut.value = true; return; }
+    if (!r?.ok) { soloStart.error = "Just me didn't start. Try again."; return; }
+    plus.open = false;
+    blank.patient = null;
+    if (!live.value) clearPhysicianPhone();
+    await loadEncounters();
+    await nextTick();
+    toVisit('patient', false);
+  } finally { soloStart.busy = false; }
 };
 
 const loadInvites = async () => {
@@ -2154,6 +2270,11 @@ const sheetOptions = (side: Side): SheetOption[] => {
   const ch = patientChannel.value;
   const to = ch?.to || 'the physician';
   const instead = ch?.decides && !isMessage(ch.row) ? ' This answers their waiting request instead of sharing what they asked for.' : '';
+  // They won't see it: it is only added to the conversation, and the patient is told so first.
+  if (ch && patientUnseen.value) return [
+    { key: 'person', icon: 'note_add', label: 'Add to this conversation only', sub: unseenWords(ch.row) },
+    { key: 'maia', icon: 'smart_toy', label: 'Ask your MAIA twin', sub: 'Asking for records gets the records themselves. A question is answered by your private AI from your whole record. Only you see it.' }
+  ];
   return [
     { key: 'person', icon: 'person', label: `Send to ${to}`, sub: `Your words only. Nothing from your records is sent.${instead}`, disabled: !ch },
     { key: 'maia', icon: 'smart_toy', label: 'Ask your MAIA twin', sub: `Asking for records gets the records themselves. A question is answered by your private AI from your whole record. Only you see it; then you choose whether ${to} sees it.`, disabled: !ch }
@@ -2165,6 +2286,7 @@ const onSend = (side: Side) => {
     // A drafted request being checked: this tap sends it.
     if (ask.stage === 'review') { void sendAsk(); return; }
   } else if (onMe('patient')) { void askMe(); return; }
+  else if (onSolo('patient')) { void askMe(undefined, shown('patient')!.id); return; }
   else if (!say.text.trim() || say.busy || !patientChannel.value) return;
   sheet[side] = true;
 };
@@ -2196,8 +2318,8 @@ const open = (r: Row) => r.route === 'gnap-direct' && !r.document && (r.replies?
 // anyone else only within the hour their token lasts.
 const readable = (r: Row) => r.status === 'accepted' && (!!r.requester?.invited || now.value - ms(r.decidedAt || r.receivedAt) < READ_MS);
 const channelFor = (c: Conv | null): Channel | null => {
-  // My MAIA sends to nobody: it asks the twin (askMe).
-  if (!c || c.me) return null;
+  // My MAIA and a Just me page send to nobody: they ask the twin (askMe).
+  if (!c || c.me || c.solo) return null;
   const last = (list: Row[]) => list[list.length - 1];
   const pick = (r: Row | undefined, decides: boolean): Channel | null => (r ? { row: r, decides, thread: convOf(r) === c.id ? null : c.id || null, to: nameOf(r) } : null);
   const here = c.rows.filter(open);
@@ -2219,9 +2341,30 @@ const noChannelWords = computed(() => {
   if (notAsked.value) return `${who === 'They' ? 'They haven’t' : `${who} hasn’t`} asked MAIA anything here yet. You can write to them once they do.`;
   return `${who} can't get anything new in this conversation: it was closed, or their hour to read has passed. They can write again.`;
 });
+/**
+ * A guest who won't see what the patient writes now (Phone_First_Setup.md
+ * §6.10): their access stopped, or they signed out with no passkey to come
+ * back with. What the patient writes is still added to the conversation.
+ */
+const unseenBy = (r: Row | null | undefined): '' | 'stopped' | 'signed-out' => {
+  if (!r?.requester?.invited) return '';
+  const g = allGuests.value.find((x) => x.name === nameOf(r));
+  if (!g) return '';
+  if (g.stopped) return 'stopped';
+  return g.signedOut && !g.passkey ? 'signed-out' : '';
+};
+const unseenWords = (r: Row) => {
+  const why = unseenBy(r);
+  if (!why) return '';
+  const who = nameOf(r);
+  return `${why === 'stopped' ? `You stopped ${who}'s access` : `${who} signed out and has no passkey`}, so they won't see it. It is only added to this conversation.`;
+};
+const patientUnseen = computed(() => (patientChannel.value ? unseenBy(patientChannel.value.row) : ''));
 const patientPlaceholder = computed(() => {
   if (onMe('patient')) return 'Ask your MAIA';
+  if (onSolo('patient')) return 'Ask your MAIA twin';
   const ch = patientChannel.value;
+  if (ch && patientUnseen.value) return 'Add to this conversation or ask your twin';
   return ch ? `Write to ${ch.to} or ask your twin` : notAsked.value ? 'Nothing to answer yet' : 'Nobody to send to here';
 });
 const say = reactive({ text: '', busy: false, asking: false, since: '', error: '' });
@@ -2292,7 +2435,9 @@ const loadMe = async () => {
     if (res.ok && d.success) takeMe(d);
   } catch { /* the next refresh tries again */ }
 };
-const canNewTopic = computed(() => !me.busy && me.entries.length > 0 && me.entries[me.entries.length - 1].kind !== 'topic');
+/** My MAIA's own exchanges: those asked on a Just me page are on that page. */
+const meOwn = computed(() => me.entries.filter((e) => !e.thread));
+const canNewTopic = computed(() => !me.busy && meOwn.value.length > 0 && meOwn.value[meOwn.value.length - 1].kind !== 'topic');
 const meErrorWords = (code?: string) => (
   code === 'NO_AGENT' ? "Your private AI isn't ready yet, so your twin can't answer questions. Asking for your records works now."
     : code === 'NO_ANSWERS' ? "Your twin can't answer questions on this server right now. Asking for your records still works."
@@ -2301,7 +2446,8 @@ const meErrorWords = (code?: string) => (
           : code === 'BUSY' ? 'Your twin is still answering your last question.'
             : "Your twin couldn't answer. Try again.");
 /** Ask the twin from My MAIA: the box's words, or an example's. Shown at once as waiting; the server's copy replaces it. */
-const askMe = async (words?: string) => {
+/** Ask the twin: on My MAIA, or on a Just me page (`thread`), where only the patient sees it too. */
+const askMe = async (words?: string, thread?: string) => {
   const fromBox = words === undefined;
   const text = (fromBox ? say.text : words).trim();
   if (!text || say.busy || me.busy) return;
@@ -2309,10 +2455,10 @@ const askMe = async (words?: string) => {
   say.error = '';
   if (fromBox) say.text = '';
   toLatest('patient');
-  me.entries = [...me.entries, { id: `local-${Date.now()}`, kind: 'ask', at: new Date().toISOString(), question: text, status: 'pending' }];
+  me.entries = [...me.entries, { id: `local-${Date.now()}`, kind: 'ask', at: new Date().toISOString(), question: text, status: 'pending', ...(thread ? { thread } : {}) }];
   me.busy = true;
   try {
-    const res = await post('/api/user-groups/my-maia/ask', { text });
+    const res = await post('/api/user-groups/my-maia/ask', { text, ...(thread ? { thread } : {}) });
     const d = await res.json().catch(() => ({}));
     // A failed answer is kept under the question; anything else puts the words back.
     if (!d.entry && (!res.ok || !d.success)) {
@@ -2340,7 +2486,7 @@ const meChange = async (method: 'POST' | 'DELETE', path: string, busyId = '') =>
 };
 const deleteMe = (id: string) => meChange('DELETE', `/${encodeURIComponent(id)}`, id);
 const retryMe = async (e: MeEntry) => {
-  if (await meChange('DELETE', `/${encodeURIComponent(e.id)}`, e.id)) await askMe(e.question || '');
+  if (await meChange('DELETE', `/${encodeURIComponent(e.id)}`, e.id)) await askMe(e.question || '', e.thread);
 };
 const newTopic = () => { if (canNewTopic.value) void meChange('POST', '/topic'); };
 const clearMe = () => {
@@ -2405,7 +2551,7 @@ const demo = ref(false);
 const guest = ref<{ name: string } | null>(null);
 /** Conversations the stand-in started here. */
 const standIn = reactive(new Set<string>());
-const idle = computed(() => !live.value && !demo.value && !guest.value);
+const idle = computed(() => !live.value && (justMe.value || (!demo.value && !guest.value)));
 const mirrorOnly = computed(() => !live.value && !demo.value);
 /** A request on the preview's physician phone: that physician's own, as their phone shows only theirs. */
 const rowOnPhysicianPhone = (r: Row) => live.value
@@ -2698,6 +2844,7 @@ const loadEncounters = async () => {
     if (live.value && !v && d.ended?.thread && seenVisits.has(d.ended.thread)) interrupt('ended', d.ended.thread);
     // The Workbook's physician phone shows the guest the visit is with, also after a reload.
     if (movedTo && !live.value && movedTo.physicianName && guest.value?.name !== movedTo.physicianName && !isStandIn(movedTo.thread)) showGuest(movedTo.physicianName);
+    if (movedTo && !live.value && movedTo.how === 'just-me') clearPhysicianPhone();
     if (live.value) encs.physician = list;
     else { encs.patient = list; encs.physician = preview ? ((d.physician || []) as Encounter[]) : []; }
     for (const side of SIDES) if (blank[side] && convs.value.some((c) => c.id === blank[side]!.id && c.spoken)) blank[side] = null;
@@ -2735,10 +2882,29 @@ const whoSaid = (side: Side): { c: Conv; s: Statement }[] => {
 };
 /** The names to tap: the physician's and the patient's, never "Me", then someone else. */
 const whoOptions = (c: Conv): { speaker: Speaker; label: string }[] => [
-  { speaker: 'physician', label: physicianOf(c) || encFor('patient', c.id)?.physicianName || encFor('physician', c.id)?.physicianName || 'The physician' },
+  // A Just me page has no physician on MAIA: the patient, or someone else (with their name if the patient gives one).
+  ...(c.solo ? [] : [{ speaker: 'physician' as Speaker, label: physicianOf(c) || encFor('patient', c.id)?.physicianName || encFor('physician', c.id)?.physicianName || 'The physician' }]),
   { speaker: 'patient', label: patientName.value || 'The patient' },
   { speaker: 'other', label: 'Someone else' }
 ];
+/**
+ * Someone else: a tap asks for their name, which the server puts on every
+ * statement of that voice in the session, earlier ones too (nameStatement).
+ * Open on one phone at a time, under one statement.
+ */
+const othering = reactive({ id: '', side: '' as Side | '', name: '' });
+const namingOther = (s: Statement, side: Side) => othering.id === s.id && othering.side === side;
+/** A statement already named someone else gets its name entry under it while it's open. */
+const naming_ = (s: Statement, side: Side) => s.speaker === 'other' && namingOther(s, side);
+const askOtherName = (s: Statement, side: Side) => { othering.id = s.id; othering.side = side; othering.name = s.name || ''; };
+let focused: Element | null = null;
+/** The name entry takes the cursor once it is on the page (a ref is set before its parent is put there). */
+const focusOnce = (el: unknown) => { if (el instanceof HTMLInputElement && el !== focused) { focused = el; void nextTick(() => el.focus()); } };
+const nameOther = async (c: Conv, s: Statement, withName = true) => {
+  const name = withName ? othering.name.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  await nameSpeaker(c, s, 'other', name);
+  othering.id = '';
+};
 
 const mic = reactive({ offer: false, naming: '' });
 const hearing = (side: Side) => canListen(side) && !!hear.session && hear.userId === props.userId;
@@ -2847,10 +3013,10 @@ const listenOffer = computed(() => {
 const declineListening = () => { declined.add(offerKey()); };
 const activateListening = () => { const key = offerKey(); void turnOnListening().finally(() => { if (hear.error) declined.add(key); }); };
 /** Who said it, from either phone: one of a voice's statements names the whole voice (the server's nameStatement). */
-const nameSpeaker = async (c: Conv, s: Statement, speaker: Speaker) => {
+const nameSpeaker = async (c: Conv, s: Statement, speaker: Speaker, name = '') => {
   mic.naming = s.id;
   try {
-    const r = await post(stepUrl(c.id, 'voice'), { statement: s.id, speaker });
+    const r = await post(stepUrl(c.id, 'voice'), { statement: s.id, speaker, ...(name ? { name } : {}) });
     if (r.status === 401) signedOut.value = true;
     await loadEncounters();
   } finally { mic.naming = ''; }
@@ -2879,7 +3045,8 @@ const deleteConv = (c: Conv | null) => {
   }
   $q.dialog({
     title: 'Delete this conversation?',
-    message: `Everything in it is deleted from your MAIA: the requests, the answers${c.spoken ? ', what was said' : ''} and what you wrote.`
+    message: c.solo ? 'Everything in it is deleted from your MAIA: what was said, and what you asked your twin with its answers.'
+      : `Everything in it is deleted from your MAIA: the requests, the answers${c.spoken ? ', what was said' : ''} and what you wrote.`
       + `${who ? ` It is gone from ${who}'s phone too, and MAIA stops anything it still shares with them; what they already saved stays with them.` : ''} Your rules stay.`,
     cancel: true, persistent: false, ok: { label: 'Delete', color: 'negative', flat: true }
   }).onOk(async () => {
@@ -2891,7 +3058,7 @@ const deleteConv = (c: Conv | null) => {
       $q.dialog({ title: "It wasn't deleted", message: d.error === 'WAITING' ? 'A request in it is waiting for you. Decide it first.' : 'Try again.', ok: { label: 'OK', flat: true } });
       return;
     }
-    await Promise.all([load(), loadEncounters()]);
+    await Promise.all([load(), loadEncounters(), ...(c.solo ? [loadMe()] : [])]);
     await nextTick();
     place('patient', Math.min(at.patient, Math.max(0, pagesOf('patient').length - 1)), false);
     showFlash('patient', 'The conversation is deleted.');
@@ -2904,10 +3071,13 @@ const spokenError = reactive({ id: '', text: '' });
 
 /** A question to the twin that came from this statement: statement ids start again after a delete, so it was asked after it was said. */
 const askedFrom = (a: TwinAsk, s: Statement) => !!a.said && a.said === s.id && ms(a.at) >= ms(s.at);
-const spokenAskOf = (c: Conv, s: Statement) => c.asks.find((x) => askedFrom(x.a, s))?.a || null;
+const spokenAskOf = (c: Conv, s: Statement): TwinAsk | MeEntry | null => (c.solo
+  ? me.entries.find((e) => e.thread === c.id && e.said === s.id && ms(e.at) >= ms(s.at)) || null
+  : c.asks.find((x) => askedFrom(x.a, s))?.a || null);
 /** "Ask your MAIA twin" under a question the patient said aloud: the private ask a typed one makes, naming the statement. */
 const spokenAsk = reactive({ id: '', since: '', error: '', errorId: '' });
 const askSpoken = async (c: Conv, s: Statement) => {
+  if (c.solo) { await askSoloSpoken(c, s); return; }
   const ch = channelFor(c);
   if (!ch || spokenAsk.id || say.busy) return;
   spokenAsk.id = s.id;
@@ -2928,6 +3098,28 @@ const askSpoken = async (c: Conv, s: Statement) => {
     spokenAsk.error = sentError('');
     spokenAsk.errorId = s.id;
   } finally { spokenAsk.id = ''; }
+};
+/** On a Just me page, the spoken question goes to the twin as a typed one there does (askMe), naming its statement. */
+const askSoloSpoken = async (c: Conv, s: Statement) => {
+  if (spokenAsk.id || say.busy || me.busy) return;
+  spokenAsk.id = s.id;
+  spokenAsk.since = new Date().toISOString();
+  spokenAsk.error = '';
+  spokenAsk.errorId = '';
+  me.busy = true;
+  try {
+    const res = await post('/api/user-groups/my-maia/ask', { text: withoutWake(s.text), thread: c.id, said: s.id });
+    if (res.status === 401) { signedOut.value = true; return; }
+    const d = await res.json().catch(() => ({}));
+    if (!d.entry && (!res.ok || !d.success)) { spokenAsk.error = meErrorWords(String(d.error || '')); spokenAsk.errorId = s.id; }
+  } catch {
+    spokenAsk.error = meErrorWords('');
+    spokenAsk.errorId = s.id;
+  } finally {
+    spokenAsk.id = '';
+    me.busy = false;
+    await loadMe();
+  }
 };
 const sendSpoken = async (c: Conv, s: Statement, given?: Suggestion | Draft) => {
   const d = given || s.suggestion;
@@ -2972,6 +3164,13 @@ const docSheet = ref(false);
 /** Sign out was tapped on the physician's phone: asked once, as when they say it. */
 const leaving = ref(false);
 const noPasskey = computed(() => guestMe.loaded && !guestMe.hasPasskey && !guestMe.saved);
+/** Something to keep: a conversation with words in it. */
+const hasRecord = computed(() => pagesOf('physician').some((c) => !c.blank));
+// The PDF is made as the card opens, so one tap saves it (the share sheet needs the tap itself).
+watch(leaving, (on) => {
+  guestMe.error = '';
+  if (on && hasRecord.value && !record.busy) void makeRecord(false);
+});
 
 // ── Interrupted by the patient (Phone_First_Setup.md §6.10) ─────────────
 /**
@@ -3083,8 +3282,9 @@ const recordOf = () => {
   }
   return { conversations, pageNumbers: [...cited].sort((a, b) => a - b), missing };
 };
-const makeRecord = async () => {
-  Object.assign(record, { open: true, busy: true, error: '', file: null, pages: 0, conversations: 0, missing: 0, saved: false });
+/** Their record of this patient as a PDF: opened in its own card from +, or made in the sign-out card (open false). */
+const makeRecord = async (open = true) => {
+  Object.assign(record, { open, busy: true, error: '', file: null, pages: 0, conversations: 0, missing: 0, saved: false });
   try {
     const r = recordOf();
     record.pages = Math.min(r.pageNumbers.length, MAX_RECORD_PAGES);
@@ -3167,7 +3367,7 @@ const autoAsk = async () => {
   if (!props.patientPhone || live.value || spokenAsk.id || say.busy || signedOut.value) return;
   for (const c of pagesOf('patient')) {
     for (const s of encFor('patient', c.id)?.statements || []) {
-      if (s.speaker !== 'patient' || !s.toMaia || spokenAskOf(c, s) || !channelFor(c)) continue;
+      if (s.speaker !== 'patient' || !s.toMaia || spokenAskOf(c, s) || (!c.solo && !channelFor(c))) continue;
       const key = `${c.id}:${s.id}:${s.at}`;
       if (autoTried.has(key) || Date.now() - ms(s.at) > AUTO_MS) continue;
       autoTried.add(key);
@@ -3509,6 +3709,11 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__voice { margin: 0 0 10px; padding: 10px 12px 12px; border-radius: 14px; background: #eaf2fd; display: flex; flex-direction: column; gap: 8px; }
 .mp__voice-head { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: #1c4f8f; }
 .mp__voice-text { font-size: 15px; line-height: 1.35; color: #1a1a1a; }
+/* Someone else's name (Phone_First_Setup.md §6.10): an entry under what they said, or above the entry box */
+.mp__othername { display: flex; flex-direction: column; gap: 6px; }
+.mp__othername-input { width: 100%; box-sizing: border-box; border: 1px solid #c9ccd3; border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 16px; color: #1a1a1a; background: #fff; }
+.mp__othername-input:focus { outline: 2px solid #1565c0; outline-offset: 0; border-color: #1565c0; }
+.mp__label-name { display: inline-flex; align-items: center; gap: 3px; border: 0; background: none; padding: 0; font: inherit; color: #1565c0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
 .mp__composer .mp__voice .mp__n { padding: 0; }
 .mp__voice .mp__btn { min-height: 40px; font-size: 15px; }
 .mp__entry { display: flex; align-items: flex-end; gap: 8px; }

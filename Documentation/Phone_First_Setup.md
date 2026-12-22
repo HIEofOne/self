@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.23 (2026-12-20). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.24 (2026-12-22). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -597,6 +597,17 @@ sheet of its own, opaque, like an iPhone menu:
   server in the last 45 seconds (it asks every 15 while on screen). *Last
   seen* counts visits to this patient's page only: one patient doesn't learn
   when a doctor was with another.
+- (v0.24) **Just me**, first under *Invite*: "No invitation. Help support
+  the conversation in-person, on a phone call or Zoom." It opens a fresh
+  page of the patient's own as the visit, with no guest (it takes the place
+  of a guest's visit, as the next guest's would), and offers listening.
+  What the patient types there asks their twin, as on *My MAIA*, and stays
+  on that page; a question they say there is asked of the twin with a tap,
+  or at once when they say MAIA first. Naming a voice offers the patient and
+  someone else. Its trash deletes it with what was asked there. While it is
+  on, the sheet starts with *Just me is on* and **End**, and in the Workbook
+  the physician phone is grayed and says why, and *Demo as …* waits until it
+  ends. No guest's phone is told of it.
 - **Someone here now**: the in-person QR, filling the card, with the minutes
   left and **Done**. When it's used, it closes and the new guest's
   conversation opens.
@@ -651,6 +662,22 @@ person or is let in by the patient they're with.
 - (v0.22) **Sign out** is always in sight on the doctor's phone, left of
   their +. It asks once ("This ends your visit with …"), since a stray tap
   would end the visit for both, and the page then says they are signed out.
+  (v0.24) That card first offers **Save a passkey** to a guest who has
+  none (without one, they won't see what the patient writes after they
+  leave, unless they reopen their page on the same phone), and their
+  record as a PDF (§6.7), made as the card opens so one tap saves it. Sign
+  out on their list of patients offers the passkey too.
+- (v0.24) **Someone else, by name.** Naming a voice *Someone else* asks for
+  their name (or none); the name goes on everything that voice said in the
+  session, earlier words too, and on what it says next. A tap on the name of
+  someone else's bubble changes it, on either person's own phone.
+- (v0.24) **Writing to a guest who won't see it.** When the guest of a
+  conversation signed out with no passkey, or the patient stopped their
+  access, the patient's phone says so above the entry box ("Dr. Lee signed
+  out and has no passkey, so they won't see it. It is only added to this
+  conversation."), and Send offers **Add to this conversation only**
+  instead of *Send to Dr. Lee*; sharing a twin's answer is *Add to this
+  conversation*. If they come back, they see it there.
 - (v0.22) Both phones follow the conversation down to its latest words, and
   to what comes later under them (**Ask MAIA**, once the words are drafted)
   or takes room from the page (*Who said this?*, the listening bar). On the
@@ -995,6 +1022,11 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.24 (2026-12-22): signing out offers a guest with no passkey to save
+  one, and their record as a PDF; the patient's phone says when a guest
+  won't see what they write, which is then only added to the conversation;
+  *Just me*, a visit with no guest, first under *Invite*; someone else who
+  spoke may be given a name (§6.10).
 - v0.23 (2026-12-20): when the patient stops a doctor, ends the visit or
   deletes the conversation, the doctor's phone stays on it with **Ask to
   Restart** and **Close Conversation**, and the patient's **Let them in**

@@ -7,8 +7,9 @@ import request from 'supertest';
 import { serve } from '../helpers/serve.js';
 import { setupMyMaiaRoutes } from '../../server/routes/my-maia.js';
 import {
-  MAX_EXCHANGES, PENDING_STALE_MS, MY_MAIA_CONTEXT, myMaiaIdFor, addQuestion, settle, addTopic, removeEntry, historyOf, myMaiaView, busy
+  MAX_EXCHANGES, PENDING_STALE_MS, MY_MAIA_CONTEXT, JUST_ME_CONTEXT, myMaiaIdFor, addQuestion, settle, addTopic, removeEntry, removePage, historyOf, myMaiaView, busy
 } from '../../server/gnap/my-maia.js';
+import { newEncounter } from '../../server/gnap/encounters.js';
 import { changeOf, MY_MAIA_EVENT } from '../../server/gnap/events.js';
 import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
@@ -100,6 +101,26 @@ describe('the conversation document', () => {
     expect(removeEntry(d, 'x1')).toBe(true);
     expect(d.entries.map((e) => e.kind)).toEqual(['ask']);
     expect(removeEntry(d, 'nope')).toBe(false);
+  });
+
+  it('keeps a Just me page\'s exchanges apart: their own history, no topics, and deleted with the page', () => {
+    const d = doc();
+    settle(d, addQuestion(d, 'mine', T0).id, { ok: true, text: 'own answer' }, T0);
+    const onPage = addQuestion(d, 'on the call', T0 + 1, { thread: 'page-justme-1', said: 's4' });
+    expect(onPage).toMatchObject({ thread: 'page-justme-1', said: 's4' });
+    settle(d, onPage.id, { ok: true, text: 'page answer' }, T0 + 2);
+    // `said` only goes with a page.
+    expect(addQuestion(d, 'no page', T0 + 3, { said: 's5' }).said).toBeUndefined();
+    expect(historyOf(d, 'page-justme-1')).toEqual([{ role: 'user', content: 'on the call' }, { role: 'assistant', content: 'page answer' }]);
+    expect(historyOf(d).map((t) => t.content)).toEqual(['mine', 'own answer']);
+    // A topic is drawn on the patient's own page: the last thing there decides, not a Just me page's exchange.
+    addTopic(d, T0 + 4);
+    addQuestion(d, 'second on the call', T0 + 5, { thread: 'page-justme-1' });
+    expect(addTopic(d, T0 + 6)).toBe(false);
+    expect(historyOf(d, 'page-justme-1').map((t) => t.content)).toEqual(['on the call', 'page answer']);
+    expect(removePage(d, 'page-justme-1')).toBe(2);
+    expect(removePage(d, 'page-justme-1')).toBe(false);
+    expect(d.entries.map((e) => e.question || e.kind)).toEqual(['mine', 'no page', 'topic']);
   });
 
   it(`keeps the latest ${MAX_EXCHANGES} exchanges`, () => {
@@ -200,6 +221,25 @@ describe.each(EDITIONS)('the My MAIA routes, edition "%s"', (edition) => {
     expect(second.body.error).toBe('BUSY');
     release();
     expect((await first).status).toBe(200);
+  });
+
+  it('asks on a Just me page, only one of the patient\'s with no guest, and keeps it when their own page is cleared', async () => {
+    const solo = newEncounter({ userId: 'robin42', thread: 'page-justme-1', solo: true, now: T0 });
+    const withGuest = newEncounter({ userId: 'robin42', thread: 'page-guest-01', subject: 'subj', physicianName: 'Dr. Lee Park', now: T0 });
+    const { server, cloudant, calls } = await makeApp({ cloudant: new FakeCloudant([PATIENT, solo, withGuest]) });
+    const as = (r) => r.set('x-test-user', 'robin42');
+    await as(request(server).post('/api/user-groups/my-maia/ask')).send({ text: 'mine' });
+    const asked = await as(request(server).post('/api/user-groups/my-maia/ask')).send({ text: 'What was my last A1c?', thread: 'page-justme-1', said: 's3' });
+    expect(asked.status).toBe(200);
+    expect(asked.body.entry).toMatchObject({ thread: 'page-justme-1', said: 's3', status: 'done', generated: true });
+    expect(calls[1].context).toBe(JUST_ME_CONTEXT);
+    expect(calls[1].history).toEqual([]);
+    expect((await as(request(server).post('/api/user-groups/my-maia/ask')).send({ text: 'x', thread: 'page-guest-01' })).status).toBe(404);
+    expect((await as(request(server).post('/api/user-groups/my-maia/ask')).send({ text: 'x', thread: 'page-nobody-1' })).status).toBe(404);
+    expect((await as(request(server).post('/api/user-groups/my-maia/ask')).send({ text: 'x', thread: 'bad thread!' })).status).toBe(400);
+    const cleared = await as(request(server).delete('/api/user-groups/my-maia'));
+    expect(cleared.body.entries.map((e) => [e.question, e.thread])).toEqual([['What was my last A1c?', 'page-justme-1']]);
+    expect(cloudant.docs.has(myMaiaIdFor('robin42'))).toBe(true);
   });
 
   it('refuses another account, no session, and empty or long words', async () => {

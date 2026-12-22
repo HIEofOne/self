@@ -2,10 +2,11 @@
  * Me and my MAIA (Documentation/Phone_First_Setup.md §6.9): the routes of the patient's own conversation with their twin, the first page of their phone, under their own policy and with no request (spec §3.2.4).
  *
  *   GET    /api/user-groups/my-maia             the exchanges, and whether the twin is answering
- *   POST   /api/user-groups/my-maia/ask         { text } one exchange: the records, or an answer written by AI
+ *   POST   /api/user-groups/my-maia/ask         { text, thread?, said? } one exchange: the records, or an answer written by AI;
+ *                                                on a Just me page (`thread`, Phone_First_Setup.md §6.10), said there or not
  *   POST   /api/user-groups/my-maia/topic       a new topic: the private AI forgets what came before
  *   DELETE /api/user-groups/my-maia/:entryId    one exchange, or a topic line
- *   DELETE /api/user-groups/my-maia             the whole conversation
+ *   DELETE /api/user-groups/my-maia             the whole conversation (Just me pages keep theirs)
  *
  * Personal AS edition only. Only the patient's own session reads or changes
  * it; it never reaches a physician's phone, a request or a doctor's record.
@@ -13,9 +14,11 @@
 import { getEdition, isGroupOnlyHost } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { GNAP_DB } from '../gnap/store.js';
+import { isThreadId } from '../gnap/grants.js';
+import { loadEncounter } from '../gnap/encounters.js';
 import { publishChange, MY_MAIA_EVENT } from '../gnap/events.js';
 import {
-  ANSWER_TIMEOUT_MS, MAX_QUESTION, MY_MAIA_CONTEXT, myMaiaIdFor, loadMyMaia, changeMyMaia, busy, addQuestion, settle, addTopic, removeEntry, historyOf, myMaiaView
+  ANSWER_TIMEOUT_MS, MAX_QUESTION, MY_MAIA_CONTEXT, JUST_ME_CONTEXT, myMaiaIdFor, loadMyMaia, changeMyMaia, busy, addQuestion, settle, addTopic, removeEntry, clearOwn, historyOf, myMaiaView
 } from '../gnap/my-maia.js';
 
 const USERS_DB = 'maia_users';
@@ -59,19 +62,24 @@ export function setupMyMaiaRoutes(app, { cloudant, auditLog = null, gnapHooks = 
     if (!userId) return;
     const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
     if (!text || text.length > MAX_QUESTION) return res.status(400).json({ success: false, error: `A question is 1 to ${MAX_QUESTION} characters` });
+    // On a Just me page: only one of the patient's own, with no guest.
+    const thread = req.body?.thread == null ? null : String(req.body.thread);
+    const said = typeof req.body?.said === 'string' && /^s\d{1,6}$/.test(req.body.said) ? req.body.said : null;
+    if (thread !== null && !isThreadId(thread)) return res.status(400).json({ success: false, error: 'INVALID_REQUEST' });
     try {
+      if (thread && !(await loadEncounter(cloudant, userId, thread))?.solo) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
       const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
       if (!userDoc) return res.status(404).json({ success: false, error: 'User not found' });
       let history = [];
       const { doc, out: entry } = await changeMyMaia(cloudant, userId, (d) => {
         if (busy(d, now())) return { refused: 'BUSY' };
-        history = historyOf(d);
-        return addQuestion(d, text, now());
+        history = historyOf(d, thread);
+        return addQuestion(d, text, now(), { thread, said });
       }, now());
       // A refused change leaves the document as it was, and says why.
       if (!doc || !entry?.id) return res.status(409).json({ success: false, error: entry?.refused || 'BUSY' });
       const result = typeof gnapHooks.patientAsk === 'function'
-        ? await answerWithin(Promise.resolve().then(() => gnapHooks.patientAsk({ userDoc, text, history, context: MY_MAIA_CONTEXT })), answerTimeoutMs)
+        ? await answerWithin(Promise.resolve().then(() => gnapHooks.patientAsk({ userDoc, text, history, context: thread ? JUST_ME_CONTEXT : MY_MAIA_CONTEXT })), answerTimeoutMs)
         : { ok: false, error: 'NO_ANSWERS' };
       // patientAsk logged it, as asking the twin in a visit is (gnap_patient_asked, without the words).
       const { out: settled } = await changeMyMaia(cloudant, userId, (d) => settle(d, entry.id, result, now()), now());
@@ -106,7 +114,10 @@ export function setupMyMaiaRoutes(app, { cloudant, auditLog = null, gnapHooks = 
     const userId = patientOf(req, res, next);
     if (!userId) return;
     try {
-      if (await loadMyMaia(cloudant, userId)) {
+      const doc = await loadMyMaia(cloudant, userId);
+      // What was asked on Just me pages stays with them (their own trash deletes it).
+      if (doc && (doc.entries || []).some((e) => e.thread)) await changeMyMaia(cloudant, userId, clearOwn, now());
+      else if (doc) {
         await cloudant.deleteDocument(GNAP_DB, myMaiaIdFor(userId));
         publishChange(userId, { id: MY_MAIA_EVENT }); // a deletion is not a save, so the phones are told here
       }

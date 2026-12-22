@@ -36,6 +36,10 @@ export const MIN_DRAFT_WORDS = 3;
 export const WAKE_MS = 20 * 1000;
 /** A phone that took a statement to send has this long before another phone may (spec §4.4: one request per statement). */
 export const CLAIM_MS = 60 * 1000;
+/** The name a phone gives someone else who spoke (Phone_First_Setup.md §6.10): at most this long. */
+export const MAX_NAME = 60;
+/** A name for "someone else", tidied; empty when there is none. */
+export const otherName = (v) => String(typeof v === 'string' ? v : '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
 
 const hashOf = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 32);
 export const encounterIdFor = (userId, thread) => `enc_${hashOf(`${userId}\n${thread}`)}`;
@@ -87,10 +91,12 @@ export function putToMaia(statements, s) {
   return false;
 }
 
-export function newEncounter({ userId, thread, subject = null, physicianName = '', now = Date.now() }) {
+export function newEncounter({ userId, thread, subject = null, physicianName = '', solo = false, now = Date.now() }) {
   return {
     _id: encounterIdFor(userId, thread), type: 'gnap_encounter', userId, thread,
     subject: subject || null, physicianName: String(physicianName || '').slice(0, 120),
+    // Just me (Phone_First_Setup.md §6.10): the patient with someone who isn't on MAIA; no guest, nothing drafted for one.
+    ...(solo ? { solo: true } : {}),
     createdAt: iso(now), updatedAt: iso(now), seq: 0,
     listening: null, voices: {}, sessions: [], statements: []
   };
@@ -117,6 +123,7 @@ export function startListening(enc, { by, session, now = Date.now(), takeOver = 
   enc.listening = { by, session, since: iso(now), beat: iso(now) };
   // Labels belong to one session: an earlier one's are forgotten.
   enc.voices = { [session]: {} };
+  delete enc.voiceNames;
   enc.updatedAt = iso(now);
   return { ok: true };
 }
@@ -135,6 +142,7 @@ export function beat(enc, { session, now = Date.now() }) {
  */
 export function stopListening(enc, { session, now = Date.now(), own = false }) {
   if (enc.voices) delete enc.voices[session];
+  if (enc.voiceNames) delete enc.voiceNames[session];
   if (own && enc.listening?.session === session) enc.last = { session, by: enc.listening.by, at: iso(now) };
   if (enc.listening?.session === session) enc.listening = null;
   enc.updatedAt = iso(now);
@@ -148,8 +156,9 @@ export function addStatements(enc, items, { session, now = Date.now() }) {
   if (!l || l.session !== session) return { error: 'NOT_LISTENING' };
   if (!Array.isArray(items) || !items.length || items.length > MAX_ITEMS) return { error: 'INVALID_REQUEST' };
   const named = { ...(enc.voices?.[session] || {}) };
+  const names = { ...(enc.voiceNames?.[session] || {}) };
   // The names are forgotten once listening stopped; its last words take the name their voice's statements kept.
-  if (late) for (const s of enc.statements || []) if (s.session === session && s.voice && s.speaker) named[s.voice] = s.speaker;
+  if (late) for (const s of enc.statements || []) if (s.session === session && s.voice && s.speaker) { named[s.voice] = s.speaker; names[s.voice] = s.name || ''; }
   const added = [];
   for (const it of items) {
     const text = spellMaia(String(it?.text || '').replace(/\s+/g, ' ').trim()).slice(0, MAX_TEXT);
@@ -162,6 +171,7 @@ export function addStatements(enc, items, { session, now = Date.now() }) {
       speaker: voice && SPEAKERS.includes(named[voice]) ? named[voice] : null,
       text, suggestion: null, sent: null
     };
+    if (s.speaker === 'other' && names[voice]) s.name = names[voice];
     enc.statements.push(s);
     // A command is never put to MAIA, even with its name first: the phone asks before doing it.
     const command = commandOf(text);
@@ -174,18 +184,34 @@ export function addStatements(enc, items, { session, now = Date.now() }) {
   return { ok: true, added };
 }
 
-/** The listening phone names a voice: its statements in this session, and later ones, are that person's. → the statements changed. */
-export function nameVoice(enc, { session, voice, speaker, now = Date.now() }) {
+/** Who a statement is now: its speaker, and someone else's name when the phone gave one. */
+const relabel = (s, speaker, name) => {
+  s.speaker = speaker;
+  if (name) s.name = name; else delete s.name;
+  // A suggestion belongs to what the physician said.
+  if (speaker !== 'physician' && !s.sent) s.suggestion = null;
+};
+/** Remember a voice's speaker (and name) while its session listens. */
+const rememberVoice = (enc, session, voice, speaker, name) => {
+  enc.voices = { ...(enc.voices || {}), [session]: { ...(enc.voices?.[session] || {}), [voice]: speaker } };
+  const names = { ...(enc.voiceNames?.[session] || {}) };
+  if (name) names[voice] = name; else delete names[voice];
+  enc.voiceNames = { ...(enc.voiceNames || {}), [session]: names };
+};
+
+/**
+ * The listening phone names a voice: its statements in this session, and
+ * later ones, are that person's. Someone else may be given a name, which
+ * relabels what they said. → the statements changed.
+ */
+export function nameVoice(enc, { session, voice, speaker, name = '', now = Date.now() }) {
   const v = voiceOf(voice);
   if (!v || !SPEAKERS.includes(speaker)) return { error: 'INVALID_REQUEST' };
   if (!enc.listening || enc.listening.session !== session) return { error: 'NOT_LISTENING' };
-  enc.voices = { ...(enc.voices || {}), [session]: { ...(enc.voices?.[session] || {}), [v]: speaker } };
-  const changed = (enc.statements || []).filter((s) => s.session === session && s.voice === v && s.speaker !== speaker);
-  for (const s of changed) {
-    s.speaker = speaker;
-    // A suggestion belongs to what the physician said.
-    if (speaker !== 'physician' && !s.sent) s.suggestion = null;
-  }
+  const label = speaker === 'other' ? otherName(name) : '';
+  rememberVoice(enc, session, v, speaker, label);
+  const changed = (enc.statements || []).filter((s) => s.session === session && s.voice === v && (s.speaker !== speaker || (s.name || '') !== label));
+  for (const s of changed) relabel(s, speaker, label);
   enc.updatedAt = iso(now);
   return { ok: true, changed };
 }
@@ -196,21 +222,17 @@ export function nameVoice(enc, { session, voice, speaker, now = Date.now() }) {
  * session, and what it says later while that session listens. One with no
  * voice is named alone. → the statements changed.
  */
-export function nameStatement(enc, { id, speaker, now = Date.now() }) {
+export function nameStatement(enc, { id, speaker, name = '', now = Date.now() }) {
   if (!isStatementId(id) || !SPEAKERS.includes(speaker)) return { error: 'INVALID_REQUEST' };
   const s = (enc.statements || []).find((x) => x.id === id);
   if (!s) return { error: 'NOT_FOUND' };
+  const label = speaker === 'other' ? otherName(name) : '';
   const whole = !!(s.voice && s.session);
   const changed = whole
-    ? (enc.statements || []).filter((x) => x.session === s.session && x.voice === s.voice && (x === s || x.speaker !== speaker))
+    ? (enc.statements || []).filter((x) => x.session === s.session && x.voice === s.voice && (x === s || x.speaker !== speaker || (x.name || '') !== label))
     : [s];
-  if (whole && enc.listening?.session === s.session) {
-    enc.voices = { ...(enc.voices || {}), [s.session]: { ...(enc.voices?.[s.session] || {}), [s.voice]: speaker } };
-  }
-  for (const x of changed) {
-    x.speaker = speaker;
-    if (speaker !== 'physician' && !x.sent) x.suggestion = null;
-  }
+  if (whole && enc.listening?.session === s.session) rememberVoice(enc, s.session, s.voice, speaker, label);
+  for (const x of changed) relabel(x, speaker, label);
   enc.updatedAt = iso(now);
   return { ok: true, changed };
 }
@@ -295,8 +317,10 @@ export function encounterView(enc, { side, now = Date.now() }) {
     thread: enc.thread, physicianName: enc.physicianName || '', createdAt: enc.createdAt, updatedAt: enc.updatedAt,
     listening: l ? { by: l.by, since: l.since } : null,
     ...(enc.visitAt ? { visitAt: enc.visitAt } : {}),
+    ...(enc.solo ? { solo: true } : {}),
     statements: (enc.statements || []).map((s) => ({
       id: s.id, at: s.at, by: s.by, speaker: s.speaker, voice: s.voice, text: s.text,
+      ...(s.speaker === 'other' && s.name ? { name: s.name } : {}),
       ...naming(s),
       ...(s.toMaia ? { toMaia: true } : {}),
       ...(s.command ? { command: s.command } : {}),

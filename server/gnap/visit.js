@@ -70,7 +70,7 @@ export async function openVisit(cloudant, { userId, thread, subject = null, invi
     if (!d.subject && subject) d.subject = subject;
     if (!d.physicianName && physicianName) d.physicianName = String(physicianName).slice(0, 120);
     return true;
-  }, { create: () => newEncounter({ userId, thread, subject, physicianName, now }) });
+  }, { create: () => newEncounter({ userId, thread, subject, physicianName, solo: how === 'just-me', now }) });
   const visit = await saveVisit(cloudant, userId, {
     thread, subject, invitation: invitation || (same ? before.invitation : null), physicianName: String(physicianName || '').slice(0, 120),
     how: same ? before.how : how, anything: same ? !!before.anything : !!anything,
@@ -121,9 +121,13 @@ export async function movePage(cloudant, visit, thread, now = Date.now()) {
   const { doc, out } = await changeEncounter(cloudant, userId, thread, (d) => {
     if (d.subject !== visit.subject) return { error: 'NOT_FOUND' };
     d.visitAt = iso(now);
-    if (carried) { d.listening = { ...carried }; d.voices = { [carried.session]: { ...(old.voices?.[carried.session] || {}) } }; }
+    if (carried) {
+      d.listening = { ...carried };
+      d.voices = { [carried.session]: { ...(old.voices?.[carried.session] || {}) } };
+      d.voiceNames = { [carried.session]: { ...(old.voiceNames?.[carried.session] || {}) } };
+    }
     return true;
-  }, { create: () => newEncounter({ userId, thread, subject: visit.subject, physicianName: visit.physicianName, now }) });
+  }, { create: () => newEncounter({ userId, thread, subject: visit.subject, physicianName: visit.physicianName, solo: visit.how === 'just-me', now }) });
   if (!doc || out?.error) return false;
   await haltListening(cloudant, userId, visit.thread, now);
   let moved = false;
