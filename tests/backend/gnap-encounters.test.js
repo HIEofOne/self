@@ -16,7 +16,7 @@ import setupEncounterRoutes from '../../server/routes/encounters.js';
 import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE_V2 } from '../../server/gnap/grants.js';
 import {
-  newEncounter, startListening, stopListening, beat, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion,
+  newEncounter, startListening, stopListening, beat, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion, MAX_NAME,
   encounterView, listeningOf, encounterIdFor, claimStatement, markSent, LISTEN_STALE_MS, SESSIONS_PER_DAY, WAKE_MS, CLAIM_MS,
   commandOf, stopByCommand
 } from '../../server/gnap/encounters.js';
@@ -74,6 +74,33 @@ describe('a conversation\'s statements', () => {
     startListening(e, { by: 'physician', session: 'sess-dddd4', now: T0 + 3 });
     expect(addStatements(e, [{ text: 'Let us look at the labs.', voice: 'A' }], { session: 'sess-dddd4', now: T0 + 4 }).added[0].speaker).toBeNull();
     expect(e.statements.find((s) => s.id === 's1').speaker).toBe('physician');
+  });
+
+  it('give someone else a name: what they said is relabelled, and what they say next takes it', () => {
+    const e = enc();
+    const session = 'sess-aaaa1';
+    startListening(e, { by: 'patient', session, now: T0 });
+    addStatements(e, [{ text: 'Can you hear me?', voice: 'A' }, { text: 'Yes.', voice: 'B' }, { text: 'Good, let us start.', voice: 'A' }], { session, now: T0 + 1 });
+    // Named from one bubble, with a name (tidied, and no longer than MAX_NAME): the whole voice.
+    const named = nameStatement(e, { id: 's1', speaker: 'other', name: '  Nurse   Ana  ', now: T0 + 2 });
+    expect(named.changed.map((s) => s.id)).toEqual(['s1', 's3']);
+    expect(e.statements.map((s) => [s.id, s.speaker, s.name ?? null])).toEqual([['s1', 'other', 'Nurse Ana'], ['s2', null, null], ['s3', 'other', 'Nurse Ana']]);
+    expect(addStatements(e, [{ text: 'Your labs came back.', voice: 'A' }], { session, now: T0 + 3 }).added[0]).toMatchObject({ speaker: 'other', name: 'Nurse Ana' });
+    expect(encounterView(e, { side: 'patient', now: T0 + 4 }).statements[0].name).toBe('Nurse Ana');
+    // Renamed: every one of that voice's statements changes; a name only goes with someone else.
+    expect(nameVoice(e, { session, voice: 'A', speaker: 'other', name: 'x'.repeat(MAX_NAME + 20), now: T0 + 5 }).changed.map((s) => s.id)).toEqual(['s1', 's3', 's4']);
+    expect(e.statements[0].name).toHaveLength(MAX_NAME);
+    nameStatement(e, { id: 's2', speaker: 'patient', name: 'Ignored', now: T0 + 6 });
+    expect(e.statements[1].name).toBeUndefined();
+    // Named the patient after all: the name goes, and nothing changes when it is named the same again.
+    expect(nameVoice(e, { session, voice: 'A', speaker: 'patient', now: T0 + 7 }).changed).toHaveLength(3);
+    expect(e.statements.some((s) => s.name)).toBe(false);
+    expect(nameVoice(e, { session, voice: 'A', speaker: 'patient', now: T0 + 8 }).changed).toHaveLength(0);
+    // A name is forgotten with its session, as the speaker is; the statements keep theirs.
+    nameVoice(e, { session, voice: 'B', speaker: 'other', name: 'Dr. Kim Ito', now: T0 + 9 });
+    stopListening(e, { session, own: true, now: T0 + 10 });
+    expect(e.voiceNames).toEqual({});
+    expect(addStatements(e, [{ text: 'Bye now.', voice: 'B' }], { session, now: T0 + 11 }).added[0]).toMatchObject({ speaker: 'other', name: 'Dr. Kim Ito' });
   });
 
   it('suggest a request only from the physician\'s words, shown only on the physician\'s phone', () => {
@@ -699,6 +726,43 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
         const d = await asPatient(request(server).delete(`/api/user-groups/requests/conversations/${thread}?userId=pat01`));
         expect(d.body).toMatchObject({ success: true, said: true });
         expect(await visit()).toBeNull();
+      });
+
+      it('is just the patient\'s with Just me: no guest, listening there by choice, nothing on a guest\'s phone (Phone_First_Setup.md §6.10)', async () => {
+        await joins('ruiz', 'Dr. Ana Ruiz');
+        const before = (await visit()).thread;
+        const SOLO = 'just-me-page-01';
+        // Not a guest's, not a conversation that has one, and it works with listening off.
+        expect((await theirs('ruiz', SOLO, 'just-me')).status).toBe(404);
+        expect((await step(before, 'just-me')).body.error).toBe('NOT_NEW');
+        expect((await step(SOLO, 'just-me')).body).toEqual({ success: true, thread: SOLO });
+        expect(await visit()).toMatchObject({ thread: SOLO, physicianName: '', how: 'just-me', listening: 'off' });
+        expect((await list()).encounters.find((e) => e.thread === SOLO)).toMatchObject({ solo: true, statements: [] });
+        // It takes the place of the guest's visit, and their phone never sees it.
+        expect(await theirVisit('ruiz')).toBeNull();
+        expect((await theirList('ruiz')).encounters.map((e) => e.thread)).not.toContain(SOLO);
+        // Listening there: the patient and someone else, who may be named; nothing is drafted. Never from a guest's phone.
+        await turnOn();
+        expect((await theirs('ruiz', SOLO, 'listen')).status).toBe(404);
+        const { session } = await listens();
+        await step(SOLO, 'said', { session, items: [{ text: 'Thanks for calling back.', voice: 'A' }, { text: 'What was my last A1c?', voice: 'B' }, { text: 'It came back fine.', voice: 'A' }] });
+        expect((await step(SOLO, 'voice', { statement: 's1', speaker: 'other', name: 'Dr. Kim Ito' })).body.success).toBe(true);
+        await step(SOLO, 'voice', { session, voice: 'B', speaker: 'patient' });
+        await routes.settled();
+        expect(drafted).toEqual([]);
+        expect((await list()).encounters.find((e) => e.thread === SOLO).statements.map((x) => [x.speaker, x.name || null]))
+          .toEqual([['other', 'Dr. Kim Ito'], ['patient', null], ['other', 'Dr. Kim Ito']]);
+        // New conversation (said, or +): the fresh page is Just me too, and the names go along.
+        expect((await step(SOLO, 'page', { to: 'just-me-page-02' })).body.success).toBe(true);
+        expect(await visit()).toMatchObject({ thread: 'just-me-page-02', how: 'just-me', listening: 'on' });
+        await step(SOLO, 'said', { session, items: [{ text: 'One more thing.', voice: 'A' }] });
+        expect((await list()).encounters.find((e) => e.thread === 'just-me-page-02')).toMatchObject({ solo: true, statements: [{ speaker: 'other', name: 'Dr. Kim Ito' }] });
+        // Again: a fresh page; and the patient ends it, or deletes it.
+        expect((await step(SOLO, 'just-me')).body.success).toBe(true);
+        expect((await step(SOLO, 'end')).body.success).toBe(true);
+        expect(await visit()).toBeNull();
+        const d = await asPatient(request(server).delete(`/api/user-groups/requests/conversations/${SOLO}?userId=pat01`));
+        expect(d.body).toMatchObject({ success: true, said: true });
       });
 
       it('can\'t be taken to another conversation by a guest who isn\'t in it', async () => {

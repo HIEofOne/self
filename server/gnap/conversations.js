@@ -10,11 +10,14 @@
  * It isn't deleted while a request in it waits for the patient to decide:
  * they answer or decline that first. The patient's folder log keeps its
  * record of what was asked and shared, as when the server prunes old rows.
+ * A Just me page also takes what the patient asked their twin on it
+ * (gnap/my-maia.js).
  */
 import { stopSharing, updateDoc } from './store.js';
 import { deleteEncounter } from './encounters.js';
 import { endVisit } from './visit.js';
 import { publishChange } from './events.js';
+import { changeMyMaia, loadMyMaia, removePage } from './my-maia.js';
 
 const AS_REQUESTS_DB = 'maia_as_requests';
 const ROW_PREFIX = 'asreq_gnap_';
@@ -39,7 +42,9 @@ export async function deleteConversation(cloudant, userId, convId, { at = new Da
   // The visit going on in it is over.
   await endVisit(cloudant, userId, { thread: convId, by: 'patient' }, Date.parse(at)).catch(() => null);
   const said = await deleteEncounter(cloudant, userId, convId).catch(() => null);
-  if (!inIt.length && !carrying.length && !said) return { ok: false, error: 'NOT_FOUND' };
+  const asked = (await loadMyMaia(cloudant, userId).catch(() => null))?.entries?.some((e) => e.thread === convId)
+    ? (await changeMyMaia(cloudant, userId, (d) => removePage(d, convId)).catch(() => ({ out: 0 }))).out || 0 : 0;
+  if (!inIt.length && !carrying.length && !said && !asked) return { ok: false, error: 'NOT_FOUND' };
 
   // Its requests: what they still share stops, then they go.
   for (const r of inIt) {
@@ -66,5 +71,5 @@ export async function deleteConversation(cloudant, userId, convId, { at = new Da
     }
   }
   if (said) publishChange(userId, { id: `encounter:${convId}`, subject: said.subject || null });
-  return { ok: true, rows: inIt.length, entries, said: !!said };
+  return { ok: true, rows: inIt.length, entries: entries + asked, said: !!said };
 }

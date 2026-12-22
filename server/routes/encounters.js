@@ -2,7 +2,7 @@
  * Listening in an encounter (Documentation/Blinded_Notary_Spec.md §4.4): the patient's phone or their invited physician's phone streams the room's audio to the speech service with a token from here, sends back each finished statement, and has each voice named once; what the physician says is drafted into a request they can send with one tap.
  *
  *   GET    /api/user-groups/encounters                        the patient's phone (and the Mobile Preview's two)
- *   POST   /api/user-groups/encounters/:thread/:op            listen | beat | said | voice | stop | claim | page | end
+ *   POST   /api/user-groups/encounters/:thread/:op            listen | beat | said | voice | stop | claim | page | end | just-me
  *   DELETE /api/user-groups/encounters/:thread                the patient deletes what was said
  *   GET    /gnap/clinician/patients/:asId/encounters          the invited physician's phone: their own conversations only
  *   POST   /gnap/clinician/patients/:asId/encounters/:thread/:op
@@ -34,9 +34,9 @@ const USERS_DB = 'maia_users';
 const AS_REQUESTS_DB = 'maia_as_requests';
 export const FEATURE = 'encounter-listening';
 const iso = (ms) => new Date(ms).toISOString();
-const OPS = new Set(['listen', 'beat', 'said', 'voice', 'stop', 'claim', 'page', 'end']);
+const OPS = new Set(['listen', 'beat', 'said', 'voice', 'stop', 'claim', 'page', 'end', 'just-me']);
 /** What works without the listening feature: ending things, and the visit itself. */
-const ALWAYS = new Set(['stop', 'claim', 'page', 'end']);
+const ALWAYS = new Set(['stop', 'claim', 'page', 'end', 'just-me']);
 /** A browser's own name for itself, so the one that was listening goes on (src/speech/visitListening.ts). */
 const deviceOf = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : null);
 
@@ -90,6 +90,15 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
     if (op === 'end') {
       if (side !== 'patient') return fail(res, 404, 'NOT_FOUND');
       return res.json({ success: await endVisit(cloudant, userId, { thread, by: 'patient' }, now) });
+    }
+    // Just me (Phone_First_Setup.md §6.10): a visit with no guest, on a fresh page, for a conversation with someone who isn't on MAIA.
+    // It takes the place of the visit going on, as the next guest's would. (Listening there is still the patient's choice.)
+    if (op === 'just-me') {
+      if (side !== 'patient') return fail(res, 404, 'NOT_FOUND');
+      if (existing && !existing.solo) return fail(res, 409, 'NOT_NEW');
+      await changeEncounter(cloudant, userId, thread, (d) => { d.solo = true; return true; }, { create: () => newEncounter({ userId, thread, solo: true, now }) });
+      await openVisit(cloudant, { userId, thread, subject: null, physicianName: '', how: 'just-me' }, now);
+      return res.json({ success: true, thread });
     }
     // "New conversation" in a visit, from either phone: both go to the fresh page, and listening goes on there.
     if (op === 'page') {
@@ -150,8 +159,9 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
       // claim: a phone takes its own person's statement put to MAIA, to send or ask it once (any of their phones, not only the listening one)
       if (op === 'claim') return claimStatement(d, { id: String(body.statement || ''), by: body.by, side, now });
       // voice: one of a voice's statements names the whole voice, from either phone (or, from the listening phone, the voice itself)
-      return body.statement ? nameStatement(d, { id: String(body.statement), speaker: body.speaker, now })
-        : nameVoice(d, { session, voice: body.voice, speaker: body.speaker, now });
+      // (Someone else may be given a name: what they said is relabelled.)
+      return body.statement ? nameStatement(d, { id: String(body.statement), speaker: body.speaker, name: body.name, now })
+        : nameVoice(d, { session, voice: body.voice, speaker: body.speaker, name: body.name, now });
     });
     if (out?.error === 'NOT_LISTENING') return fail(res, 409, out.error, { elsewhere: !!listeningOf(existing, now), wanted: visit?.thread === thread && listeningState(visit, existing, now) === 'paused' });
     if (out?.error === 'NOT_FOUND') return fail(res, 404, out.error);
@@ -209,7 +219,7 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
       const who = {
         mayUse: () => true,
         create: async (thread, visit) => {
-          if (visit?.thread === thread) return newEncounter({ userId, thread, subject: visit.subject, physicianName: visit.physicianName, now: clock() });
+          if (visit?.thread === thread) return newEncounter({ userId, thread, subject: visit.subject, physicianName: visit.physicianName, solo: visit.how === 'just-me', now: clock() });
           const rowId = String(req.body?.row || '');
           const row = rowId.startsWith('asreq_') ? await cloudant.getDocument(AS_REQUESTS_DB, rowId).catch(() => null) : null;
           const mine = row && row.type === 'as_request' && row.userId === userId ? row : null;

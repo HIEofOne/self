@@ -19,7 +19,7 @@
         <template v-else-if="stage === 'list'">
           <div class="cp__row">
             <h1 class="cp__title">Your patients</h1>
-            <q-btn flat dense no-caps color="primary" label="Sign out" @click="signOut" />
+            <q-btn flat dense no-caps color="primary" label="Sign out" @click="askSignOut" />
           </div>
           <p class="cp__muted">Signed in as {{ me.name }}.</p>
           <div v-if="!me.patients.length && !stoppedBy.length" class="cp__text">No patient has invited you yet.</div>
@@ -64,9 +64,24 @@
           </template>
           <div class="cp__row cp__row--end">
             <q-btn v-if="me.patients.length" flat no-caps color="primary" label="Your patients" href="/c?list" />
-            <q-btn flat no-caps color="primary" label="Sign out" @click="signOut" />
+            <q-btn flat no-caps color="primary" label="Sign out" @click="askSignOut" />
           </div>
         </template>
+
+        <!-- Signing out with no passkey: offered one first (Phone_First_Setup.md §6.10) -->
+        <div v-if="leaving && (stage === 'list' || stage === 'gone')" class="cp__leave" role="alertdialog" aria-label="Sign out?">
+          <template v-if="me.hasPasskey">
+            <p class="cp__text">Passkey saved. Sign in with it to come back, on this phone or another.</p>
+          </template>
+          <template v-else>
+            <p class="cp__text">You haven't saved a passkey. Without one, you won't see what your patients write after you leave, and you may need a new invitation to come back.</p>
+            <q-btn unelevated no-caps color="primary" label="Save a passkey" :loading="saving" @click="savePasskey" />
+          </template>
+          <div class="cp__row cp__row--end">
+            <q-btn flat no-caps color="primary" label="Not now" @click="leaving = false" />
+            <q-btn flat no-caps color="primary" :label="me.hasPasskey ? 'Sign out' : 'Sign out anyway'" @click="signOut" />
+          </div>
+        </div>
 
         <div v-if="error" class="cp__error">{{ error }}</div>
       </div>
@@ -91,6 +106,7 @@
 import { computed, ref, onMounted, onUnmounted } from 'vue';
 import { startAuthentication } from '@simplewebauthn/browser';
 import MobilePreview from './MobilePreview.vue';
+import { saveClinicianPasskey } from '../utils/clinicianPasskey';
 import { bindInvitedDevice, claimLetInDevice, loadInstance } from '../gnap/client';
 import { noteGuestSignedOut } from '../composables/useVisitScreens';
 
@@ -98,7 +114,7 @@ type Stage = 'loading' | 'signin' | 'list' | 'patient' | 'gone';
 interface Restart { askedAt: string; answer: 'yes' | 'no' | null; answeredAt: string | null }
 /** A patient who stopped them: when, whether they also took them off their list, and their ask to restart. */
 interface Stopped { asId: string; patientName: string; stoppedAt: string; removed: boolean; restart?: Restart }
-interface Me { signedIn: boolean; name?: string; patients: { asId: string; patientName: string; since: string; visit?: boolean }[]; past: Stopped[] }
+interface Me { signedIn: boolean; name?: string; hasPasskey?: boolean; patients: { asId: string; patientName: string; since: string; visit?: boolean }[]; past: Stopped[] }
 
 const asId = (window.location.pathname.match(/^\/c\/([0-9a-f]{32})\/?$/) || [])[1] || '';
 const stage = ref<Stage>('loading');
@@ -118,7 +134,7 @@ const post = async (url: string, body: unknown = {}) => {
 };
 const loadMe = async () => {
   const d = await fetch('/gnap/clinician/me', { credentials: 'include', cache: 'no-store' }).then((r) => r.json()).catch(() => ({ signedIn: false }));
-  me.value = { signedIn: !!d.signedIn, name: d.name, patients: Array.isArray(d.patients) ? d.patients : [], past: Array.isArray(d.past) ? d.past : [] };
+  me.value = { signedIn: !!d.signedIn, name: d.name, hasPasskey: !!d.hasPasskey, patients: Array.isArray(d.patients) ? d.patients : [], past: Array.isArray(d.past) ? d.past : [] };
 };
 /** This patient stopped them; their ask to restart, and when they may ask again after a "Not now" (as the server allows). */
 const stopped = computed(() => (asId ? me.value.past.find((p) => p.asId === asId) || null : null));
@@ -203,7 +219,22 @@ const login = async () => {
     error.value = n === 'NotAllowedError' || n === 'AbortError' ? 'The passkey was cancelled.' : (e instanceof Error ? e.message : "Signing in didn't work.");
   } finally { busy.value = false; }
 };
+/** Sign out asks first only when they have no passkey: without one, they may not get back in. */
+const leaving = ref(false);
+const saving = ref(false);
+const askSignOut = () => { error.value = ''; if (me.value.signedIn && !me.value.hasPasskey) leaving.value = true; else void signOut(); };
+const savePasskey = async () => {
+  saving.value = true;
+  error.value = '';
+  try {
+    await saveClinicianPasskey();
+    me.value = { ...me.value, hasPasskey: true };
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "The passkey couldn't be saved. Try again.";
+  } finally { saving.value = false; }
+};
 const signOut = async () => {
+  leaving.value = false;
   noteGuestSignedOut();
   await post('/gnap/clinician/logout').catch(() => null);
   me.value = { signedIn: false, patients: [], past: [] };
@@ -226,6 +257,7 @@ onUnmounted(() => {
 
 <style scoped>
 .cp { min-height: 100dvh; background: #eef2f7; }
+.cp__leave { margin-top: 16px; padding-top: 12px; border-top: 1px solid #e0e3ea; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .cp__center { display: flex; justify-content: center; padding: 48px; }
 .cp__page { display: flex; justify-content: center; padding: max(24px, env(safe-area-inset-top)) 16px 24px; }
 .cp__card { width: 100%; max-width: 440px; background: #fff; border-radius: 16px; padding: 22px 20px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06); display: flex; flex-direction: column; gap: 12px; }

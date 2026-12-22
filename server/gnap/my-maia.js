@@ -7,6 +7,11 @@
  * patient's other devices see it, and a phone that was locked meanwhile finds
  * the answer when it comes back. A topic is a line across the conversation:
  * the private AI no longer sees what came before it.
+ *
+ * An exchange may belong to a Just me page instead (`thread`, §6.10): asked
+ * during the patient's conversation with someone who isn't on MAIA, it shows
+ * on that page, the private AI sees only that page's earlier exchanges, and
+ * it goes when that page is deleted. Topics are for the patient's own page.
  */
 import { GNAP_DB, getDoc, updateDoc } from './store.js';
 
@@ -24,6 +29,12 @@ export const myMaiaIdFor = (userId) => `my_maia_${userId}`;
 /** What the private AI is told about where it is asked. */
 export const MY_MAIA_CONTEXT = 'The patient is asking you this on their phone, in their own conversation with you. Nobody else sees it.'
   + ' Leave the patient\'s sharing rules, requests and MAIA settings out of your answer unless the patient asks about them.';
+/** …and on a Just me page, during a conversation with someone who isn't on MAIA. */
+export const JUST_ME_CONTEXT = 'The patient is asking you this on their phone during a conversation with someone who is not on MAIA: in person, on a phone call or a video call.'
+  + ' Only the patient sees your answer; they decide what to say. Keep it short enough to read during the conversation.'
+  + ' Leave the patient\'s sharing rules, requests and MAIA settings out of your answer unless the patient asks about them.';
+/** Which page an exchange is on: a Just me page's thread, or the patient's own (null). */
+export const pageOf = (e) => (e && typeof e.thread === 'string' && e.thread ? e.thread : null);
 
 export async function loadMyMaia(cloudant, userId) {
   const d = await getDoc(cloudant, myMaiaIdFor(userId));
@@ -69,13 +80,28 @@ const isPending = (e, now) => e.kind === 'ask' && e.status === 'pending' && now 
 /** Is the twin still answering something here? */
 export const busy = (doc, now = Date.now()) => (doc?.entries || []).some((e) => isPending(e, now));
 
-/** Topics left with nothing before them, or two in a row, say nothing. */
-const tidy = (entries) => entries.filter((e, i) => e.kind !== 'topic' || (i > 0 && entries[i - 1].kind !== 'topic'));
+/** Topics left with nothing before them, or two in a row, say nothing (on the patient's own page; a Just me page has none). */
+const tidy = (entries) => {
+  let before = null;
+  return entries.filter((e) => {
+    if (pageOf(e)) return true;
+    const keep = e.kind !== 'topic' || (!!before && before.kind !== 'topic');
+    if (keep) before = e;
+    return keep;
+  });
+};
 
-/** The patient's words, saved as pending. Keeps the latest MAX_EXCHANGES. → the entry */
-export function addQuestion(doc, question, now = Date.now()) {
+/**
+ * The patient's words, saved as pending, on their own page or a Just me
+ * page (`thread`); `said`: the statement they said it in. Keeps the latest
+ * MAX_EXCHANGES. → the entry
+ */
+export function addQuestion(doc, question, now = Date.now(), { thread = null, said = null } = {}) {
   doc.seq = (doc.seq || 0) + 1;
-  const entry = { id: `x${doc.seq}`, kind: 'ask', at: new Date(now).toISOString(), question, status: 'pending' };
+  const entry = {
+    id: `x${doc.seq}`, kind: 'ask', at: new Date(now).toISOString(), question, status: 'pending',
+    ...(thread ? { thread } : {}), ...(thread && said ? { said } : {})
+  };
   let entries = [...(doc.entries || []), entry];
   const asks = entries.filter((e) => e.kind === 'ask');
   if (asks.length > MAX_EXCHANGES) {
@@ -108,7 +134,8 @@ export function settle(doc, id, result, now = Date.now()) {
 /** A new topic: a line across the conversation. Nothing to do on an empty one, or right after another. */
 export function addTopic(doc, now = Date.now()) {
   const entries = doc.entries || [];
-  if (!entries.length || entries[entries.length - 1].kind === 'topic') return false;
+  const own = entries.filter((e) => !pageOf(e));
+  if (!own.length || own[own.length - 1].kind === 'topic') return false;
   doc.seq = (doc.seq || 0) + 1;
   const entry = { id: `t${doc.seq}`, kind: 'topic', at: new Date(now).toISOString() };
   doc.entries = [...entries, entry];
@@ -122,9 +149,27 @@ export function removeEntry(doc, id) {
   return true;
 }
 
-/** The private AI's view of this topic: its earlier questions and the answers it wrote. */
-export function historyOf(doc) {
-  const entries = doc?.entries || [];
+/** The exchanges of a Just me page go with it. → how many went */
+export function removePage(doc, thread) {
+  const entries = doc.entries || [];
+  const kept = entries.filter((e) => pageOf(e) !== thread);
+  if (kept.length === entries.length) return false;
+  doc.entries = tidy(kept);
+  return entries.length - kept.length;
+}
+
+/** The patient's own page cleared: what is on Just me pages stays with them. → whether anything went */
+export function clearOwn(doc) {
+  const entries = doc.entries || [];
+  const kept = entries.filter((e) => pageOf(e));
+  if (kept.length === entries.length) return false;
+  doc.entries = kept;
+  return true;
+}
+
+/** The private AI's view of this topic (or of this Just me page): its earlier questions and the answers it wrote. */
+export function historyOf(doc, thread = null) {
+  const entries = (doc?.entries || []).filter((e) => pageOf(e) === (thread || null));
   let from = 0;
   entries.forEach((e, i) => { if (e.kind === 'topic') from = i + 1; });
   return entries.slice(from)
