@@ -54,6 +54,7 @@ import { verifyAttestation, bodySha256, COPY_SENDER_PREFIX } from '../gnap/group
 import { sealTo, isX25519PublicJwk } from '../utils/sealed-box.js';
 import { createNotices } from '../gnap/notices.js';
 import { markSpokenRequest } from '../gnap/encounters.js';
+import { THREE_QUESTIONS } from '../gnap/questions.js';
 import { scopeCovers, evaluationOptionsFor, policySentence } from './policies.js';
 
 const USERS_DB = 'maia_users';
@@ -1451,6 +1452,47 @@ export default function setupGnapRoutes(app, {
   };
 
   /**
+   * The three questions to ask (gnap/questions.js, Phone_First_Setup.md
+   * §6.11): the patient's own private AI, asked one fixed question about a
+   * conversation, as a private turn with their whole record. Not drafted
+   * (it is always a question), nothing saved, nobody else told.
+   * → { ok: true, text, model } or { ok: false, error } as patientAsk.
+   */
+  const patientQuestions = async ({ userDoc, context = '' }) => {
+    if (!canAskPrivately()) return { ok: false, error: 'NO_ANSWERS' };
+    try {
+      const r = await privateAsk({ userDoc, question: THREE_QUESTIONS, context, audience: 'patient' });
+      log('gnap_patient_asked', { userId: userDoc.userId, decidedBy: 'owner', outcome: 'allow', action: 'ask', answeredFrom: 'model', model: r.model, purpose: 'three-questions' });
+      return { ok: true, text: r.text, model: r.model };
+    } catch (e) {
+      if (e?.code === 'NO_AGENT') return { ok: false, error: 'NO_AGENT' };
+      console.warn('[gnap] three questions failed:', e?.message || e);
+      return { ok: false, error: 'ANSWER_FAILED' };
+    }
+  };
+
+  /**
+   * Three questions to ask, from a guest's phone (Phone_First_Setup.md
+   * §6.11): asked of the patient's private AI as a whole-record question of
+   * a requester a rule lets ask anything (wholeRecordAnswer), told who asks
+   * and about which conversation, with names replaced unless `form` says
+   * real ones. The route checked the rule (grants.js askAnythingForm).
+   */
+  const guestQuestions = async ({ userDoc, context = '', requester = '', form = 'pseudonymized', subject = null }) => {
+    if (!canAskPrivately()) return { ok: false, error: 'NO_ANSWERS' };
+    try {
+      const r = await privateAsk({ userDoc, question: THREE_QUESTIONS, context, audience: 'requester', requester });
+      const text = form === 'identified' ? r.text : applyPseudonymMapping(releaseMapping(userDoc, r.text), r.text);
+      log('gnap_guest_asked', { userId: userDoc.userId, subject, outcome: 'allow', action: 'ask', answeredFrom: 'model', form, model: r.model, purpose: 'three-questions' });
+      return { ok: true, text, model: r.model };
+    } catch (e) {
+      if (e?.code === 'NO_AGENT') return { ok: false, error: 'NO_AGENT' };
+      console.warn('[gnap] a guest\'s three questions failed:', e?.message || e);
+      return { ok: false, error: 'ANSWER_FAILED' };
+    }
+  };
+
+  /**
    * The patient shares what their twin answered them (patientAsk): the
    * question and the answer go on the request as the patient's own words do
    * (store.js addPatientEntry) and are kept with it, the answer with names
@@ -1621,7 +1663,7 @@ export default function setupGnapRoutes(app, {
 
   // For groups.js: copies of group requests pulled from the relay, and the
   // patient's later decisions on them.
-  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, patientReply, patientAsk, patientShare, letInGrant, notices: tell };
+  return { receiveGroupCopy, answerGroupGrant, retryPendingGroupAnswers, decideDocument, explainRequest, requesterView, patientReply, patientAsk, patientQuestions, guestQuestions, patientShare, letInGrant, notices: tell };
 }
 
 

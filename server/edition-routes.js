@@ -220,6 +220,8 @@ export const ROUTE_FEATURES = Object.freeze({
   'POST /gnap/clinician/patients/:asId/claim': 'gnap',
   'POST /gnap/clinician/patients/:asId/restart': 'gnap',
   'GET /gnap/clinician/patients/:asId/conversations': 'gnap',
+  'POST /gnap/clinician/patients/:asId/questions': 'gnap',
+  'POST /gnap/clinician/patients/:asId/questions/:id/shown': 'gnap',
   'GET /gnap/clinician/patients/:asId/page/:n': 'gnap',
   'GET /gnap/clinician/patients/:asId/events': 'gnap',
   // Listening in an encounter (routes/encounters.js): the patient's feature
@@ -276,6 +278,7 @@ export const ROUTE_FEATURES = Object.freeze({
   'GET /api/user-groups/my-maia': 'requests',
   'POST /api/user-groups/my-maia/ask': 'requests',
   'POST /api/user-groups/my-maia/topic': 'requests',
+  'POST /api/user-groups/my-maia/questions': 'requests',
   'DELETE /api/user-groups/my-maia/:entryId': 'requests',
   'DELETE /api/user-groups/my-maia': 'requests',
   'GET /api/user-groups/requests/:id/requester-view': 'mobile-preview',

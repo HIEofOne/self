@@ -326,6 +326,85 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
     expect((await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'other')).status).toBe(404);
   });
 
+  it('three questions to ask, from their phone: only with the rule to ask anything, told only what their phone shows, in their record once shown, and shown to the patient', async () => {
+    const { phone, instanceId } = await redeemed();
+    await ask(phone, instanceId, { question: 'Any change in her thyroid?' });
+    const row = (await rows())[0];
+    const conv = conversationOf({ _id: row.id });
+    // The patient asked their twin something privately in it: never told to the guest's question.
+    const doc = cloudant.db('maia_as_requests').get(row.id);
+    doc.twinAsks = [{ id: 'a1', at: '2026-12-12T12:00:30Z', question: 'Should I worry about my private matter?', answer: 'Not yet.' }];
+    await cloudant.saveDocument('maia_as_requests', doc);
+    const before = await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'lee');
+    expect(before.body).toMatchObject({ askAnything: true, questions: [] });
+    expect(before.body.pages).not.toContain(2);
+
+    const q = (session, thread = conv) => request(server).post(`/gnap/clinician/patients/${AS_ID}/questions`).set('x-test-session', session).send({ thread });
+    expect((await request(server).post(`/gnap/clinician/patients/${AS_ID}/questions`).send({ thread: conv })).status).toBe(401);
+    expect((await q('lee', 'not-their-conversation')).body.error).toBe('NOT_FOUND');
+    clock += 60 * 1000;
+    const got = await q('lee');
+    expect(got.status).toBe(200);
+    // With real names: the rule the invitation added says so.
+    expect(got.body).toMatchObject({ success: true, thread: conv, text: ANSWER, at: '2026-12-12T12:01:00.000Z' });
+    const input = privatelyAsked.at(-1);
+    expect(input).toMatchObject({ question: 'What are the 3 most important questions to ask?', audience: 'requester', requester: 'Dr. Lee Park' });
+    expect(input.context).toMatch(/^Dr\. Lee Park, a clinician the patient invited, swiped past their conversation/);
+    expect(input.context).toMatch(/Dr\. Lee Park asked MAIA: "Any change in her thyroid\?"/);
+    expect(input.context).not.toMatch(/private matter|Not yet/);
+    // Nothing was added to the conversation.
+    expect((await rows())).toHaveLength(1);
+    const theirs = () => request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'lee');
+    const shown = (session, id) => request(server).post(`/gnap/clinician/patients/${AS_ID}/questions/${id}/shown`).set('x-test-session', session);
+    const patientSees = async () => (await asPatient(request(server).get('/api/user-groups/requests?userId=pat01'))).body.guestQuestions;
+    // Not in their record until their phone has shown it, and a page it cites doesn't open yet.
+    expect((await theirs()).body.questions).toEqual([]);
+    expect((await theirs()).body.pages).not.toContain(2);
+    expect((await request(server).get(`/gnap/clinician/patients/${AS_ID}/page/2`).set('x-test-session', 'lee')).status).toBe(404);
+    // The patient sees that they asked, and what MAIA answered them, not yet shown.
+    expect(await patientSees()).toEqual([{ id: got.body.id, subject: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/), name: 'Dr. Lee Park', thread: conv, at: got.body.at, text: ANSWER, shownAt: null }]);
+    // Their phone shows it: now it is in their record, and the page opens.
+    clock += 2000;
+    const s1 = await shown('lee', got.body.id);
+    expect(s1.body).toEqual({ success: true, question: { id: got.body.id, thread: conv, at: got.body.at, text: ANSWER, shownAt: '2026-12-12T12:01:02.000Z' } });
+    expect((await theirs()).body.questions).toEqual([{ id: got.body.id, thread: conv, at: got.body.at, text: ANSWER, shownAt: '2026-12-12T12:01:02.000Z' }]);
+    expect((await theirs()).body.pages).toContain(2);
+    expect((await request(server).get(`/gnap/clinician/patients/${AS_ID}/page/2`).set('x-test-session', 'lee')).status).toBe(200);
+    expect((await patientSees())[0].shownAt).toBe('2026-12-12T12:01:02.000Z');
+    // Shown again: the first time stands.
+    clock += 5000;
+    expect((await shown('lee', got.body.id)).body.question.shownAt).toBe('2026-12-12T12:01:02.000Z');
+    // An answer their kept screen never showed stays out of their record; the patient still sees it was asked.
+    const dropped = await q('lee');
+    expect(dropped.status).toBe(200);
+    expect((await theirs()).body.questions.map((x) => x.id)).toEqual([got.body.id]);
+    expect((await patientSees()).map((x) => [x.id, !!x.shownAt])).toEqual([[got.body.id, true], [dropped.body.id, false]]);
+    expect((await shown('lee', 'qnotanid12')).body.error).toBe('NOT_FOUND');
+    // Someone else's session can't ask about this patient, or mark theirs.
+    await register('other', 'Dr. Someone Else');
+    expect((await q('other')).body.error).toBe('NOT_INVITED');
+    expect((await shown('other', dropped.body.id)).body.error).toBe('NOT_INVITED');
+    expect((await patientSees())[1].shownAt).toBeNull();
+    // Deleting the conversation takes it from their record too.
+    expect((await asPatient(request(server).delete(`/api/user-groups/requests/conversations/${conv}?userId=pat01`))).status).toBe(200);
+    expect((await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'lee')).body.questions).toEqual([]);
+    expect((await asPatient(request(server).get('/api/user-groups/requests?userId=pat01'))).body.guestQuestions).toEqual([]);
+  });
+
+  it('without the rule to ask anything, a guest isn\'t offered three questions and can\'t ask', async () => {
+    const { phone, instanceId } = await redeemed({ anything: false });
+    await ask(phone, instanceId);
+    const conv = conversationOf({ _id: (await rows())[0].id });
+    const c = await request(server).get(`/gnap/clinician/patients/${AS_ID}/conversations`).set('x-test-session', 'lee');
+    expect(c.body.askAnything).toBe(false);
+    const asked = privatelyAsked.length;
+    const r = await request(server).post(`/gnap/clinician/patients/${AS_ID}/questions`).set('x-test-session', 'lee').send({ thread: conv });
+    expect(r.status).toBe(403);
+    expect(r.body.error).toBe('NOT_ALLOWED');
+    expect(privatelyAsked).toHaveLength(asked);
+    expect(cloudant.db('maia_gnap').get('questions_pat01')).toBeUndefined();
+  });
+
   it('the patient can write to someone they invited after the hour a token lasts, until the invitation is withdrawn', async () => {
     const { phone, instanceId, invitationId } = await redeemed();
     const r = await ask(phone, instanceId, { question: 'Any allergies?' });

@@ -20,6 +20,7 @@ import { medsAllergiesArtifact } from '../utils/summary-sections.js';
 import { recordPatientDecision as recordGnapDecision, stopSharing as stopGnapSharing, MAX_REPLY } from '../gnap/store.js';
 import { isThreadId } from '../gnap/grants.js';
 import { deleteConversation, isConversationId } from '../gnap/conversations.js';
+import { guestQuestions } from '../gnap/questions.js';
 import { settleGrantPayment } from '../gnap/payments.js';
 import { forgetRequester } from '../gnap/instances.js';
 import { isVerified as emailTokenVerified } from '../emailVerification.js';
@@ -3853,9 +3854,12 @@ export default function setupGroupRoutes(app, cloudant, auditLog, { sendEmail, w
           } : null,
           aiSummary: r.aiSummary || null
         }));
+      // The three questions guests were given about their conversations (Phone_First_Setup.md §6.11): the patient sees each.
+      const guestSets = (await guestQuestions(cloudant, userId).catch(() => []))
+        .map(({ id, subject, name, thread, at, text, shownAt }) => ({ id, subject, name, thread, at, text, shownAt: shownAt || null }));
       // The patient's name as their summary gives it: for the Mobile Preview's physician phone.
       res.json({
-        success: true, requests, patientName: summaryPatientName(userDoc?.patientSummary) || null,
+        success: true, requests, guestQuestions: guestSets, patientName: summaryPatientName(userDoc?.patientSummary) || null,
         // A phone opens to the patient's encounter screen once there is a summary to be a twin from (PatientPhone.vue).
         hasPatientSummary: typeof userDoc?.patientSummary === 'string' && userDoc.patientSummary.trim().length > 0
       });

@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.24 (2026-12-22). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.25 (2026-12-22). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7), with three questions to ask (§6.11); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -827,6 +827,81 @@ clinician passkey routes add their first passkey to who they already are.
 The patient's phone checks its invitations on every change event to see
 who arrived.
 
+### 6.11 Three questions to ask
+
+Asked 2026-12-22. On the patient's phone, a swipe left on the last page
+(the › of *n of m* where n = m, the gesture that would go to a later
+conversation) goes to a page past it: **3 questions to ask**. It asks at
+once, "What are the 3 most important questions to ask?", of the patient's
+own private AI, which is told:
+- the patient's summary, and their records through its knowledge base, as
+  in every private turn;
+- that conversation: what the guest asked MAIA or wrote, what the patient
+  wrote or shared, what they asked their twin there, and what was said,
+  by whom (commands left out); on a Just me page, that it is with someone
+  who isn't on MAIA; in a visit, that it is going on now;
+- to answer with three numbered questions, the most important first, each
+  with one short line on why, short enough to read during the conversation.
+
+Nothing in the conversation changes: nothing is added to it, to *My MAIA*
+or to a log but the line that the patient asked; listening goes on, and
+the guest's phone shows nothing. The answer is written by AI and labelled
+so; it stays only on that screen.
+
+- **Swiping back** to the conversation leaves the questions as they are.
+- **Swiping to them again** asks again, while the earlier answers stay on
+  screen with a blue **Keep this screen** at the bottom. Not pressed before
+  the new answers come, they replace the screen and the button goes;
+  pressed, the screen stays and what comes back is dropped. If asking again
+  fails, the screen stays, with a note.
+- The page stays on screen through the phone's refreshes and while the
+  conversation goes on; a new conversation, or + for a new page, leaves it.
+- In the Workbook, the patient's phone has it; the physician's phone
+  doesn't, since nothing is sent from it.
+
+`POST /api/user-groups/my-maia/questions` with `{ thread }` (the patient's
+own session only; one at a time, at most 60 an hour) answers `{ text, at }`
+and keeps nothing (`server/gnap/questions.js`, `patientQuestions` in
+`server/routes/gnap.js`; spec v0.26, §3.2.4).
+
+**The guest's phone.** Asked 2026-12-22: a guest has the same page on their
+own phone (`/c/<asId>`) while the patient's rules let them ask MAIA
+anything (the rule an invitation adds when *may ask anything* is ticked,
+and nothing that asks first or refuses). It is the same private AI,
+answering as it answers their whole-record questions: told who asks, with
+real names only when their rule says so. It is told only what the guest's
+phone shows of that conversation: their requests, what the patient sent
+them, and what was said by voices someone named; never what the patient
+asked their twin privately, or a Just me page. Unlike the patient's, each
+answer is kept:
+- **In their record, once shown.** Their PDF record of the patient (§6.7)
+  is a record of what they actually saw, so a set goes into it only once
+  their phone has shown it on screen: on the questions page, with the page
+  in sight. One that came while they were back on the conversation goes in
+  when they return to it; one that came after they tapped **Keep this
+  screen**, or after they left, never does. Each is labelled *3 questions
+  to ask, written by AI*, with when it was shown, where it falls in that
+  conversation. A page it cites with real names opens for them once it is
+  shown, as one cited in an answer does.
+- **For the patient.** The patient's phone shows, in that conversation,
+  *Dr. Lee Park asked MAIA for 3 questions to ask*, folded, for every ask;
+  a tap shows what MAIA answered them, and whether their phone showed it.
+- Nothing is added to the conversation on either phone. Deleting the
+  conversation takes the kept answers with it, from the guest's record
+  too.
+- When the rule goes, or the patient pauses sharing, the page goes from
+  their phone, and asking is refused.
+
+`POST /gnap/clinician/patients/:asId/questions` with `{ thread }` (their own
+session; one at a time, at most 60 an hour) answers `{ id, text, at }`;
+their phone then says `POST …/questions/:id/shown` once it is on screen
+(`shownAt`, the first time only). The conversations route gives back
+`askAnything` and the answers shown (`questions`), and the patient's list
+of requests gives every one, with `shownAt` (`guestQuestions`
+(`askAnythingForm` in `server/gnap/grants.js`, `guestLines`,
+`keepGuestQuestions` in `server/gnap/questions.js`, kept in
+`questions_<userId>` in `maia_gnap`).
+
 ## 7. Plan
 
 | Phase | What | Depends on |
@@ -1022,6 +1097,10 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.25 (2026-12-22): three questions to ask, past the last conversation
+  on the patient's phone, and on a guest's while a rule lets them ask MAIA
+  anything, in their record once their phone has shown it, and shown to the
+  patient (§6.11).
 - v0.24 (2026-12-22): signing out offers a guest with no passkey to save
   one, and their record as a PDF; the patient's phone says when a guest
   won't see what they write, which is then only added to the conversation;
