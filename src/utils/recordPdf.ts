@@ -73,7 +73,10 @@ const textPart = (spec: RecordSpec): jsPDF => {
   gray(true);
   para(`Kept by ${spec.physician}. Saved from ${spec.host} on ${when(spec.savedAt)}.`, MARGIN, maxW, 10, 5);
   y += 1;
-  para(`What ${spec.physician} saw in MAIA with ${spec.patient}: what was said aloud, typed, asked and answered, as their phone showed it. `
+  // Three questions to ask (Phone_First_Setup.md §6.11): only the sets their phone showed; one their kept screen dropped is not here.
+  const suggested = spec.conversations.some((c) => c.entries.some((e) => e.tag?.startsWith('3 questions to ask')));
+  para(`What ${spec.physician} saw in MAIA with ${spec.patient}: what was said aloud, typed, asked and answered, as their phone showed it`
+    + (suggested ? ', and each set of 3 questions to ask that their phone showed them. ' : '. ')
     + 'Answers marked "written by AI" were written by a model from the patient\'s records; check them against the records. '
     + (spec.pages.length ? `The record pages MAIA cited follow the conversations (${spec.pages.length}).` : 'No record pages were cited with real names.'),
   MARGIN, maxW, 9, 4.5);

@@ -288,6 +288,24 @@ export function asksAnything(userDoc, grant) {
   return d.outcome === 'allow' && d.parts.every((p) => isAskAnything(p.decidedBy));
 }
 
+/**
+ * May this person ask MAIA anything now (three questions to ask on their
+ * phone, Phone_First_Setup.md §6.11)? The whole-picture question their phone
+ * would send, evaluated with the rules as they are: allowed, and only by
+ * rules that let them ask anything, as asksAnything. Sharing paused stops it.
+ * → null, or the form the answer leaves in: real names only when every rule
+ * deciding it says so and the patient invited them (answerForm).
+ */
+export function askAnythingForm(userDoc, { invitee = null, thumbprint = null, purpose = 'clinical' } = {}) {
+  if (!invitee && !thumbprint) return null;
+  const req = toPolicyRequest({ type: ACCESS_TYPE_V2, actions: ['ask'], datatypes: ['patient-summary'], purpose }, { invitee, thumbprint });
+  const opts = evaluationOptionsFor(userDoc);
+  if (opts.asState === 'paused') return null;
+  const d = evaluateRequest(userDoc?.sharingPolicies || [], req, { ...opts, asState: 'active' });
+  if (d.outcome !== 'allow' || !d.parts.length || !d.parts.every((p) => isAskAnything(p.decidedBy))) return null;
+  return req.signature === 'verified-by-me' && d.parts.every((p) => p.decidedBy?.elements?.filtered === false) ? 'identified' : 'pseudonymized';
+}
+
 export function answerForm(userDoc, grant) {
   const req = grant?.policyRequest || {};
   if (!isCategoryAccess(grant?.access) || grant.access.form === 'pseudonymized') return 'pseudonymized';

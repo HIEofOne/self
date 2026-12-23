@@ -18,6 +18,8 @@ import { deleteEncounter } from './encounters.js';
 import { endVisit } from './visit.js';
 import { publishChange } from './events.js';
 import { changeMyMaia, loadMyMaia, removePage } from './my-maia.js';
+// questions.js imports conversationOf from here: each uses the other only when called.
+import { removeGuestQuestions } from './questions.js';
 
 const AS_REQUESTS_DB = 'maia_as_requests';
 const ROW_PREFIX = 'asreq_gnap_';
@@ -71,5 +73,7 @@ export async function deleteConversation(cloudant, userId, convId, { at = new Da
     }
   }
   if (said) publishChange(userId, { id: `encounter:${convId}`, subject: said.subject || null });
+  // The three questions a guest was given about it go with it, from their record too (§6.11).
+  await removeGuestQuestions(cloudant, userId, convId).catch(() => 0);
   return { ok: true, rows: inIt.length, entries: entries + asked, said: !!said };
 }

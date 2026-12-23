@@ -29,6 +29,10 @@
  *   POST  /gnap/clinician/patients/:asId/restart   { thread }: ask the patient to restart, after they stopped
  *                                             them, ended their visit or deleted their conversation
  *   GET   /gnap/clinician/patients/:asId/conversations   what their own device would be told, request by request
+ *         (with `askAnything`, whether a rule lets them ask MAIA anything, and the three questions they were given)
+ *   POST  /gnap/clinician/patients/:asId/questions   { thread }: three questions to ask about one of their conversations,
+ *         if a rule lets them ask MAIA anything; kept, and the patient sees it (Phone_First_Setup.md §6.11)
+ *   POST  /gnap/clinician/patients/:asId/questions/:id/shown   their phone showed that answer: it enters their record
  *   GET   /gnap/clinician/patients/:asId/page/:n          one page of the patient's source file, if something they were told cites it
  *   GET   /gnap/clinician/patients/:asId/events           an event stream: told at once when one of their own requests changes
  *
@@ -55,7 +59,8 @@ import { GNAP_DB, getDoc, updateDoc } from '../gnap/store.js';
 import { loadVisit, openVisit, endVisit, newThread } from '../gnap/visit.js';
 import { conversationOf } from '../gnap/conversations.js';
 import { loadEncounter } from '../gnap/encounters.js';
-import { isThreadId } from '../gnap/grants.js';
+import { isThreadId, askAnythingForm } from '../gnap/grants.js';
+import { guestLines, questionsContext, createQuestionsGate, keepGuestQuestions, guestQuestions, markQuestionsShown } from '../gnap/questions.js';
 import { verifyGnapRequest, createNonceCache, isAcceptableClientKey, publicJwk } from '../gnap/httpsig.js';
 import {
   INVITE_DAYS, MAX_INVITE_DAYS, MAX_INVITATIONS, INVITED_INSTANCE_DAYS, TOKEN_RE,
@@ -88,7 +93,7 @@ const PAGE_RE = /\bp\.\s?(\d{1,5})\b/g;
  * a pseudonymized part (`form`) or a pseudonymized document is skipped, so a
  * page never shows them the names an answer replaced.
  */
-export const citedPages = (views) => {
+export const citedPages = (views, questions = []) => {
   const pages = new Set();
   const walk = (x) => {
     if (typeof x === 'string') { for (const m of x.matchAll(PAGE_RE)) pages.add(Number(m[1])); return; }
@@ -98,6 +103,8 @@ export const citedPages = (views) => {
     Object.values(x).forEach(walk);
   };
   for (const v of Object.values(views || {})) if (v?.state === 'ready') walk(v.response);
+  // The three questions they were given with real names (§6.11).
+  walk(questions);
   return pages;
 };
 
@@ -137,10 +144,22 @@ const readSourcePdfFromSpaces = async (userDoc) => {
   return null;
 };
 
+/** How long a guest's three questions may take before their phone is told so (a late answer isn't kept). */
+const QUESTIONS_TIMEOUT_MS = 120 * 1000;
+/** The answer, or TIMEOUT once `ms` pass, or ANSWER_FAILED. */
+const answerWithin = (promise, ms) => new Promise((resolve) => {
+  const timer = setTimeout(() => resolve({ ok: false, error: 'TIMEOUT' }), ms);
+  promise.then(
+    (r) => { clearTimeout(timer); resolve(r); },
+    (e) => { clearTimeout(timer); console.warn('[clinician] questions failed:', e?.message || e); resolve({ ok: false, error: 'ANSWER_FAILED' }); }
+  );
+});
+
 export default function setupInvitationRoutes(app, {
   cloudant, gnapHooks = {}, webauthn = null, now = () => Date.now(),
   publicBaseUrl = () => process.env.PUBLIC_APP_URL, auditLog = { logEvent: () => {} },
-  readSourcePdf = readSourcePdfFromSpaces, sendEmail = async () => false, hereMs = HERE_MS
+  readSourcePdf = readSourcePdfFromSpaces, sendEmail = async () => false, hereMs = HERE_MS,
+  questionsTimeoutMs = QUESTIONS_TIMEOUT_MS
 } = {}) {
   const on = () => isFeatureEnabled('gnap');
   const saveNew = (doc) => cloudant.saveDocument(GNAP_DB, doc);
@@ -1024,12 +1043,85 @@ export default function setupInvitationRoutes(app, {
       await seen(inv);
       const userDoc = await getUser(inv.userId);
       const { rows, views } = await conversationsOf(clin, inv, userDoc);
+      // Three questions to ask (§6.11): whether a rule lets them ask MAIA anything, and the ones their phone showed, for their record.
+      const askAnything = !!askAnythingForm(userDoc, { invitee: inv.subject });
+      const kept = await guestQuestions(cloudant, inv.userId, { subject: inv.subject, shown: true }).catch(() => []);
+      const questions = kept.map(({ id, thread, at, text, shownAt }) => ({ id, thread, at, text, shownAt }));
       // The pages of the patient's file they may open from what they were told (the page route checks again).
-      const pages = [...citedPages(views)].sort((a, b) => a - b);
-      res.json({ success: true, patientName: patientNameOf(userDoc), name: clin.name, rows, views, pages });
+      const pages = [...citedPages(views, kept)].sort((a, b) => a - b);
+      res.json({ success: true, patientName: patientNameOf(userDoc), name: clin.name, rows, views, pages, askAnything, questions });
     } catch (e) {
       console.error('[clinician] conversations failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'Failed to load the conversations' });
+    }
+  });
+
+  // Three questions to ask, from their phone (Phone_First_Setup.md §6.11): only
+  // while a rule lets them ask MAIA anything, about a conversation their phone
+  // shows, told only what it shows. The answer is kept and shown to the
+  // patient; it enters their record (the conversations route gives it back)
+  // only once their phone says it was on screen. Nothing is added to the
+  // conversation.
+  const questionsGate = createQuestionsGate({ now });
+  app.post('/gnap/clinician/patients/:asId/questions', async (req, res) => {
+    if (!on()) return off(res);
+    res.set('Cache-Control', 'no-store');
+    let gate = null;
+    try {
+      const clin = await clinicianOf(req);
+      if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
+      const inv = await standingWith(clin, req.params.asId);
+      if (!inv) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      const thread = req.body?.thread;
+      if (typeof thread !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(thread)) return res.status(400).json({ success: false, error: 'thread is not a conversation id' });
+      const userDoc = await getUser(inv.userId);
+      if (!userDoc) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      const form = askAnythingForm(userDoc, { invitee: inv.subject });
+      if (!form) return res.status(403).json({ success: false, error: 'NOT_ALLOWED' });
+      // Their rows carry `id` as their phone does; a conversation is named from the row's own `_id` (conversations.js conversationOf).
+      const rows = (await conversationsOf(clin, inv, userDoc)).rows.map((r) => ({ ...r, _id: r.id }));
+      const encDoc = await loadEncounter(cloudant, inv.userId, thread).catch(() => null);
+      const enc = encDoc && encDoc.subject === inv.subject && !encDoc.solo ? encDoc : null;
+      const visit = await loadVisit(cloudant, inv.userId, now()).catch(() => null);
+      const ours = visit && visit.subject === inv.subject && visit.thread === thread;
+      if (!enc && !ours && !rows.some((r) => conversationOf(r) === thread)) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      gate = questionsGate(`${inv.userId}:${inv.subject}`);
+      if (gate.refused) return res.status(429).json({ success: false, error: gate.refused });
+      const name = clin.name || inv.redeemerName || inv.name || 'The clinician';
+      const context = questionsContext({ lines: guestLines({ convId: thread, rows, enc }), guest: name, visitOn: !!ours });
+      const result = typeof gnapHooks.guestQuestions === 'function'
+        ? await answerWithin(Promise.resolve().then(() => gnapHooks.guestQuestions({ userDoc, context, requester: name, form, subject: inv.subject })), questionsTimeoutMs)
+        : { ok: false, error: 'NO_ANSWERS' };
+      if (!result.ok) return res.status(result.error === 'NO_AGENT' ? 409 : 503).json({ success: false, error: result.error });
+      const at = iso(now());
+      const kept = await keepGuestQuestions(cloudant, inv.userId, { subject: inv.subject, name, thread, at, text: result.text, model: result.model || null, form });
+      // The patient's phones show that they asked; their own other devices pick it up for the record.
+      publishChange(inv.userId, { id: `questions:${thread}`, subject: inv.subject });
+      res.json({ success: true, thread, id: kept.id, text: kept.text, at });
+    } catch (e) {
+      console.error('[clinician] questions failed:', e?.message || e);
+      if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to ask' });
+    } finally { gate?.release?.(); }
+  });
+
+  // Their phone showed one of their answers on screen (§6.11): their record of
+  // the patient is what they saw, so only now does it go in.
+  app.post('/gnap/clinician/patients/:asId/questions/:id/shown', async (req, res) => {
+    if (!on()) return off(res);
+    res.set('Cache-Control', 'no-store');
+    try {
+      const clin = await clinicianOf(req);
+      if (!clin) return res.status(401).json({ success: false, error: 'SIGN_IN' });
+      const inv = await standingWith(clin, req.params.asId);
+      if (!inv) return res.status(404).json({ success: false, error: 'NOT_INVITED' });
+      const id = String(req.params.id || '');
+      const set = /^q[0-9a-z]{6,24}$/.test(id) ? await markQuestionsShown(cloudant, inv.userId, { subject: inv.subject, id, at: iso(now()) }) : null;
+      if (!set) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      publishChange(inv.userId, { id: `questions:${set.thread}`, subject: inv.subject });
+      res.json({ success: true, question: { id: set.id, thread: set.thread, at: set.at, text: set.text, shownAt: set.shownAt } });
+    } catch (e) {
+      console.error('[clinician] questions shown failed:', e?.message || e);
+      if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to save' });
     }
   });
 
@@ -1065,7 +1157,8 @@ export default function setupInvitationRoutes(app, {
       if (!inv) return say(res, 404, 'This patient\'s invitation was withdrawn.');
       const userDoc = await getUser(inv.userId);
       const { views } = await conversationsOf(clin, inv, userDoc);
-      if (!citedPages(views).has(n)) return say(res, 404, 'This page was not cited to you.');
+      const kept = await guestQuestions(cloudant, inv.userId, { subject: inv.subject, shown: true }).catch(() => []);
+      if (!citedPages(views, kept).has(n)) return say(res, 404, 'This page was not cited to you.');
       const bytes = await readSourcePdf(userDoc);
       const page = bytes ? await onePageOf(bytes, n) : null;
       if (!page) return say(res, 404, 'This page is not available.');

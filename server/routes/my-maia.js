@@ -7,6 +7,8 @@
  *   POST   /api/user-groups/my-maia/topic       a new topic: the private AI forgets what came before
  *   DELETE /api/user-groups/my-maia/:entryId    one exchange, or a topic line
  *   DELETE /api/user-groups/my-maia             the whole conversation (Just me pages keep theirs)
+ *   POST   /api/user-groups/my-maia/questions   { thread } the three questions to ask in that conversation (gnap/questions.js,
+ *                                                §6.11): written by their private AI, never saved, the conversation untouched
  *
  * Personal AS edition only. Only the patient's own session reads or changes
  * it; it never reaches a physician's phone, a request or a doctor's record.
@@ -17,6 +19,9 @@ import { GNAP_DB } from '../gnap/store.js';
 import { isThreadId } from '../gnap/grants.js';
 import { loadEncounter } from '../gnap/encounters.js';
 import { publishChange, MY_MAIA_EVENT } from '../gnap/events.js';
+import { isConversationId } from '../gnap/conversations.js';
+import { readConversation, questionsContext, createQuestionsGate } from '../gnap/questions.js';
+import { loadVisit } from '../gnap/visit.js';
 import {
   ANSWER_TIMEOUT_MS, MAX_QUESTION, MY_MAIA_CONTEXT, JUST_ME_CONTEXT, myMaiaIdFor, loadMyMaia, changeMyMaia, busy, addQuestion, settle, addTopic, removeEntry, clearOwn, historyOf, myMaiaView
 } from '../gnap/my-maia.js';
@@ -88,6 +93,33 @@ export function setupMyMaiaRoutes(app, { cloudant, auditLog = null, gnapHooks = 
       }
       return res.json({ success: true, entry: settled || null });
     } catch (e) { fail(res, 'ask', e); }
+  });
+
+  // The three questions to ask (Phone_First_Setup.md §6.11): the patient
+  // swiped past their last conversation. Their private AI is told that
+  // conversation and answers; the answer goes back to this phone only.
+  const questionsGate = createQuestionsGate({ now });
+  app.post('/api/user-groups/my-maia/questions', async (req, res, next) => {
+    const userId = patientOf(req, res, next);
+    if (!userId) return;
+    const thread = req.body?.thread;
+    if (!isConversationId(thread)) return res.status(400).json({ success: false, error: 'thread is not a conversation id' });
+    let gate = null;
+    try {
+      const userDoc = await cloudant.getDocument(USERS_DB, userId).catch(() => null);
+      if (!userDoc) return res.status(404).json({ success: false, error: 'User not found' });
+      const conv = await readConversation(cloudant, userId, thread);
+      if (!conv.found) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+      gate = questionsGate(userId);
+      if (gate.refused) return res.status(429).json({ success: false, error: gate.refused });
+      const visit = await loadVisit(cloudant, userId, now()).catch(() => null);
+      const context = questionsContext({ ...conv, visitOn: visit?.thread === thread });
+      const result = typeof gnapHooks.patientQuestions === 'function'
+        ? await answerWithin(Promise.resolve().then(() => gnapHooks.patientQuestions({ userDoc, context })), answerTimeoutMs)
+        : { ok: false, error: 'NO_ANSWERS' };
+      if (!result.ok) return res.status(result.error === 'NO_AGENT' ? 409 : 503).json({ success: false, error: result.error });
+      return res.json({ success: true, thread, text: result.text, model: result.model || null, at: new Date(now()).toISOString() });
+    } catch (e) { fail(res, 'questions', e); } finally { gate?.release?.(); }
   });
 
   app.post('/api/user-groups/my-maia/topic', async (req, res, next) => {

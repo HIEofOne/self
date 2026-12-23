@@ -41,13 +41,16 @@
                   <div class="mp__appsub">{{ subtitleOf(side) }}</div>
                 </div>
                 <div class="mp__pager">
-                  <template v-if="pagesOf(side).length > 1">
-                    <button type="button" class="mp__nav" :disabled="at[side] <= 0" aria-label="Earlier conversation" @click="goTo(side, at[side] - 1)"><q-icon name="chevron_left" size="22px" /></button>
-                    <span>{{ at[side] + 1 }} of {{ pagesOf(side).length }}</span>
-                    <button type="button" class="mp__nav" :disabled="at[side] >= pagesOf(side).length - 1" aria-label="Later conversation" @click="goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
+                  <template v-if="pagesOf(side).length > 1 || qFor(side)">
+                    <button type="button" class="mp__nav" :disabled="!onQ[side] && at[side] <= 0" :aria-label="onQ[side] ? 'Back to the conversation' : 'Earlier conversation'" @click="onQ[side] ? leaveQ(side) : goTo(side, at[side] - 1)"><q-icon name="chevron_left" size="22px" /></button>
+                    <span v-if="!onQ[side]">{{ at[side] + 1 }} of {{ pagesOf(side).length }}</span>
+                    <!-- Past the last conversation: the three questions to ask (Phone_First_Setup.md §6.11) -->
+                    <button type="button" class="mp__nav" :disabled="onQ[side] || (at[side] >= pagesOf(side).length - 1 && !qFor(side))"
+                            :aria-label="at[side] >= pagesOf(side).length - 1 && qFor(side) ? '3 questions to ask' : 'Later conversation'"
+                            @click="at[side] >= pagesOf(side).length - 1 ? toQ(side) : goTo(side, at[side] + 1)"><q-icon name="chevron_right" size="22px" /></button>
                   </template>
                   <!-- The patient deletes the conversation on screen (Phone_First_Setup.md §6.10); their own with their twin has its own Delete -->
-                  <button v-if="canDelete(side)" type="button" class="mp__nav mp__plus" aria-label="Delete this conversation" @click="deleteConv(shown('patient'))">
+                  <button v-if="canDelete(side) && !onQ[side]" type="button" class="mp__nav mp__plus" aria-label="Delete this conversation" @click="deleteConv(shown('patient'))">
                     <q-icon name="delete_outline" size="20px" />
                     <q-tooltip>Delete this conversation</q-tooltip>
                   </button>
@@ -223,6 +226,19 @@
                         </div>
                       </div>
 
+                      <!-- A guest asked MAIA for 3 questions to ask, from their own phone (Phone_First_Setup.md §6.11): folded, opened with a tap -->
+                      <div v-else-if="it.guestQ" class="mp__notes">
+                        <button type="button" class="mp__n mp__n--plain mp__gq" :aria-expanded="!!qOpen[it.guestQ.id]" @click="qOpen[it.guestQ.id] = !qOpen[it.guestQ.id]">
+                          <q-icon name="tips_and_updates" size="15px" class="mp__n-icon" /><span>{{ it.guestQ.name || 'Your guest' }} asked MAIA for 3 questions to ask · {{ timeOf(it.guestQ.at) }}</span>
+                          <span class="mp__gq-more">{{ qOpen[it.guestQ.id] ? 'Hide' : 'Show' }}</span>
+                        </button>
+                        <div v-if="qOpen[it.guestQ.id]" class="mp__msg mp__msg--theirs">
+                          <div class="mp__label"><q-icon name="smart_toy" size="15px" /><span>MAIA twin</span><span class="mp__tag">to {{ it.guestQ.name || 'your guest' }}, written by AI</span></div>
+                          <div class="mp__bubble mp__bubble--model"><div v-html="richText(it.guestQ.text)"></div></div>
+                          <div class="mp__cap">{{ it.guestQ.shownAt ? "Shown on their phone, and in their record. It isn't in the conversation." : "Not shown on their phone yet, so it isn't in their record. It isn't in the conversation." }}</div>
+                        </div>
+                      </div>
+
                       <!-- Under a twin's answer only the patient sees: share it, or keep it -->
                       <div v-else-if="it.ask" class="mp__notes">
                         <div v-if="it.ask.a.sharedAt" class="mp__n mp__n--ok"><q-icon name="check_circle" size="15px" class="mp__n-icon" /><span>Shared with {{ nameOf(it.ask.row) }}.</span></div>
@@ -363,9 +379,34 @@
                       </template>
                     </template>
                   </div></section>
+                  <!-- The three questions to ask: written by the patient's private AI; on the patient's phone kept only on this screen,
+                       on a guest's kept for their record and shown to the patient (Phone_First_Setup.md §6.11) -->
+                  <section v-if="qFor(side)" class="mp__page mp__qpage" aria-label="3 questions to ask"><div class="mp__page-in">
+                    <div class="mp__qabout">
+                      <q-icon name="tips_and_updates" size="18px" />
+                      <span>{{ tq.text ? `About ${qAbout(tq.title)} · ${timeOf(tq.at)}` : `About ${qAbout(convTitle(qFor(side)))}` }}</span>
+                    </div>
+                    <div v-if="tq.text" class="mp__msg mp__msg--theirs">
+                      <div class="mp__label"><q-icon name="smart_toy" size="15px" /><span>MAIA twin</span><span class="mp__tag">written by AI</span></div>
+                      <div class="mp__bubble mp__bubble--model"><div v-html="richText(tq.text)"></div></div>
+                      <div class="mp__cap">{{ qWords.caption }}</div>
+                    </div>
+                    <div v-else-if="tq.pending" class="mp__blank">
+                      <q-spinner-dots size="30px" color="grey-6" />
+                      <div>{{ qWords.thinking }}</div>
+                      <div class="mp__n">{{ qWords.from }} · {{ elapsed(tq.since) }}</div>
+                    </div>
+                    <div v-else-if="tq.error" class="mp__blank">
+                      <q-icon name="error_outline" size="30px" color="grey-6" />
+                      <div>{{ tq.error }}</div>
+                      <button type="button" class="mp__btn mp__btn--outline" @click="askQuestions">Try again</button>
+                    </div>
+                    <div v-if="tq.note" class="mp__n mp__n--plain">{{ tq.note }}</div>
+                    <div v-if="keepQ" class="mp__n mp__n--wait"><q-spinner-dots size="16px" class="mp__n-icon" /><span>Asking again · {{ elapsed(tq.since) }}</span></div>
+                  </div></section>
                 </div>
                 <!-- Further up than the latest: back to it (src/utils/followLatest.ts) -->
-                <button v-if="belowOf(side)" type="button" class="mp__down" :class="{ 'mp__down--new': belowOf(side) === 'new', 'mp__down--up': fresh[side] && at[side] < pagesOf(side).length - 1 }"
+                <button v-if="belowOf(side) && !onQ[side]" type="button" class="mp__down" :class="{ 'mp__down--new': belowOf(side) === 'new', 'mp__down--up': fresh[side] && at[side] < pagesOf(side).length - 1 }"
                         :aria-label="belowOf(side) === 'new' ? 'New below: go to the latest' : 'Go to the latest'" @click="toLatest(side, true)">
                   <template v-if="belowOf(side) === 'new'">New below</template><q-icon name="arrow_downward" size="18px" />
                 </button>
@@ -398,7 +439,11 @@
                             :disabled="mic.naming === w.s.id" @click="o.speaker === 'other' ? askOtherName(w.s, side) : nameSpeaker(w.c, w.s, o.speaker)">{{ o.label }}</button>
                   </div>
                 </div>
-                <template v-if="side === 'physician' && mirrorOnly">
+                <template v-if="onQ[side] && qFor(side)">
+                  <button v-if="keepQ" type="button" class="mp__keep" @click="tq.wanted = false">Keep this screen</button>
+                  <div v-else class="mp__n mp__n--plain mp__qhint">Swipe right to go back to the conversation. Come back here to ask again.</div>
+                </template>
+                <template v-else-if="side === 'physician' && mirrorOnly">
                   <div v-if="guest" class="mp__entry mp__entry--mirror">
                     <textarea class="mp__input" rows="1" disabled :placeholder="`${guest.name} writes from their own phone`" :aria-label="`${guest.name} writes from their own phone`"></textarea>
                     <button type="button" class="mp__send" disabled aria-label="Send"><q-icon name="arrow_upward" size="20px" /></button>
@@ -915,7 +960,7 @@ interface Bubble {
 /** A status line, alert or prompt: small. `since` adds a running time. */
 interface Note { text: string; tone: 'plain' | 'wait' | 'ok' | 'warn' | 'off'; icon?: string; spin?: boolean; since?: string | null }
 /** A page is these, in time order. `ask` is the Share-or-keep prompt under a twin's private answer. */
-interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note; ask?: { row: Row; a: TwinAsk }; said?: { c: Conv; s: Statement; naming: Naming }; saidEnd?: Conv; me?: MeEntry; topic?: MeEntry; meEnd?: boolean }
+interface Item { key: string; t: number; rank: number; seq: number; bubble?: Bubble; row?: Row; note?: Note; ask?: { row: Row; a: TwinAsk }; said?: { c: Conv; s: Statement; naming: Naming }; saidEnd?: Conv; me?: MeEntry; topic?: MeEntry; meEnd?: boolean; guestQ?: QSet }
 /** How a statement nobody has named is named here: its whole voice (the listening phone, once per voice), just it, or not here. */
 type Naming = 'one' | null;
 
@@ -1076,6 +1121,8 @@ const pagesOf = (side: Side): Conv[] => {
 
 // ── Each phone is on its own page ───────────────────────────────────────
 const at = reactive<Record<Side, number>>({ patient: 0, physician: 0 });
+/** On the three questions, the page past the last conversation (Phone_First_Setup.md §6.11). */
+const onQ = reactive<Record<Side, boolean>>({ patient: false, physician: false });
 /** Conversations that started while this phone was on an earlier page. */
 const fresh = reactive<Record<Side, number>>({ patient: 0, physician: 0 });
 const tracks: Record<Side, HTMLElement | null> = { patient: null, physician: null };
@@ -1103,6 +1150,7 @@ const place = (side: Side, i: number, smooth = true) => {
   onPage[side] = pagesOf(side)[n]?.id || '';
   const sliding = smooth && !reducedMotion;
   aiming[side] = sliding && n !== at[side] ? { n, until: Date.now() + 1500 } : null;
+  onQ[side] = false;
   at[side] = n;
   if (n >= count - 1) fresh[side] = 0;
   const el = tracks[side];
@@ -1119,6 +1167,9 @@ const onScroll = (side: Side) => {
     if (n !== a.n && Date.now() < a.until) return;
     aiming[side] = null;
   }
+  if (n >= count && qFor(side)) { if (!onQ[side]) enterQ(side); return; }
+  // Back from the three questions: they stay as they were.
+  if (onQ[side]) onQ[side] = false;
   if (n === at[side] || n < 0 || n >= count) return;
   at[side] = n;
   onPage[side] = pagesOf(side)[n]?.id || '';
@@ -1153,7 +1204,8 @@ const onUp = () => {
   const start = Math.round(d.left / el.clientWidth);
   const n = Math.abs(pages) > 0.2 ? start + Math.sign(pages) * Math.max(1, Math.round(Math.abs(pages))) : start;
   el.classList.remove('mp__track--drag');
-  goTo(d.side, n);
+  if (n >= pagesOf(d.side).length && qFor(d.side)) toQ(d.side);
+  else goTo(d.side, n);
 };
 /**
  * Whatever changes the list (a conversation starts, ends, is deleted), a
@@ -1162,6 +1214,15 @@ const onUp = () => {
 watch(() => SIDES.map((s) => pagesOf(s).map((c) => c.id).join(' ')), () => {
   for (const side of SIDES) {
     const ids = pagesOf(side).map((c) => c.id);
+    if (onQ[side] && qFor(side)) {
+      at[side] = ids.length - 1;
+      onPage[side] = ids[ids.length - 1] || '';
+      aiming[side] = null;
+      const el = tracks[side];
+      if (el) el.scrollTo({ left: ids.length * el.clientWidth, behavior: 'auto' });
+      continue;
+    }
+    onQ[side] = false;
     const i = ids.indexOf(onPage[side]);
     if (i < 0 || (i === at[side] && ids[at[side]] === onPage[side])) continue;
     at[side] = i;
@@ -1170,6 +1231,146 @@ watch(() => SIDES.map((s) => pagesOf(s).map((c) => c.id).join(' ')), () => {
     if (el) el.scrollTo({ left: i * el.clientWidth, behavior: 'auto' });
   }
 }, { flush: 'post' });
+
+// ── Three questions to ask (Phone_First_Setup.md §6.11) ──────────────────
+/**
+ * Past the last conversation on the patient's phone, their private AI
+ * suggests the three most important questions to ask in it (POST
+ * …/my-maia/questions). Nothing is saved, and the conversation is untouched.
+ * The screen stays as it is while the phone is back on a conversation; on
+ * each return it is asked again, and the new answers replace it unless
+ * "Keep this screen" is tapped first.
+ *
+ * A guest's own phone (`live`, /c/<asId>) has the same page while a rule
+ * lets them ask MAIA anything (POST /gnap/clinician/patients/:asId/questions).
+ * Each answer they get is kept and the patient sees it in that conversation
+ * (`guestSets`); it enters their record (`qKept`, the PDF) only once it is on
+ * their screen (`confirmShown`), since the record is what they saw.
+ */
+/** The one phone here with the questions page: the guest's own, or the patient's. */
+const qSide = computed<Side>(() => (live.value ? 'physician' : 'patient'));
+/** The guest's phone: a rule lets them ask MAIA anything now (the conversations route says). */
+const guestMayAsk = ref(false);
+/** One set of three questions a guest was given (server/gnap/questions.js). */
+interface QSet { id: string; thread: string; at: string; text: string; subject?: string; name?: string; shownAt?: string | null }
+/** The guest's own that their phone showed: their record. */
+const qKept = ref<QSet[]>([]);
+/** On the patient's phone: those their guests were given, each shown in its conversation; `qOpen`, the ones opened. */
+const guestSets = ref<QSet[]>([]);
+const qOpen = reactive<Record<string, boolean>>({});
+const tq = reactive({
+  /** The conversation the answers on screen are about, its title, and when they came; `id` the guest's kept answer. */
+  thread: '', title: '', at: '', text: '', id: '',
+  /** An ask is running; `wanted`: its answers replace the screen. */
+  pending: false, wanted: false, since: '',
+  error: '', note: ''
+});
+/** The conversation the questions page follows: the last page, if it is a conversation. */
+const qFor = (side: Side): Conv | null => {
+  if (side !== qSide.value) return null;
+  if (live.value && (!guestMayAsk.value || gone.value || signedOut.value)) return null;
+  const pages = pagesOf(side);
+  const last = pages[pages.length - 1];
+  return last && !last.me && !last.blank ? last : null;
+};
+const convTitle = (c: Conv | null) => (!c ? '' : c.solo ? 'Just me' : physicianOf(c) || 'this conversation');
+/** Kept: the answers on screen stay, whatever comes back. */
+const keepQ = computed(() => tq.pending && tq.wanted && !!tq.text);
+const questionsError = (code: string): string => {
+  const ai = live.value ? `${patientLabel.value}'s private AI` : 'Your private AI';
+  const twin = live.value ? 'MAIA' : 'Your twin';
+  return ({
+    NO_AGENT: `${ai} isn't set up yet.`,
+    NO_ANSWERS: `${ai} can't be reached from this server.`,
+    BUSY: `${twin} is already thinking of questions. Try again in a moment.`,
+    TOO_MANY: 'That was a lot of asking. Try again later.',
+    TIMEOUT: `${twin} took too long to answer.`,
+    NOT_FOUND: 'This conversation is no longer here.',
+    NOT_ALLOWED: `${patientLabel.value}'s rules no longer let you ask MAIA anything.`,
+    NOT_INVITED: `${patientLabel.value} stopped your access.`,
+    SIGN_IN: 'Your sign-in has ended.'
+  } as Record<string, string>)[code] || '';
+};
+/** What the questions page says, on the patient's phone or the guest's. */
+const qWords = computed(() => (live.value ? {
+  thinking: 'MAIA is thinking of the 3 most important questions to ask',
+  from: `From ${patientLabel.value}'s summary, records and this conversation`,
+  caption: `${patientName.value || 'The patient'} sees that you asked. It isn't added to the conversation, and it's saved in your record.`,
+  failed: "MAIA couldn't write the questions."
+} : {
+  thinking: 'Your twin is thinking of the 3 most important questions to ask',
+  from: 'From your summary, your records and this conversation',
+  caption: "Only you see this. It isn't added to the conversation.",
+  failed: "Your twin couldn't write the questions."
+}));
+const qAbout = (title: string) => (live.value ? `your conversation with ${patientLabel.value}`
+  : title === 'Just me' ? 'your Just me conversation' : `your conversation with ${title}`);
+const askQuestions = async () => {
+  const c = qFor(qSide.value);
+  if (!c || tq.pending) return;
+  tq.pending = true;
+  tq.wanted = true;
+  tq.since = new Date().toISOString();
+  tq.note = '';
+  if (!tq.text) tq.error = '';
+  const res = await (live.value
+    ? fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/questions`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread: c.id })
+    })
+    : post('/api/user-groups/my-maia/questions', { thread: c.id })).catch(() => null);
+  const data = res ? await res.json().catch(() => ({})) : {};
+  tq.pending = false;
+  if (live.value && data.error === 'NOT_ALLOWED') guestMayAsk.value = false;
+  // Kept on screen ("Keep this screen"): what came back is dropped, and stays out of a guest's record.
+  if (!tq.wanted) return;
+  tq.wanted = false;
+  if (res?.ok && data.text) {
+    Object.assign(tq, { text: String(data.text), id: String(data.id || ''), thread: c.id, title: convTitle(c), at: data.at || new Date().toISOString(), error: '' });
+    return;
+  }
+  // Asking again while one runs elsewhere (the Workbook and the phone) leaves the screen as it is.
+  if (tq.text && data.error === 'BUSY') return;
+  const why = questionsError(data.error) || (res ? qWords.value.failed : "Couldn't reach MAIA.");
+  if (tq.text) tq.note = `Couldn't ask again: ${why}`;
+  else tq.error = why;
+};
+/**
+ * The guest's: the answer is on their screen (their phone on the questions
+ * page, in sight), so it goes into their record (§6.11). One that came while
+ * they were on the conversation goes in when they come back to it.
+ */
+const shownSent = new Set<string>();
+const confirmShown = async () => {
+  if (!live.value || !onQ.physician || !tq.id || !tq.text || document.visibilityState !== 'visible') return;
+  const id = tq.id;
+  if (shownSent.has(id)) return;
+  shownSent.add(id);
+  const res = await fetch(`/gnap/clinician/patients/${encodeURIComponent(props.clinicianAsId || '')}/questions/${encodeURIComponent(id)}/shown`, {
+    method: 'POST', credentials: 'include'
+  }).catch(() => null);
+  const d = res ? await res.json().catch(() => ({})) : {};
+  if (res?.ok && d.question) {
+    if (!qKept.value.some((x) => x.id === id)) qKept.value = [...qKept.value, d.question as QSet];
+  } else shownSent.delete(id); // tried again the next time it is in sight
+};
+watch(() => [onQ.physician, tq.id], () => { void confirmShown(); }, { flush: 'post' });
+/** The phone arrives on the questions page: ask, or ask again (an ask still running is adopted). */
+const enterQ = (side: Side) => {
+  onQ[side] = true;
+  if (tq.pending) { tq.wanted = true; return; }
+  void askQuestions();
+};
+/** The › of the last page, or a drag past it. */
+const toQ = (side: Side) => {
+  const el = tracks[side];
+  const count = pagesOf(side).length;
+  if (!qFor(side)) return;
+  awayAt[side] = Date.now();
+  aiming[side] = !reducedMotion ? { n: count, until: Date.now() + 1500 } : null;
+  enterQ(side);
+  if (el) el.scrollTo({ left: count * el.clientWidth, behavior: reducedMotion ? 'auto' : 'smooth' });
+};
+const leaveQ = (side: Side) => place(side, pagesOf(side).length - 1);
 
 /** The guest's phone: the conversation it was on, with something in it, went from the list, which only the patient's delete does. */
 const hasWords = (c: Conv) => !c.blank && !!(c.rows.length || c.entries.length || encOf(c.id)?.statements.length);
@@ -1498,6 +1699,8 @@ const itemsOf = (c: Conv, side: Side): Item[] => {
     out.push(...saidItems(c, s, side, 3000 + n, s.speaker ? null : 'one'));
   });
   if (side === 'patient' && said.length) out.push({ key: `${c.id}:saidEnd`, t: ms(said[said.length - 1].at) + 1, rank: RANK.prompt, seq: 9999, saidEnd: c });
+  // The three questions a guest asked MAIA for from their phone (§6.11): the patient sees each, folded.
+  if (side === 'patient') guestSets.value.filter((x) => x.thread === c.id).forEach((x, n) => out.push({ key: `gq:${x.id}`, t: ms(x.at), rank: RANK.entry, seq: 4000 + n, guestQ: x }));
   return out.sort((a, b) => a.t - b.t || a.rank - b.rank || a.seq - b.seq);
 };
 /** Who said it, as this phone puts it. */
@@ -1591,10 +1794,11 @@ const notesOf = (r: Row, side: Side): Note[] => {
 const decidable = (r: Row) => r.status === 'pending' && !!r.route && !r.document && !isMessage(r);
 
 const titleOf = (side: Side) => (side === 'physician'
-  ? (idle.value ? '' : patientName.value || 'Patient')
-  : onMe('patient') ? 'My MAIA' : shown('patient')?.solo ? 'Just me' : physicianOf(shown('patient')) || 'MAIA');
+  ? (idle.value ? '' : onQ.physician && live.value ? '3 questions to ask' : patientName.value || 'Patient')
+  : onQ.patient ? '3 questions to ask' : onMe('patient') ? 'My MAIA' : shown('patient')?.solo ? 'Just me' : physicianOf(shown('patient')) || 'MAIA');
 const subtitleOf = (side: Side) => {
-  if (side === 'physician') return idle.value ? '' : 'Patient, with their MAIA twin';
+  if (side === 'physician') return idle.value ? '' : onQ.physician && live.value ? 'Saved in your record' : 'Patient, with their MAIA twin';
+  if (onQ.patient) return 'Only you see this';
   const c = shown('patient');
   if (!c) return 'Your digital twin';
   if (c.me) return 'Only you see this';
@@ -1666,6 +1870,11 @@ const load = async () => {
       for (const [id, v] of Object.entries(d.views || {})) views[id] = v as RequesterView;
       if (typeof d.name === 'string') clinicianName.value = d.name;
       d.requests = d.rows;
+      // Three questions to ask (§6.11): whether they may, and the ones they were given, for their record.
+      guestMayAsk.value = d.askAnything === true;
+      if (Array.isArray(d.questions)) qKept.value = d.questions as QSet[];
+    } else if (Array.isArray(d.guestQuestions)) {
+      guestSets.value = d.guestQuestions as QSet[];
     }
     const list: Row[] = ((d.requests || []) as Row[])
       .sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)))
@@ -1717,7 +1926,8 @@ const load = async () => {
       }
       else {
         const i = ids.indexOf(stay[side] || '');
-        if (i >= 0) place(side, i, false);
+        // On the three questions, past the last conversation, it stays there (§6.11).
+        if (i >= 0 && !(onQ[side] && qFor(side))) place(side, i, false);
         if (arrived) fresh[side] += arrived;
       }
     }
@@ -2766,6 +2976,7 @@ const openedAt = Date.now();
 let hiddenAt = 0;
 const onWake = () => {
   if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  void confirmShown();
   const slept = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
   now.value = Date.now();
@@ -3278,7 +3489,21 @@ const recordOf = () => {
         }
       }
     }
-    if (entries.length) conversations.push({ startedAt: entries.find((e) => e.at)?.at || null, entries });
+    // The three questions to ask they were given about it (§6.11), each where it falls in time.
+    const sets = qKept.value.filter((x) => x.thread === c.id).sort((a, b) => ms(a.at) - ms(b.at));
+    for (const x of sets) for (const m of x.text.matchAll(/\bp\.\s?(\d{1,5})\b/g)) if (livePages.value.has(Number(m[1]))) cited.add(Number(m[1]));
+    const asked = (x: QSet): RecordEntry => ({
+      at: x.at, who: 'MAIA twin', tag: '3 questions to ask, written by AI', text: x.text, ai: true,
+      caption: `Asked from your phone, past this conversation, and shown there${x.shownAt ? ` at ${new Date(x.shownAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : ''}. ${patientName.value || 'The patient'} saw that you asked; it wasn't added to the conversation.`
+    });
+    const merged: RecordEntry[] = [];
+    let k = 0;
+    for (const e of entries) {
+      while (k < sets.length && e.at && ms(sets[k].at) < ms(e.at)) merged.push(asked(sets[k++]));
+      merged.push(e);
+    }
+    while (k < sets.length) merged.push(asked(sets[k++]));
+    if (merged.length) conversations.push({ startedAt: merged.find((e) => e.at)?.at || null, entries: merged });
   }
   return { conversations, pageNumbers: [...cited].sort((a, b) => a - b), missing };
 };
@@ -3781,6 +4006,13 @@ watch(() => [props.userId, props.clinicianAsId], () => {
 .mp__sheet-opt:focus-visible, .mp__sheet-cancel:focus-visible { outline: 3px solid #90caf9; outline-offset: 2px; }
 .mp__tovisit { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: #e8f0fe; color: #174ea6; padding: 10px 16px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
 .mp__tovisit strong { margin-left: auto; white-space: nowrap; }
+.mp__qabout { display: flex; align-items: center; gap: 6px; color: #5f6368; font-size: 13px; margin: 2px 0 10px; }
+.mp__gq { display: flex; align-items: center; gap: 4px; width: 100%; background: none; border: 0; padding: 0; text-align: left; font: inherit; cursor: pointer; }
+.mp__gq-more { margin-left: auto; color: #1565c0; font-weight: 500; }
+.mp__gq:focus-visible { outline: 2px solid #1565c0; outline-offset: 2px; border-radius: 4px; }
+.mp__keep { display: block; width: 100%; border: 0; border-radius: 22px; background: #1565c0; color: #fff; font: inherit; font-size: 15px; font-weight: 600; padding: 11px 16px; cursor: pointer; }
+.mp__keep:focus-visible { outline: 2px solid #174ea6; outline-offset: 2px; }
+.mp__qhint { text-align: center; }
 .mp__tovisit:focus-visible { outline: 3px solid #90caf9; outline-offset: -3px; }
 a.mp__sheet-opt { text-decoration: none; color: inherit; }
 .mp__guest-end { flex: none; white-space: nowrap; }
