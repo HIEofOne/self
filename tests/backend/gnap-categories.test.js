@@ -5,7 +5,7 @@
  * end: records, a question answered from only the granted categories, and
  * the patient's current rules checked on every read.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync } from 'crypto';
@@ -24,10 +24,7 @@ import { releaseMapping, summaryPatientName } from '../../server/privacyFilter.j
 import { extractAndSaveCategoryFiles } from '../../server/utils/lists-processor.js';
 import { CATEGORY_KEYS, requestWords } from '../../server/request-vocabulary.js';
 import { DEFAULT_PRIMARY_MODEL_ID } from '../../server/utils/primary-models.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const SPEC = readFileSync(fileURLToPath(new URL('../../Documentation/Blinded_Notary_Spec.md', import.meta.url)), 'utf8');
 
@@ -227,7 +224,6 @@ describe('real names or made-up ones', () => {
   });
 
   it('an invited guest\'s real-names rule decides over an older privacy-filtered rule for anyone (v0.21)', () => {
-    setEditionForTests('personal-as');
     const invited = 'verified-by-me';
     const older = card('old', 'allow', { categories: ['conditions', 'lab-results'] });
     const theirs = card('theirs', 'allow', { filtered: false, signature: invited, categories: ['conditions', 'lab-results'] });
@@ -363,9 +359,8 @@ class FakeCloudant {
 
 const AS_ID = 'c'.repeat(32);
 
-describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edition) => {
+describe('category requests at the endpoint', () => {
   let server, cloudant, clock, baseUrl, emails, holds, asked, answering, privatelyAsked, privately;
-  const live = edition === 'personal-as';
   const patient = () => cloudant.db('maia_users').get('pat01');
   const setCards = (cards) => { patient().sharingPolicies = cards; };
 
@@ -373,7 +368,6 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
   const PRIVATE_ANSWER = 'Your last TSH was 6.13 uIU/mL on 2025-08-11 (p. 2), and Dana Okafor saw you in April. Ask your clinician before changing the dose.';
   /** Start the app; `answerer` false is a host that answers no questions, `privateAi` false one with no private AI. */
   const start = async ({ answerer = true, answerWaitMs = 2000, privateAi = true } = {}) => {
-    setEditionForTests(edition);
     clock = Date.parse('2026-12-11T12:00:00Z');
     emails = [];
     asked = [];
@@ -427,15 +421,6 @@ describe.each(EDITIONS)('category requests at the endpoint, edition "%s"', (edit
     return request(server).post(`/api/user-groups/requests/${id}/decision`).set('x-test-user', 'pat01').send({ userId: 'pat01', decision, ...more });
   };
   const question = { actions: ['ask'], question: 'What was the last TSH?' };
-
-  if (!live) {
-    it('has no request endpoint, for these requests as for any', async () => {
-      const r = await ask(newClient());
-      expect(r.status).toBe(404);
-      expect((await request(server).options(`/gnap/as/${AS_ID}`)).body.grant_request_endpoint).toBeUndefined();
-    });
-    return;
-  }
 
   it('says which requests it takes, and whether it answers questions', async () => {
     const d = (await request(server).options(`/gnap/as/${AS_ID}`)).body;

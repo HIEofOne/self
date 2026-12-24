@@ -1,6 +1,6 @@
 {
   "name": "maia-cloud-user-app",
-  "version": "2.1.21",
+  "version": "2.1.22",
   "description": "Authenticated User app for MAIA (Medical AI Assistant) - user.agropper.xyz",
   "type": "module",
   "engines": {

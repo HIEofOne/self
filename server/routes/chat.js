@@ -7,10 +7,10 @@ import { DigitalOceanProvider } from '../../lib/chat-client/providers/digitaloce
 import { getOrCreateAgentApiKey, recreateAgentApiKey } from '../utils/agent-helper.js';
 import { ensureUserAgent, ensureSecondaryAgent } from './auth.js';
 import { policySentence, READ_SCOPES, POLICY_PURPOSES } from './policies.js';
-import { buildPolicyAdvisorContext, buildEditionAdvisorContext, advisorContextKind, latestQuestion } from '../advisor-context.js';
+import { buildEditionAdvisorContext, advisorContextKind, latestQuestion } from '../advisor-context.js';
 import { isVerified as emailTokenVerified } from '../emailVerification.js';
 import { chargeCredits, ADVISOR_QUESTION_CREDITS } from '../credits.js';
-import { isFeatureEnabled, getEdition } from '../edition.js';
+import { isFeatureEnabled } from '../edition.js';
 import { DEFAULT_PRIMARY_MODEL_ID } from '../utils/primary-models.js';
 import { agentIdentityMessage } from '../private-ask.js';
 
@@ -296,14 +296,12 @@ export default function setupChatRoutes(app, chatClient, cloudant, doClient, app
 
       const startTime = Date.now();
 
-      // Advisor context (server-assembled): the full edition's Policy
-      // Advisor when the patient opens it; in the Personal AS edition,
-      // every turn with the patient's own private AI (§9, P10). Never for
-      // deep-link visitors or shared chats — the context contains the
-      // owner's summary, policies and request history.
+      // Advisor context (server-assembled): every turn with the patient's
+      // own private AI (§9, P10). Never for deep-link visitors or shared
+      // chats — the context contains the owner's summary, policies and
+      // request history.
       const advisorKind = advisorContextKind({
-        provider, policyAdvisor: req.body?.policyAdvisor === true,
-        isDeepLink: !!req.session?.isDeepLink, shareId: shareIdForRequest, userId
+        provider, isDeepLink: !!req.session?.isDeepLink, shareId: shareIdForRequest, userId
       });
       if (advisorKind && Array.isArray(messages)) {
         try {
@@ -311,9 +309,7 @@ export default function setupChatRoutes(app, chatClient, cloudant, doClient, app
           if (advisorDoc) {
             // The patient's latest question, so a question about MAIA itself
             // gets the documentation for it.
-            const content = advisorKind === 'edition'
-              ? await buildEditionAdvisorContext(cloudant, advisorDoc, { question: latestQuestion(messages) })
-              : await buildPolicyAdvisorContext(cloudant, advisorDoc);
+            const content = await buildEditionAdvisorContext(cloudant, advisorDoc, { question: latestQuestion(messages) });
             messages.unshift({ role: 'system', content });
           }
         } catch (e) {
@@ -834,17 +830,16 @@ export default function setupChatRoutes(app, chatClient, cloudant, doClient, app
     return out;
   };
 
-  // Personal AS edition: the secondary Private AI appears only when the
+  // The secondary Private AI appears only when the
   // account has it turned on. The menu lists the public AIs
   // (server/public-ais.js) below the private AI(s) even while 'public-ai'
   // is off: choosing one asks the patient to turn it on, and the feature
   // guard refuses the chat call until then. A clinician's guest session
   // sees them only when the patient turned them on. Without public AIs
-  // registered (the full edition), vendor providers show when the feature
-  // is on, as before.
+  // registered, vendor providers show when the feature is on.
   const editionFiltered = (providers, profiles, doc, { guest = false } = {}) => {
     const publicOn = isFeatureEnabled('public-ai', doc);
-    const publicAis = getEdition() === 'personal-as' ? (chatClient.getPublicModels?.() || []) : [];
+    const publicAis = chatClient.getPublicModels?.() || [];
     const publicIds = new Set(publicAis.map((m) => m.id));
     const listPublic = publicAis.length > 0 && (publicOn || !guest);
     const listed = publicAis.length

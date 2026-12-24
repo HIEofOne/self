@@ -1,6 +1,6 @@
 # Phone-first setup — design and plan
 
-Status: **v0.25 (2026-12-22). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7), with three questions to ask (§6.11); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Status: **v0.26 (2026-12-24). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7), with three questions to ask (§6.11) and one setup on phones and computers alike, the welcome page's accounts at its top (§6.12); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
 Scope: the Personal AS edition (test.agropper.xyz). The full edition and
 group-only hosts (trustee.ai) keep their current welcome pages.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
@@ -52,14 +52,14 @@ record of it, which nobody else can read.
 | 2 | Patient | Types their email, taps **New account** | S1 → S2 | a 6-digit code is emailed |
 | 3 | Patient | Types the code, taps **Set passkey** | S2 | account created; private AI starts deploying |
 | 4 | Patient | Face ID or Touch ID; iOS asks where to save the passkey | system sheet | passkey saved; folder key made and wrapped |
-| 5 | | (The new-account email arrives; no need to open it) | | email sent |
+| 5 | | (*Welcome to MAIA* arrives: the MAIA ID and a link to it, §6.12) | | email sent |
 | 6 | Patient | Taps **Add to Apple Wallet** | S3 | the MAIA card (.pkpass) is signed |
-| 7 | Patient | Exports the records in Health, taps **Continue** | S4 | |
-| 8 | Patient | Taps **Upload the file**, picks the PDF | S5 | upload to Spaces |
+| 7 | Patient | Exports the records in Health (a 35-second video shows how), or makes a PDF | S4 | |
+| 8 | Patient | Taps **Choose the file**, picks the one PDF | S4 | upload to Spaces |
 | 9 | | (Waits, or locks the phone) | S6 Setting up | Lists → index → Summary draft, chained |
 | 10 | Patient | Sees the summary, opened at Current Medications | S7 | |
 | 11 | Patient | Taps **Verify** | S7 | meds and summary verified; filtered copy made |
-| 12 | Patient | Taps **Invite a doctor** | S8 | |
+| 12 | Patient | Taps **Got it** (a folder later, on a computer, §6.12) | S8 | |
 | 13 | Patient | Shows the QR code (on screen, or the card in Wallet) | S9 | |
 | 14 | Doctor | Scans it with the camera, types a question, taps **Send** | D1 | an ordinary request: the patient's rules apply |
 | 15 | Doctor | Types their email and the code | D2 | email verified; the request waits for the patient |
@@ -85,11 +85,10 @@ from.
 | S1 Welcome | MAIA | Your health records, and an AI that answers your doctor for you. | Email | **New account** | Sign in |
 | S2 Code | Check your email | Type the 6-digit code we sent to *a…@example.com*. | Code (`autocomplete="one-time-code"`, so iOS offers it from Mail) | **Set passkey** | Send it again |
 | S3 Card | Your MAIA card | Keep it in Wallet. It opens your MAIA, and its QR code lets your doctor ask your MAIA. | — | **Add to Apple Wallet** (Apple's badge) | Not now |
-| S4 Records | Get your health records | In the Health app: Health Records › All Records › Export PDF › Save to Files. | — | **Continue** | Open Health |
-| S5 Upload | Upload your records | Choose the PDF you saved to Files. | — | **Upload the file** | — |
+| S4 One file (v0.26; S4 and S5 before) | Add your health records | One PDF file is enough to start: the Apple Health records, the same from another app or a patient portal, or a short PDF with their name, age and current medications. A button plays *How to save your Apple Health records* (35 seconds); under it, the Health app's steps: your picture › Health Records › Export Health Records to PDF › Share › Save to Files. | — | **Choose the file** | Open Health (an iPhone) |
 | S6 Setting up | Setting up your MAIA | You can lock your phone. MAIA keeps working and opens here when it's ready. | a running clock from the upload (m:ss), then rows: Uploaded · Lists · Indexed (where on) · Your private AI · Patient Summary, each ✓ or a spinner, the step it is on now and its own time | (none while working) | — |
 | S7 Summary | Your Patient Summary | The summary, opened at **Current Medications**, which is highlighted. | — | **Verify** | Something's wrong |
-| S8 Ready | Your MAIA is ready | Show your doctor your QR code, so they can ask your MAIA. | — | **Invite a doctor** (since v0.13, the + sheet: someone here now, an invitation link, or the MAIA card, §6.10) | Later |
+| S8 Ready | Your MAIA is ready | (v0.26) When convenient, we recommend creating a MAIA Patient Folder using Chrome by signing in with your passkey on your personal computer. Use the link in your welcome email. You will be able to add more health records and index them into a comprehensive knowledge base for your private MAIA. | — | **Got it** (suggested), **Let's do it now** (§6.12; before v0.26 *Invite a doctor*, now on the + sheet) | — |
 | S9 QR | Your MAIA card (v0.13; was *Show this to your doctor*) | A large QR code, with the patient's name (as their Patient Summary gives it) and MAIA ID under it. On an iPhone **Add to Photos and Wallet** and "Choose Save Image, which puts it in Photos. Then in Photos, swipe up on it and tap Add Pass to Wallet."; elsewhere **Save image**. The switch *Ask for an email in person too* (§6.10) | — | (none: S10 appears when they ask) | Done |
 | S10 Let in | *Dr. Lee Park* is asking | *lpark@clinic.example*, verified: "What medications is she on?" Let them in to make them your doctor: real names, they may read your records and ask your MAIA anything, and they keep a record of what you share. | — | **Let them in** | Decide this request only |
 | S11 My MAIA | My MAIA | Only you see this. Ask about your records, for example "What are my current medications?" | the entry box: "Ask your MAIA" | (Send) | — |
@@ -137,9 +136,9 @@ Notes:
 ### Menus (☰)
 
 Before sign-in: **Sign in** · **About MAIA** (the landing page, `/`) ·
-**Set up with a folder on a computer** (today's flow: on a computer it opens
-there, `/?setup=folder`; on a phone it says how) · **Ask Claude about MAIA**
-· **How requests travel** · **Community forum**.
+**Ask Claude about MAIA** · **How requests travel** · **Community forum**.
+(Until v0.26 also *Set up with a folder on a computer*: a new MAIA now starts
+the same way everywhere, and its folder comes later, §6.12.)
 
 The patient, signed in on the phone: **Conversations** (the encounter
 screen, whose first page is *My MAIA*, S11) · **Show my QR code** · **My doctors** (stop one) · **Patient
@@ -269,7 +268,8 @@ An Android version (Google Wallet) would need a Google Cloud issuer account;
 not in this plan.
 
 ### 6.4 New-account email
-Subject "Your MAIA is set up". Body: the MAIA ID, the link to open MAIA,
+(v0.26: built as *Welcome to MAIA*, sent with the first passkey, §6.12. What
+follows was the earlier plan.) Subject "Your MAIA is set up". Body: the MAIA ID, the link to open MAIA,
 **Add to Apple Wallet** (for anyone who skipped S3), how to sign in on a
 computer, how to delete the account, and that until a folder is chosen
 MAIA's copy is the working copy. No name and no health details. The welcome
@@ -902,6 +902,87 @@ of requests gives every one, with `shownAt` (`guestQuestions`
 `keepGuestQuestions` in `server/gnap/questions.js`, kept in
 `questions_<userId>` in `maia_gnap`).
 
+### 6.12 One setup, and the welcome page's accounts
+
+Asked 2026-12-24. A new MAIA starts the same way on a phone and on a
+computer, in any browser, with one file at most; the folder comes later.
+
+**The welcome page.** Under the heading, now *MAIA and Trustee Host Group*
+(the host's group, or just *MAIA*), comes every account button, link and
+badge (`src/components/WelcomeAccounts.vue`), then the page's text, the tour
+video, the maps and the footer. Notices about a group invitation come just
+above it. The full edition's welcome page is as before.
+- One button. **Get Started** when the browser knows no MAIA (no setup
+  cookie, no MAIA signed in here); **Continue setting up** *robin42* when
+  its setup cookie names a MAIA that has no passkey yet (it opens `/start`
+  at *Set your passkey*: the signed cookie reopens the MAIA,
+  `POST /api/temporary/start`); otherwise **Sign in to** *robin42*, the MAIA
+  that signed in here last, with a small *Delete account* under it.
+- This device's other MAIAs as badges, each with **Sign in** and **Delete
+  account**: the MAIAs that signed in here (up to five, most recent first,
+  `maia_recent_user_ids`), and those in folders on this computer.
+- Two links: **Sign in with your MAIA ID** (the passkey view at the MAIA ID
+  field) and **Start a new MAIA account** (`/start`); with Get Started,
+  **Sign in with a passkey** (any passkey for this site) instead of the
+  second.
+- A MAIA that signed in here signs in and is deleted with its passkey on
+  this page, the passkey sheet opening inside the tap (its options fetched
+  ahead, as Safari needs). One in a folder on this computer goes through the
+  folder flows as before (Continue, Restore, and the delete that also cleans
+  the folder). Which button comes first is `welcomeAccounts` in
+  `src/utils/phoneSetup.ts`.
+
+**The cookie, in case the patient goes away.** Before the passkey, the
+setup's signed cookie (`maia_temp_user`, seven days) keeps the MAIA, so
+Continue setting up finds it. From the passkey on, the server sets
+`maia_last_user` (signed, a year, Personal AS only, never the admin) at
+every passkey made or used: a hint, not a credential, that names the MAIA
+the welcome page offers to sign in to; `GET /api/welcome-status` reports it
+as `lastUserId` while the account exists, and deleting the account clears
+it. A cookie the server sets outlasts Safari's seven-day limit on what a
+page stores itself (`maia_last_user_id` in localStorage, kept too). A
+session still open (24 hours) goes straight back to the setup screen it
+was on.
+
+**Welcome to MAIA.** When a new MAIA saves its first passkey (not a
+replaced one), the server emails its verified address once
+(`server/welcome-email.js`, `welcomeEmailSentAt`): its MAIA ID; that its
+passkey signs it in on any phone or computer that shares the passkey (for
+example through iCloud Keychain or Google Password Manager); the link
+`/?signin=<MAIA ID>`, which opens the welcome page with **Sign in to** that
+MAIA; and the folder suggestion. Nothing from the records. Without an email
+service (a local run) it is logged, not sent, and stays to be sent.
+
+**The steps, on any device.** Email, code and passkey (S1, S2) as in phase
+A. Then S4, one file: one screen, one PDF (Apple Health's, another app's or
+a portal's, or a short one the patient makes with their name, age and
+current medications), with the 35-second video of saving the Apple Health
+records (`public/apple-health-export.mp4`; its button shows only where the
+host serves the file) and the Health app's steps. A PDF
+that isn't Apple Health's builds no Lists, and the summary is drafted from
+its text. Then S6 and S7 as before, then S8: the folder suggestion, with
+**Got it** suggested and **Let's do it now**.
+- On a computer, after a sign-in, `PatientPhone` with `setupOnly` asks
+  `GET /api/phone-setup/records?peek=1` (which only reads: it never starts
+  the chain) and shows these screens until the summary is verified, unless
+  the records came from a folder (`fromSetup` false: a MAIA set up with a
+  folder before, which finishes in the full MAIA as before;
+  `needsSetupScreens` in `src/utils/phoneRecords.ts`).
+- **Got it** opens the chat: on a phone the patient's phone screen (*My
+  MAIA* first), on a computer the full MAIA, with no setup checklist over it.
+  At the next sign-in it opens if a step is missing, and, in Chrome or a
+  related browser on a computer, while no folder is chosen: that is where
+  the welcome email sent them for it (Workbook → Setup has it too).
+- **Let's do it now** in Chrome or a related browser on a computer opens the
+  full MAIA and the folder picker at once (still inside the tap), with the
+  setup checklist showing its progress. Anywhere else a card says the MAIA
+  Patient Folder works only in Chrome and related browsers on a computer,
+  and to open the welcome email's link there.
+
+The welcome page's folder-first form ("Or set up with a folder on this
+computer", `/?setup=folder`) is gone, with its ☰ entry, and so is S8's
+*Invite a doctor* (the + sheet has it).
+
 ## 7. Plan
 
 | Phase | What | Depends on |
@@ -1097,6 +1178,13 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.26 (2026-12-24): one setup on phones and computers, in any browser:
+  email, code and passkey, the *Welcome to MAIA* email, one file with a
+  35-second Apple Health video, the summary, then a MAIA Patient Folder
+  suggested for later (Got it, or Let's do it now in Chrome on a computer);
+  the welcome page's account buttons, badges and links at its top under
+  *MAIA and <group> Host Group*; a year-long cookie names the MAIA that last
+  signed in (§6.12).
 - v0.25 (2026-12-22): three questions to ask, past the last conversation
   on the patient's phone, and on a guest's while a rule lets them ask MAIA
   anything, in their record once their phone has shown it, and shown to the

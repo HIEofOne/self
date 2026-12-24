@@ -73,7 +73,7 @@ import setupInterviewRoutes from './routes/interview.js';
 import { setupPhoneRecordsRoutes } from './routes/phone-records.js';
 import { setupMyMaiaRoutes } from './routes/my-maia.js';
 import { createPhoneRecords } from './phone-records.js';
-import { combinedSummaryReview, getEdition, isFeatureEnabled, getHostRole, isGroupOnlyHost } from './edition.js';
+import { isFeatureEnabled, getHostRole, isGroupOnlyHost } from './edition.js';
 import { medsFromSummary } from './utils/summary-sections.js';
 import { createFeatureGuard } from './edition-routes.js';
 import {
@@ -838,11 +838,8 @@ let deployedVersion = '';
 try {
   deployedVersion = JSON.parse(readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version || '';
 } catch { /* version stays blank; the client then never prompts */ }
-app.get('/health', (req, res) => res.json({ status: 'ok', app: 'maia-cloud-user-app', version: deployedVersion, edition: getEdition() }));
-app.listen(PORT, () => console.log(`User app server listening on port ${PORT} (startup in progress, edition: ${getEdition()}, host role: ${getHostRole()})`));
-if (isGroupOnlyHost() && getEdition() !== 'personal-as') {
-  console.warn('[edition] MAIA_HOST_ROLE=group-only expects MAIA_EDITION=personal-as: its group request page and routing use GNAP.');
-}
+app.get('/health', (req, res) => res.json({ status: 'ok', app: 'maia-cloud-user-app', version: deployedVersion }));
+app.listen(PORT, () => console.log(`User app server listening on port ${PORT} (startup in progress, host role: ${getHostRole()})`));
 
 // Auto-provision CouchDB droplet for cloud deployments (any non-localhost URL = cloud)
 const appUrl = process.env.PUBLIC_APP_URL || '';
@@ -998,15 +995,9 @@ const doClient = new DigitalOceanClient(doToken, {
   region: getDoRegion()
 });
 
-// Resolve OpenSearch database_id at startup (for KB creation) — async, warms the cache.
-// This CREATES the account's cluster ($19.60/month) when none exists, so the
-// Personal AS edition skips it: there the cluster is resolved only when a
-// member first indexes (I-26; group_requests.md §12.4).
-if (getEdition() === 'full') {
-  getOrCreateOpenSearchDatabaseId(doClient, cloudant).catch(err =>
-    console.warn(`[OpenSearch] Startup resolution failed: ${err.message}`)
-  );
-}
+// The OpenSearch database_id is resolved only when a member first indexes,
+// not at startup: resolving it CREATES the account's cluster ($19.60/month)
+// when none exists (I-26; group_requests.md §12.4).
 
 // Simple in-memory caches to reduce repeated DO API calls
 const RESOURCE_CACHE_TTL = 30 * 1000; // 30 seconds
@@ -1624,12 +1615,12 @@ app.use(session({
 // The server's own loopback calls (the pipeline's indexing worker) carry a
 // secret made here at startup; it never leaves this process.
 const INTERNAL_CALL_SECRET = randomBytes(32).toString('base64url');
-// In the Personal AS edition the admin manages accounts but can't open a
-// patient's own data through the app (restrictAdmin).
+// The admin manages accounts but can't open a patient's own data through
+// the app (restrictAdmin).
 app.use('/api', createApiGuard({
   getDeepLinkOwnerId: (req) => getOwnerIdForDeepLinkSession(req, cloudant),
   internalSecret: INTERNAL_CALL_SECRET,
-  restrictAdmin: () => getEdition() === 'personal-as'
+  restrictAdmin: () => true
 }));
 
 // Edition feature gate (I-26): every route belongs to a feature
@@ -1660,7 +1651,7 @@ setupEditionRoutes(app, cloudant, auditLog, {
 });
 // Personal AS setup checklist state (derived; group_requests.md §5).
 setupSetupRoutes(app, cloudant);
-// Patient Summary by interview (Personal AS edition, §5 D11). The helpers
+// Patient Summary by interview (§5 D11). The helpers
 // are declared further down this file, so they are looked up at call time.
 setupInterviewRoutes(app, {
   cloudant,
@@ -1670,7 +1661,8 @@ setupInterviewRoutes(app, {
 });
 
 // Passkey routes
-setupAuthRoutes(app, passkeyService, cloudant, doClient, auditLog, { invalidateResourceCache });
+// sendEmail is called later, once sendPlainEmail (below) exists: the Welcome to MAIA email.
+setupAuthRoutes(app, passkeyService, cloudant, doClient, auditLog, { invalidateResourceCache, sendEmail: (...args) => sendPlainEmail(...args) });
 
 // Chat routes
 setupChatRoutes(app, chatClient, cloudant, doClient, appendUserProvisioningEvent);
@@ -1706,8 +1698,8 @@ const gnapHooks = {};
 const { runDailyGroupMaintenance, runHourlyMailPull, pullSameHostMembers } = setupGroupRoutes(app, cloudant, auditLog, {
   sendEmail: sendPlainEmail, gnapHooks
 });
-// GNAP: the personal AS's only external API in the Personal AS edition
-// (group_requests.md §10, P4–P6). Its paths don't exist in the full edition.
+// GNAP: the personal AS's only external API (group_requests.md §10,
+// P4–P6).
 // The group routes go first: gnap.js ends with a catch-all OPTIONS /gnap/*.
 setupGnapGroupRoutes(app, { cloudant, auditLog, sendEmail: sendPlainEmail, pullNow: pullSameHostMembers });
 // Documents others add wait sealed in Spaces, under the patient's prefix (P9).
@@ -10610,9 +10602,9 @@ app.post('/api/user/notification-email', async (req, res) => {
         // Record a fresh verification in the persistent log (surfaces in maia-log).
         if (verified) {
           appendUserProvisioningEvent(userId, { event: 'email-verified', email: doc.email }).catch(() => {});
-          // Personal AS edition: the private AI waits for a verified email;
-          // start it now, in the background (§9).
-          if (getEdition() === 'personal-as' && !doc.assignedAgentId) {
+          // The private AI waits for a verified email; start it now, in
+          // the background (§9).
+          if (!doc.assignedAgentId) {
             import('./routes/auth.js')
               .then(({ ensureUserAgent }) => ensureUserAgent(doClient, cloudant, doc))
               .catch((e) => console.warn(`[AGENT] Background start for ${userId} failed:`, e?.message || e));
@@ -10728,7 +10720,7 @@ app.post('/api/pipeline/advance', async (req, res) => {
     // itself never needed verified meds (the wizard always indexed
     // first); the estimate the form showed covers this run.
     // Also when the index is done but records added since aren't in it yet
-    // (the Personal AS edition's "Search all my records" uploads new files
+    // ("Search all my records" uploads new files
     // from the folder, then asks again).
     const unindexed = (Array.isArray(userDoc.files) ? userDoc.files : []).some((f) => f?.bucketKey
       && !f.inKnowledgeBase && !f.isReference && !/\/archived\//i.test(f.bucketKey) && !/references\//i.test(f.bucketKey));
@@ -12335,7 +12327,7 @@ function serverReplaceMedicationsInSummary(summaryText, newMedsText, markVerifie
 }
 
 async function buildPatientSummaryPromptForUser(userId, userDoc, profileKey = 'default', { onRecords } = {}) {
-  // Personal AS edition without "Search all my records": there is no
+  // Without "Search all my records" there is no
   // knowledge base. The summary comes from the deterministic blocks alone,
   // read from EVERY registered record (un-indexed files never move into the
   // KB folder), with a prompt that says so (group_requests.md §5, D11).
@@ -14994,7 +14986,6 @@ app.get('/api/patient-summary', async (req, res) => {
  *  next draft and the Lists view). A summary without the section leaves
  *  the list as it is. */
 function syncMedsFromVerifiedSummary(doc, text) {
-  if (!combinedSummaryReview()) return;
   const meds = medsFromSummary(text);
   if (meds === null) return;
   doc.currentMedications = meds;
@@ -15714,9 +15705,9 @@ if (isProduction) {
     }));
     console.log(`[DO Inference] Accessible models: ${[...availableModels].join(', ') || 'none'}`);
     chatClient.enableDOInference(inferenceKey, availableModels);
-    // Public AIs in the chat's AI menu (Personal AS edition): the most
-    // expensive models serverless inference offers (server/public-ais.js).
-    if (getEdition() === 'personal-as' && !isGroupOnlyHost()) await enablePublicAis(chatClient, inferenceKey);
+    // Public AIs in the chat's AI menu: the most expensive models
+    // serverless inference offers (server/public-ais.js).
+    if (!isGroupOnlyHost()) await enablePublicAis(chatClient, inferenceKey);
     // "Ask about MAIA": MAIA_ASK_MODEL (Claude Opus 5.5 by default), else Claude Sonnet 4.6.
     for (const model of [...new Set([process.env.MAIA_ASK_MODEL || DEFAULT_ASK_MODEL, FALLBACK_ASK_MODEL])]) {
       if (await probePublicAi(inferenceKey, model)) { askInference = { key: inferenceKey, model }; break; }

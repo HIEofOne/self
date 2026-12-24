@@ -4,16 +4,13 @@
  * of the journey, and the Patient Summary draft once the private AI is
  * ready, without the phone; and the routes the phone's screens call.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
 import { createPhoneRecords } from '../../server/phone-records.js';
 import { setupPhoneRecordsRoutes } from '../../server/routes/phone-records.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 class FakeCloudant {
   constructor(docs = []) { this.docs = new Map(docs.map((d) => [d._id, JSON.parse(JSON.stringify(d))])); }
@@ -77,8 +74,7 @@ const upload = async (pr) => {
   await pr.running('robin42')?.done;
 };
 
-describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) => {
-  beforeEach(() => setEditionForTests(edition));
+describe('the server-run setup chain', () => {
 
   it('registers the upload once and makes it the Lists file', async () => {
     const { cloudant, phoneRecords } = setup();
@@ -126,8 +122,8 @@ describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) =>
     await upload(phoneRecords);
     expect(calls.lists).toEqual([{ userId: 'robin42', bucketKey: KEY, fileName: 'Health Records - Robin - 2026.pdf', force: false }]);
     expect(calls.draft).toBe(1);
-    // Indexing is part of the journey in the full edition only (Personal AS: "Search all my records", off).
-    expect(calls.indexing).toBe(edition === 'full' ? 1 : 0);
+    // Indexing is part of the journey only once "Search all my records" is on.
+    expect(calls.indexing).toBe(0);
     const p = await phoneRecords.progress('robin42');
     expect(p.stages.lists.status).toBe('done');
     expect(p.stages.summary.status).toBe('done');
@@ -136,7 +132,7 @@ describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) =>
     expect(p.agent).toBe('ready');
     expect(p.appleHealth).toBe(true);
     expect(p.files).toEqual([{ fileName: 'Health Records - Robin - 2026.pdf', bucketKey: KEY, fileSize: 123456 }]);
-    expect('indexed' in p.stages).toBe(edition === 'full');
+    expect('indexed' in p.stages).toBe(false);
   });
 
   it('says the summary is waiting while the private AI deploys', async () => {
@@ -262,6 +258,18 @@ describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) =>
     expect(calls.draft).toBe(1);
   });
 
+  it('only reads when asked to (a computer deciding on the setup screens, §6.12), and says where the records came from', async () => {
+    const files = [{ bucketKey: KEY, fileName: 'a.pdf', fileSize: 1 }];
+    const { calls, phoneRecords } = setup([{ ...NEW_MAIA, agentEndpoint: 'https://agent.example', files, initialFile: files[0] }]);
+    const p = await phoneRecords.progress('robin42', { start: false });
+    expect(p).toMatchObject({ running: false, fromSetup: false });
+    expect(phoneRecords.running('robin42')).toBeNull();
+    expect(calls.lists).toHaveLength(0);
+    const { phoneRecords: pr2 } = setup();
+    await pr2.register('robin42', { bucketKey: KEY, fileName: 'a.pdf', fileSize: 1 });
+    expect((await pr2.progress('robin42', { start: false })).fromSetup).toBe(true);
+  });
+
   it('does nothing once a Patient Summary is saved', async () => {
     const files = [{ bucketKey: KEY, fileName: 'a.pdf', fileSize: 1 }];
     const { calls, phoneRecords } = setup([{ ...NEW_MAIA, files, patientSummary: 'Robin, 40', draftPatientSummary: { text: 'old draft' } }]);
@@ -275,7 +283,6 @@ describe.each(EDITIONS)('the server-run setup chain, edition "%s"', (edition) =>
   });
 });
 
-// The routes are the Personal AS edition's; the full edition answers as before (no such route).
 const makeApp = async (pr) => {
   const app = express();
   app.use(express.json());
@@ -284,18 +291,13 @@ const makeApp = async (pr) => {
   return serve(app);
 };
 
-describe.each(EDITIONS)('the phone records routes, edition "%s"', (edition) => {
-  beforeEach(() => setEditionForTests(edition));
+describe('the phone records routes', () => {
 
-  it(edition === 'personal-as' ? 'registers an upload and reports progress' : 'are not there', async () => {
+  it('registers an upload and reports progress', async () => {
     const { phoneRecords } = setup();
     const server = await makeApp(phoneRecords);
     const res = await request(server).post('/api/phone-setup/records').set('x-test-user', 'robin42')
       .send({ bucketKey: KEY, fileName: 'a.pdf', fileSize: 5, isAppleHealth: true });
-    if (edition !== 'personal-as') {
-      expect(res.status).toBe(404);
-      return;
-    }
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.files).toEqual([{ fileName: 'a.pdf', bucketKey: KEY, fileSize: 5 }]);
@@ -303,9 +305,19 @@ describe.each(EDITIONS)('the phone records routes, edition "%s"', (edition) => {
     const again = await request(server).get('/api/phone-setup/records').set('x-test-user', 'robin42');
     expect(again.body.draft).toContain('metformin');
     expect(again.body.appleHealth).toBe(true); // the phone's check, passed on
+    expect(again.body.fromSetup).toBe(true);
   });
 
-  it.runIf(edition === 'personal-as')('refuses without a sign-in, and a file outside the account', async () => {
+  it('?peek=1 reads without starting the chain', async () => {
+    const files = [{ bucketKey: KEY, fileName: 'a.pdf', fileSize: 1 }];
+    const { calls, phoneRecords } = setup([{ ...NEW_MAIA, agentEndpoint: 'https://agent.example', files, initialFile: files[0] }]);
+    const server = await makeApp(phoneRecords);
+    const res = await request(server).get('/api/phone-setup/records?peek=1').set('x-test-user', 'robin42');
+    expect(res.body).toMatchObject({ success: true, running: false, fromSetup: false });
+    expect(calls.lists).toHaveLength(0);
+  });
+
+  it('refuses without a sign-in, and a file outside the account', async () => {
     const { phoneRecords } = setup();
     const server = await makeApp(phoneRecords);
     expect((await request(server).get('/api/phone-setup/records')).status).toBe(401);

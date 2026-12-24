@@ -23,7 +23,7 @@
  *   GET     /api/gnap/request-link      the personal AS address (made on first use)
  *   POST    /api/gnap/request-link/rotate   a new address; every direct grant stops
  *
- * Personal AS edition only (feature `gnap`); elsewhere these paths don't exist.
+ * Feature `gnap`.
  */
 import { randomBytes } from 'crypto';
 import express from 'express';

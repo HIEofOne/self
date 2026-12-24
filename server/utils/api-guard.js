@@ -107,8 +107,8 @@ export const ADMIN_ACCOUNT_ROUTES = /^\/api\/(admin|billing)\//;
 /**
  * @param {object} deps
  * @param {(req) => Promise<string|null>} deps.getDeepLinkOwnerId owner of the guest's shared chat
- * @param {() => boolean} [deps.restrictAdmin] when true (the Personal AS
- *        edition), an admin session may act for another account only on
+ * @param {() => boolean} [deps.restrictAdmin] when true (always, in
+ *        server/index.js), an admin session may act for another account only on
  *        account-management routes, never on a patient's own data
  */
 export function createApiGuard({ getDeepLinkOwnerId, internalSecret = null, restrictAdmin = () => false } = {}) {

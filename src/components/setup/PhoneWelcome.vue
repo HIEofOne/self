@@ -10,8 +10,6 @@
     <nav v-if="menuOpen" class="pw-sheet" aria-label="Menu">
       <button type="button" @click="menuSignIn">Sign in</button>
       <a href="/">About MAIA</a>
-      <a v-if="folderSetupHere" href="/?setup=folder">Set up with a folder on this computer</a>
-      <button v-else type="button" @click="menuOpen = false; showComputer = true">Set up with a folder on a computer</button>
       <a href="/ask">Ask Claude about MAIA</a>
       <a href="/MAIA_Request_Map.html">How requests travel</a>
       <a href="https://forum.agropper.xyz" target="_blank" rel="noopener">Community forum</a>
@@ -45,13 +43,13 @@
 
       <!-- S2 Code, then the passkey -->
       <template v-else>
-        <h1 class="pw-title">{{ !ready ? 'Check your email' : ready.kind === 'sign-in' ? 'Welcome back' : 'Set your passkey' }}</h1>
-        <p v-if="!ready" class="pw-text">
+        <h1 class="pw-title">{{ resuming ? 'Set your passkey' : !ready ? 'Check your email' : ready.kind === 'sign-in' ? 'Welcome back' : 'Set your passkey' }}</h1>
+        <p v-if="!ready && !resuming" class="pw-text">
           Type the 6-digit code we sent to <span class="pw-nowrap">{{ maskEmail(email) }}</span>.
           <span v-if="devCode" class="pw-dev">(local test: {{ devCode }})</span>
         </p>
         <input
-          v-if="!ready"
+          v-if="!ready && !resuming"
           :value="code"
           class="pw-input pw-code"
           type="text"
@@ -70,7 +68,7 @@
         <button class="pw-button" type="button" :disabled="!ready || busy" @click="finish">
           {{ busy ? 'One moment…' : (ready?.kind === 'sign-in' ? 'Sign in' : 'Set passkey') }}
         </button>
-        <div v-if="!ready" class="pw-links">
+        <div v-if="!ready && !resuming" class="pw-links">
           <button class="pw-link" type="button" :disabled="busy || checking" @click="sendCode(true)">Send it again</button>
           <span aria-hidden="true">·</span>
           <button class="pw-link" type="button" :disabled="busy" @click="changeEmail">Change email</button>
@@ -80,18 +78,13 @@
       <p v-if="checking" class="pw-note">Checking…</p>
       <p v-if="error" class="pw-error" role="alert">{{ error }}</p>
       <p v-else-if="note" class="pw-note">{{ note }}</p>
-      <p v-if="showComputer" class="pw-note">
-        On a computer, open {{ host }} in Chrome and choose “Or set up with a folder on this computer”: your records stay in a folder there.
-      </p>
     </main>
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * The welcome on a phone (Documentation/Phone_First_Setup.md, phase A): S1 takes an email for a
- * new MAIA, S2 takes the code and makes the passkey (or signs in to the MAIA that email already
- * has), and the passkey's own secret carries the folder key made here. ☰ holds everything else.
+ * The start of every new MAIA, on a phone or a computer (Documentation/Phone_First_Setup.md, phase A and §6.12): S1 takes an email for a new MAIA, S2 takes the code and makes the passkey (or signs in to the MAIA that email already has), and the passkey's own secret carries the folder key made here; a setup left before its passkey resumes at the passkey. ☰ holds everything else.
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import {
@@ -104,11 +97,11 @@ import { cleanCode, forgetUserId, isEmail, maskEmail, readEmailNext, rememberUse
 import { hasPrfSecret, rememberPrfSecret, syncFolderKeyWithPasskey, takePrfSecret, withPrf, withPrfAtCreation } from '../../utils/passkeyFolderKey';
 import { ensureBrowserFolderKey } from '../../utils/folderKey';
 
-// folderSetupHere: this browser can keep a folder (Chrome on a computer), so ☰ offers that setup here.
-defineProps<{ folderSetupHere?: boolean }>();
+// resumeUserId: this browser's setup (its signed cookie) made a MAIA that has no passkey yet:
+// open at "Set your passkey" for it (the cookie restores its session).
+const props = defineProps<{ resumeUserId?: string | null }>();
 const emit = defineEmits<{ authenticated: [user: Record<string, unknown>] }>();
 
-const host = window.location.host;
 const step = ref<'email' | 'code'>('email');
 const email = ref('');
 const code = ref('');
@@ -118,7 +111,6 @@ const busy = ref(false);
 const checking = ref(false);
 const error = ref('');
 const note = ref('');
-const showComputer = ref(false);
 const menuOpen = ref(false);
 
 type Ready =
@@ -331,8 +323,32 @@ const refreshIfOld = () => {
   if (document.visibilityState !== 'visible' || signingIn.value || busy.value || ready.value || step.value !== 'email') return;
   if (isStale(signInOptions, FRESH_MS)) void prepareSignInSheet();
 };
+// A setup left before its passkey: its cookie reopens the MAIA (POST /api/temporary/start
+// without forceNew), then the passkey prompt's options are fetched for S2's button.
+const resuming = ref(false);
+const resume = async (userId: string) => {
+  step.value = 'code';
+  resuming.value = true;
+  checking.value = true;
+  try {
+    const { r, d: s } = await post('/api/temporary/start', {});
+    if (!r.ok || !s.authenticated || s.user?.userId !== userId) { changeEmail(); return; }
+    const { r: r2, d: o } = await post('/api/passkey/register', { userId, displayName: s.user.displayName || userId });
+    if (!r2.ok || !o?.challenge) { changeEmail(); error.value = 'The passkey couldn’t be started. Type your email to try again.'; return; }
+    o.hints = ['client-device'];
+    ready.value = { kind: 'register', userId, options: o };
+  } catch {
+    changeEmail();
+    error.value = 'MAIA couldn’t be reached. Check your connection and try again.';
+  } finally {
+    checking.value = false;
+    resuming.value = false;
+  }
+};
+
 let freshTimer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
+  if (props.resumeUserId) void resume(props.resumeUserId);
   void prepareSignInSheet();
   freshTimer = setInterval(refreshIfOld, 60_000);
   document.addEventListener('visibilitychange', refreshIfOld);

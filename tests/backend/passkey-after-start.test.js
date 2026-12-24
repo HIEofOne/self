@@ -5,16 +5,13 @@
  * after the agent was created must release its lock (a lock left behind
  * made every later call for the account wait forever).
  */
-import { describe, it, expect, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import session from 'express-session';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
 import setupAuthRoutes, { ensureUserAgent } from '../../server/routes/auth.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 class Store {
   constructor(docs = []) { this.docs = new Map(docs.map((d) => [d._id, { ...structuredClone(d), _rev: '1-x' }])); this.n = 1; }
@@ -53,9 +50,8 @@ describe('a start that fails after the agent was created', () => {
   });
 });
 
-describe.each(EDITIONS)('adding a passkey while the private AI cannot start, edition "%s"', (edition) => {
+describe('adding a passkey while the private AI cannot start', () => {
   it('the passkey is saved and the sign-up goes on', async () => {
-    setEditionForTests(edition);
     const store = new Store([{ _id: 'ann01', userId: 'ann01', displayName: 'ann01', emailVerified: true, temporaryAccount: true, challenge: 'chal-1' }]);
     const passkeys = {
       rpID: 'localhost',

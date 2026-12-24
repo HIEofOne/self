@@ -1,7 +1,5 @@
 /**
- * Small helpers for setting up a MAIA on a phone (Documentation/Phone_First_Setup.md,
- * phase A): checking the email and code as they are typed, and the MAIA ID
- * this device remembers so its next sign-in can name the passkey.
+ * Small helpers for setting up a MAIA (Documentation/Phone_First_Setup.md, phase A and §6.12): checking the email and code as they are typed, the MAIA IDs this device remembers so a sign-in can name the passkey, and which accounts the welcome page offers at its top.
  */
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -39,12 +37,103 @@ export function rememberedUserId(s: KeyStore | null = store()): string | null {
   } catch { return null; }
 }
 
-export function rememberUserId(userId: string, s: KeyStore | null = store()): void {
-  try { if (ID_RE.test(String(userId || ''))) s?.setItem(LAST_ID_KEY, userId); } catch { /* private mode */ }
+// Every MAIA that signed in on this device, most recent first (a few): the
+// welcome page's other accounts, each with Sign in and Delete account.
+const RECENT_KEY = 'maia_recent_user_ids';
+const RECENT_MAX = 5;
+
+export function recentUserIds(s: KeyStore | null = store()): string[] {
+  let list: unknown = [];
+  try { list = JSON.parse(s?.getItem(RECENT_KEY) || '[]'); } catch { list = []; }
+  const ids = (Array.isArray(list) ? list : []).filter((v): v is string => typeof v === 'string' && ID_RE.test(v));
+  const last = rememberedUserId(s);
+  return [...new Set(last ? [last, ...ids] : ids)].slice(0, RECENT_MAX);
 }
 
+export function rememberUserId(userId: string, s: KeyStore | null = store()): void {
+  if (!ID_RE.test(String(userId || ''))) return;
+  try {
+    const list = [userId, ...recentUserIds(s).filter((v) => v !== userId)].slice(0, RECENT_MAX);
+    s?.setItem(LAST_ID_KEY, userId);
+    s?.setItem(RECENT_KEY, JSON.stringify(list));
+  } catch { /* private mode */ }
+}
+
+/** Forget the last MAIA ID (its account is gone, or its passkey isn't on this device). */
 export function forgetUserId(s: KeyStore | null = store()): void {
-  try { s?.removeItem(LAST_ID_KEY); } catch { /* nothing to forget */ }
+  try {
+    const last = rememberedUserId(s);
+    s?.removeItem(LAST_ID_KEY);
+    if (last) s?.setItem(RECENT_KEY, JSON.stringify(recentUserIds(s).filter((v) => v !== last)));
+  } catch { /* nothing to forget */ }
+}
+
+/** Forget one MAIA (its account was deleted): from the list, and as the last one. */
+export function forgetMaia(userId: string, s: KeyStore | null = store()): void {
+  try {
+    const rest = recentUserIds(s).filter((v) => v !== userId);
+    if (rememberedUserId(s) === userId) s?.removeItem(LAST_ID_KEY);
+    s?.setItem(RECENT_KEY, JSON.stringify(rest));
+  } catch { /* nothing to forget */ }
+}
+
+/** The welcome email's link names its MAIA: `?signin=<MAIA ID>`. */
+export function readSignInParam(search: string): string | null {
+  try {
+    const v = new URLSearchParams(search).get('signin') || '';
+    return ID_RE.test(v) ? v : null;
+  } catch { return null; }
+}
+
+/** A MAIA this device knows: from a folder on this computer, or one that signed in here. */
+export interface KnownMaia { userId: string; displayName: string; folder: boolean }
+
+/** What the welcome page offers first (§6.12). */
+export type WelcomePrimary =
+  | { kind: 'get-started' }
+  | { kind: 'continue-setup'; userId: string }
+  | { kind: 'sign-in'; maia: KnownMaia };
+
+/**
+ * The welcome page's top: one button (Get Started; Continue setting up a
+ * MAIA that has no passkey yet; or Sign in to the MAIA that signed in here
+ * last), then this device's other MAIAs, each with Sign in and Delete account.
+ * `setupUserId`: the account of this browser's setup cookie, when it has no
+ * passkey yet. `lastUserId`: the server's cookie of the last sign-in here.
+ * `recent`: the MAIA IDs this device remembers, most recent first.
+ * `folders`: the MAIAs found in this computer's folders.
+ */
+export function welcomeAccounts(o: {
+  setupUserId?: string | null;
+  lastUserId?: string | null;
+  recent?: string[];
+  folders?: Array<{ userId: string; displayName?: string }>;
+}): { primary: WelcomePrimary; others: KnownMaia[] } {
+  const known = new Map<string, KnownMaia>();
+  const add = (userId: string | null | undefined, displayName?: string, folder = false) => {
+    if (!userId || !ID_RE.test(userId)) return;
+    const had = known.get(userId);
+    known.set(userId, {
+      userId,
+      displayName: had?.displayName && had.displayName !== userId ? had.displayName : (displayName || userId),
+      folder: !!had?.folder || folder
+    });
+  };
+  for (const id of o.recent || []) add(id);
+  add(o.lastUserId);
+  for (const f of o.folders || []) add(f.userId, f.displayName, true);
+  const setup = o.setupUserId && ID_RE.test(o.setupUserId) ? o.setupUserId : null;
+  if (setup) {
+    known.delete(setup);
+    return { primary: { kind: 'continue-setup', userId: setup }, others: [...known.values()] };
+  }
+  // The most recent sign-in: this device's own memory first, then the server's cookie, then a folder.
+  const firstId = (o.recent || []).find((id) => known.has(id)) || (o.lastUserId && known.has(o.lastUserId) ? o.lastUserId : null)
+    || (o.folders || []).map((f) => f.userId).find((id) => known.has(id)) || null;
+  if (!firstId) return { primary: { kind: 'get-started' }, others: [] };
+  const maia = known.get(firstId)!;
+  known.delete(firstId);
+  return { primary: { kind: 'sign-in', maia }, others: [...known.values()] };
 }
 
 /** The answer to "what does this verified email open?" (POST /api/phone-setup/email). */

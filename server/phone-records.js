@@ -161,7 +161,7 @@ export function createPhoneRecords({
     if (!doc || listsStatus(doc) !== 'done') return; // its error shows, with Try again
 
     // 2. Indexing, only where it is part of the journey ("Search all my
-    //    records"; off for a new MAIA in the Personal AS edition).
+    //    records"; off for a new MAIA).
     const stagesOf = (d) => computeRecordsPipeline(d, { now: now() }).stages;
     let stages = stagesOf(doc);
     const startIndex = stages.indexed.status === 'pending' || (retry && stages.indexed.status === 'error');
@@ -223,10 +223,11 @@ export function createPhoneRecords({
    * it is ready, and whether a Patient Summary is saved. A stage left
    * pending (the server restarted, or the phone was away) starts again.
    */
-  const progress = async (userId) => {
+  // `start: false`: only read (a computer's sign-in asking whether to show the setup screens), never start the chain.
+  const progress = async (userId, { start = true } = {}) => {
     const doc = await getDoc(userId);
     if (!doc) return null;
-    if (!running.has(userId) && resumable(doc)) run(userId);
+    if (start && !running.has(userId) && resumable(doc)) run(userId);
     const entry = running.get(userId) || null;
     // While the private AI deploys, look again every few seconds (in the background), so its step moves on its own.
     const seen = agentSeen.get(userId);
@@ -280,6 +281,8 @@ export function createPhoneRecords({
         }
       },
       appleHealth: pipeline.hasAppleFile,
+      // The records came through this setup (a phone's, or now any device's): not from a folder.
+      fromSetup: !!doc.phoneRecordsAt,
       agent: agentReady(doc) ? 'ready' : 'deploying',
       draft,
       verified,

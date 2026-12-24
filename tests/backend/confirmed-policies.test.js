@@ -2,9 +2,9 @@
  * Confirmed policies and the AS state (group_requests.md §6.1–6.2, I-24):
  * both evaluator twins agree, options included; the patient's own acts
  * stamp confirmedAt; sharing turns on only with every enabled card
- * confirmed. Route behavior runs under both editions.
+ * confirmed.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
@@ -13,11 +13,8 @@ import {
 } from '../../server/routes/policies.js';
 import setupPolicyRoutes from '../../server/routes/policies.js';
 import { evaluate } from '../../src/utils/policyCards';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 import { deriveSetupStatus } from '../../server/routes/setup.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const card = (id, outcome, over = {}) => ({
   id, outcome, enabled: true, provenance: 'user',
@@ -33,7 +30,7 @@ describe('evaluator: confirmed cards and the AS state', () => {
   const denyPending = card('d1', 'deny');
 
   const cases = [
-    { name: 'defaults (full edition) — any enabled card decides', cards: [allowPending], opts: undefined, outcome: 'allow' },
+    { name: 'bare defaults — any enabled card decides', cards: [allowPending], opts: undefined, outcome: 'allow' },
     { name: 'an unconfirmed allow card does not decide', cards: [allowPending], opts: { requireConfirmed: true }, outcome: 'ask' },
     { name: 'a confirmed allow card decides', cards: [allowConfirmed], opts: { requireConfirmed: true }, outcome: 'allow' },
     { name: 'an unconfirmed deny card does not decide either', cards: [denyPending, allowConfirmed], opts: { requireConfirmed: true }, outcome: 'allow' },
@@ -69,11 +66,7 @@ describe('evaluator: confirmed cards and the AS state', () => {
     expect(evaluate([allowConfirmed], REQ, { asState: 'setup' }).reason).toBe('sharing-off');
   });
 
-  it('evaluationOptionsFor: full keeps today; personal-as needs confirmation and starts in setup', () => {
-    setEditionForTests('full');
-    expect(evaluationOptionsFor({})).toEqual({ requireConfirmed: false, preferUnfiltered: false, asState: 'active' });
-    expect(evaluationOptionsFor({ asState: 'paused' }).asState).toBe('active');
-    setEditionForTests('personal-as');
+  it('evaluationOptionsFor: needs confirmation and starts in setup', () => {
     expect(evaluationOptionsFor({})).toEqual({ requireConfirmed: true, preferUnfiltered: true, asState: 'setup' });
     expect(asStateOf({ asState: 'paused' })).toBe('paused');
     expect(asStateOf({ asState: 'bogus' })).toBe('setup');
@@ -86,12 +79,10 @@ class FakeCloudant {
   async saveDocument(_db, doc) { this.docs.set(doc._id, JSON.parse(JSON.stringify(doc))); return { ok: true }; }
 }
 
-describe.each(EDITIONS)('policy routes, edition "%s"', (edition) => {
-  const pa = edition === 'personal-as';
+describe('policy routes', () => {
   let cloudant, server, audits;
   const as = (method, url) => request(server)[method](url).set('x-test-user', 'carol03');
   beforeEach(async () => {
-    setEditionForTests(edition);
     audits = [];
     cloudant = new FakeCloudant({
       carol03: {
@@ -106,9 +97,9 @@ describe.each(EDITIONS)('policy routes, edition "%s"', (edition) => {
     server = await serve(app);
   });
 
-  it('GET reports the AS state (always active in full)', async () => {
+  it('GET reports the AS state', async () => {
     const r = await as('get', '/api/user-policies?userId=carol03');
-    expect(r.body.asState).toBe(pa ? 'setup' : 'active');
+    expect(r.body.asState).toBe('setup');
   });
 
   it("a card the patient writes or edits is confirmed by that act", async () => {
@@ -130,10 +121,6 @@ describe.each(EDITIONS)('policy routes, edition "%s"', (edition) => {
 
   it('turning sharing on needs every enabled rule confirmed; pausing always works', async () => {
     const on = () => as('post', '/api/as-state').send({ userId: 'carol03', state: 'active' });
-    if (!pa) {
-      expect((await on()).body.error).toBe('NOT_IN_THIS_EDITION');
-      return;
-    }
     const refused = await on();
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({ error: 'UNCONFIRMED_POLICIES', policyIds: ['pol_suggested'] });
@@ -147,7 +134,6 @@ describe.each(EDITIONS)('policy routes, edition "%s"', (edition) => {
   });
 
   it('a disabled rule does not block turning sharing on', async () => {
-    if (!pa) return;
     const d = cloudant.docs.get('carol03');
     d.sharingPolicies[0].enabled = false;
     expect((await as('post', '/api/as-state').send({ userId: 'carol03', state: 'active' })).body.asState).toBe('active');
@@ -156,7 +142,7 @@ describe.each(EDITIONS)('policy routes, edition "%s"', (edition) => {
   it('the setup checklist row 6 follows the AS state and counts rules to confirm', () => {
     const row = (doc) => deriveSetupStatus(doc).steps.find((s) => s.key === 'sharing');
     const doc = cloudant.docs.get('carol03');
-    expect(row(doc)).toMatchObject({ required: false, done: !pa, unconfirmed: 1 });
+    expect(row(doc)).toMatchObject({ required: false, done: false, unconfirmed: 1 });
     expect(row({ ...doc, asState: 'active' }).done).toBe(true);
     expect(deriveSetupStatus(doc).requiredDone).toBe(false); // row 6 never blocks the checklist on its own
   });

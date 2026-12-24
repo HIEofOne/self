@@ -281,17 +281,16 @@ const railGroups = computed<RailGroup[]>(() => {
   return out;
 });
 
-// Personal AS edition: only the private AI conversation, unless the user
-// turned on saved chats or member messages (their routes are gated too).
-const { has, isPersonalAs } = useEdition();
+// Only the private AI conversation, unless the user turned on saved chats
+// or member messages (their routes are gated too).
+const { has } = useEdition();
 
-// Worth showing: a stored chat or peer thread is open, a group conversation
-// exists (not just the empty Everyone channel), or, in the full edition,
-// stored chats. The Personal AS edition's stored chats are in Workbook →
-// Saved Chats, so a rail with only the current chat is hidden.
+// Worth showing: a stored chat or peer thread is open, or a group
+// conversation exists (not just the empty Everyone channel). Stored chats
+// are in Workbook → Saved Chats, so a rail with only the current chat is
+// hidden.
 const hasContent = computed(() => props.activeKind !== 'ai'
-  || railGroups.value.some((g) => g.peers.some((p) => p.peerId !== '@everyone' || !!p.lastAt || p.unread > 0))
-  || (!isPersonalAs.value && storedChats.value.length > 0));
+  || railGroups.value.some((g) => g.peers.some((p) => p.peerId !== '@everyone' || !!p.lastAt || p.unread > 0)));
 watch(hasContent, (v) => emit('content', v), { immediate: true });
 const refresh = () => {
   if (has('saved-chats')) void loadStoredChats();

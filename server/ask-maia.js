@@ -496,10 +496,9 @@ export function runResearchTool(k, name, args = {}) {
 // ── The prompt ──────────────────────────────────────────────────────────
 
 /** What the answers need to know about this host. */
-export const describeHostForPrompt = ({ url, edition, hostRole } = {}) => {
+export const describeHostForPrompt = ({ url, hostRole } = {}) => {
   const lines = [];
   if (url) lines.push(`This welcome page is ${url}.`);
-  if (edition) lines.push(`It runs the ${edition === 'personal-as' ? 'Personal AS' : 'full'} edition.`);
   if (hostRole === 'group-only') lines.push('It is a group-only host: it runs groups, and no patients\' MAIAs or health records.');
   return lines.join(' ');
 };
@@ -515,7 +514,7 @@ MAIA is open source (${REPO_URL}). Below is your knowledge pack: MAIA IN BRIEF (
 How to answer:
 - Match the visitor: plain words for patients and clinicians; code-level detail for developers who ask for it. Be concise: a short paragraph or a few bullets, unless they ask for more.
 - Cite what you read as Markdown links, right after the fact: a file as [server/routes/gnap.js:120](${BLOB}server/routes/gnap.js#L120), a document section as [group_requests.md §10.12](${BLOB}Documentation/group_requests.md#L689), a pull request as [#344](${REPO_URL}/pull/344).
-- The PR history is the record of what changed and why; the documents describe the design; the code is what runs. If they disagree, say so and trust the code. The User Guide and FAQ were written for the full edition.
+- The PR history is the record of what changed and why; the documents describe the design; the code is what runs. If they disagree, say so and trust the code. The User Guide and FAQ were written for an earlier MAIA (the full edition, retired in December 2026), so parts of them describe screens that are gone.
 - If the repository doesn't answer it, say so plainly and suggest the community forum (https://forum.agropper.xyz).
 
 Rules:

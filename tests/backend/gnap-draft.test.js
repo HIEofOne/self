@@ -4,7 +4,7 @@
  * checked against the vocabulary, the keyword table that stands in for it,
  * the endpoint, and how soon a waiting requester is told to ask again.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { readFileSync } from 'fs';
@@ -19,10 +19,7 @@ import { DO_INFERENCE_URL } from '../../server/gnap/answers.js';
 import { DEFAULT_PRIMARY_MODEL_ID } from '../../server/utils/primary-models.js';
 import { nextWait } from '../../server/gnap/grants.js';
 import { REQUEST_DATATYPES, MAX_QUESTION, parseAccessV2 } from '../../server/request-vocabulary.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const SPEC = readFileSync(fileURLToPath(new URL('../../Documentation/Blinded_Notary_Spec.md', import.meta.url)), 'utf8');
 const TODAY = '2026-12-11';
@@ -212,13 +209,11 @@ class FakeCloudant {
 }
 const AS_ID = 'd'.repeat(32);
 
-describe.each(EDITIONS)('the drafting endpoint, edition "%s"', (edition) => {
+describe('the drafting endpoint', () => {
   let server, cloudant, drafted;
-  const live = edition === 'personal-as';
   const post = (body, asId = AS_ID) => request(server).post(`/gnap/as/${asId}/draft`).send(body);
 
   beforeEach(async () => {
-    setEditionForTests(edition);
     drafted = [];
     cloudant = new FakeCloudant();
     await cloudant.saveDocument('maia_gnap', { _id: `as_${AS_ID}`, type: 'gnap_as', userId: 'pat01', asId: AS_ID, grants: [] });
@@ -232,14 +227,6 @@ describe.each(EDITIONS)('the drafting endpoint, edition "%s"', (edition) => {
     });
     server = await serve(app);
   });
-
-  if (!live) {
-    it('is not there, like the request endpoint', async () => {
-      expect((await post({ text: 'last TSH?' })).status).toBe(404);
-      expect(drafted).toHaveLength(0);
-    });
-    return;
-  }
 
   it('is named where the address says what it takes', async () => {
     const d = await request(server).options(`/gnap/as/${AS_ID}`);

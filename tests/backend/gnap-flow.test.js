@@ -6,7 +6,7 @@
  * is off or a card is unconfirmed (I-24); bearer refused (I-28); the scope
  * lattice at the RS; an address rotation stops every direct grant.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync } from 'crypto';
@@ -17,10 +17,7 @@ import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE } from '../../server/gnap/grants.js';
 import { grantCredits, getAccount } from '../../server/credits.js';
 import { sweepExpiredGnapPayments } from '../../server/gnap/payments.js';
-import { getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
 class FakeCloudant {
@@ -48,7 +45,6 @@ let server, cloudant, clock, emails, baseUrl, emailMode;
 const patient = () => cloudant.db('maia_users').get('pat01');
 
 beforeEach(async () => {
-  setEditionForTests('personal-as');
   clock = Date.parse('2026-09-25T12:00:00Z');
   emails = [];
   emailMode = 'ok';
@@ -127,12 +123,6 @@ describe('the grant request', () => {
   it('an unknown address is just a missing path', async () => {
     const c = newClient();
     expect((await call(c, 'POST', `/gnap/as/${'b'.repeat(32)}`, { body: grantBody(c) })).status).toBe(404);
-  });
-
-  it('does not exist in the full edition', async () => {
-    setEditionForTests('full');
-    const c = newClient();
-    expect((await ask(c)).status).toBe(404);
   });
 });
 

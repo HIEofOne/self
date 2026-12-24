@@ -15,7 +15,7 @@
  * surface-specific triggers.
  */
 
-import { combinedSummaryReview, isFeatureEnabled } from './edition.js';
+import { isFeatureEnabled } from './edition.js';
 
 // Order matters: `current` is the first non-done/non-skipped stage below.
 // summaryDrafted precedes medsVerified — the summary is drafted right after
@@ -42,16 +42,15 @@ const trimmed = (v) => String(v || '').trim();
  *   derived from the userDoc's own indexing fields, matching user-status's
  *   fallback logic.
  * @param {boolean} [opts.indexing] — whether indexing the records is part of
- *   this user's journey. Default: the `records-index` feature — always on in
- *   the full edition; in the Personal AS edition only once the user turns on
- *   "Search all my records". Without it the summary is drafted from the
+ *   this user's journey. Default: the `records-index` feature, on once the
+ *   user turns on "Search all my records". Without it the summary is drafted from the
  *   deterministic lists alone (group_requests.md §5, D11).
  * @param {number} [opts.now] — the time, for tests
  */
 /**
  * Minutes indexing is expected to take for `bytes` of record PDFs: about a
  * minute per MB plus a minute of overhead, never under two (calibrated on
- * test.agropper.xyz for the full edition's welcome page).
+ * test.agropper.xyz).
  */
 export const indexEstimateMinutes = (bytes) => Math.max(2, Math.ceil(1 + (Number(bytes) || 0) / 1e6));
 
@@ -88,15 +87,9 @@ export function computeRecordsPipeline(userDoc, opts = {}) {
   // slower Epic extraction and verification stays optional), and step 2
   // preserves that behavior.
   const indexing = opts.indexing ?? isFeatureEnabled('records-index', userDoc);
-  // P7d: where Current Medications are verified inside the summary review,
+  // P7d: Current Medications are verified inside the summary review, so
   // there is no separate medications step.
-  if (combinedSummaryReview()) {
-    stages.medsVerified = { status: 'skipped', at: null };
-  } else if (trimmed(userDoc?.currentMedications)) {
-    stages.medsVerified = { status: 'done', at: null };
-  } else {
-    stages.medsVerified = { status: hasAppleFile ? 'pending' : 'skipped', at: null };
-  }
+  stages.medsVerified = { status: 'skipped', at: null };
 
   // indexed — KB has indexed files. Mirror user-status: trust the caller's
   // DO-verified value when given, else the doc's own fallbacks.

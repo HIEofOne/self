@@ -1,7 +1,7 @@
 /**
  * Three questions to ask (Documentation/Phone_First_Setup.md §6.11): the conversation as the patient's private AI is told it, the route under both editions, one ask at a time, and nothing saved; for a guest, what their phone shows, the rule that lets them ask, and the answers kept for their record (their route is tested in gnap-invitations.test.js).
  */
-import { describe, it, expect, afterAll, onTestFinished } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
@@ -16,10 +16,7 @@ import { normalizeCard } from '../../server/routes/policies.js';
 import { newEncounter } from '../../server/gnap/encounters.js';
 import { myMaiaIdFor } from '../../server/gnap/my-maia.js';
 import { visitIdFor } from '../../server/gnap/visit.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 class FakeCloudant {
   constructor(docs = []) { this.docs = new Map(docs.map((d) => [d._id, JSON.parse(JSON.stringify(d))])); this.saves = []; }
@@ -189,9 +186,6 @@ describe('a guest\'s three questions', () => {
   });
 
   it('only a rule that lets them ask MAIA anything allows it: real names when it says so, never while sharing is paused', () => {
-    // Sharing is paused, and rules confirmed, only in the Personal AS edition.
-    setEditionForTests('personal-as');
-    onTestFinished(() => setEditionForTests(originalEdition));
     const user = (policies, over = {}) => ({ ...PATIENT, asState: 'active', sharingPolicies: policies, ...over });
     expect(askAnythingForm(user([rule()]), { invitee: INVITEE })).toBe('identified');
     expect(askAnythingForm(user([rule({}, { filtered: true })]), { invitee: INVITEE })).toBe('pseudonymized');
@@ -256,9 +250,8 @@ describe('the patient\'s private AI, asked for the three questions', () => {
   });
 });
 
-describe.each(EDITIONS)('the three questions route, edition "%s"', (edition) => {
+describe('the three questions route', () => {
   const makeApp = async ({ docs = [PATIENT, row(), encounter()], patientQuestions } = {}) => {
-    setEditionForTests(edition);
     const cloudant = new FakeCloudant(docs);
     const app = express();
     app.use(express.json());
@@ -272,10 +265,9 @@ describe.each(EDITIONS)('the three questions route, edition "%s"', (edition) => 
   };
   const ask = (server, body, user = 'robin42') => request(server).post('/api/user-groups/my-maia/questions').set('x-test-user', user).send(body);
 
-  it(edition === 'personal-as' ? 'asks the private AI about that conversation and saves nothing' : 'is not there', async () => {
+  it('asks the private AI about that conversation and saves nothing', async () => {
     const { server, cloudant, calls } = await makeApp();
     const res = await ask(server, { thread: 't1' });
-    if (edition !== 'personal-as') { expect(res.status).toBe(404); expect(calls).toHaveLength(0); return; }
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ success: true, thread: 't1', text: '1. How is your sleep?\n2. …\n3. …', model: 'test-model' });
     expect(Date.parse(res.body.at)).toBeGreaterThan(T0);
@@ -287,7 +279,6 @@ describe.each(EDITIONS)('the three questions route, edition "%s"', (edition) => 
     expect(cloudant.saves).toHaveLength(0);
   });
 
-  if (edition !== 'personal-as') return;
 
   it('says so when the visit going on is that conversation', async () => {
     const visit = { _id: visitIdFor('robin42'), type: 'gnap_visit', userId: 'robin42', thread: 't1', activeAt: at(5), openedAt: at(1) };

@@ -4,7 +4,7 @@
  * sign-in from a signed-out browser, whose challenge waits under a token
  * because the session store keeps no session without an account.
  */
-import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import express from 'express';
 import session from 'express-session';
 import cookieParser from 'cookie-parser';
@@ -12,10 +12,7 @@ import request from 'supertest';
 import { serve } from '../helpers/serve.js';
 import setupAuthRoutes from '../../server/routes/auth.js';
 import { issueCode, issueVerified } from '../../server/emailVerification.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 const b64u = (s) => Buffer.from(s, 'utf8').toString('base64url');
 
 class FakeCloudant {
@@ -66,18 +63,8 @@ const ANN = {
   credentialID: 'cred-ann', credentialPublicKey: 'pk', counter: 1, updatedAt: '2026-12-01T00:00:00.000Z'
 };
 
-describe.each(EDITIONS)('what a verified email opens, edition "%s"', (edition) => {
-  beforeEach(() => setEditionForTests(edition));
+describe('what a verified email opens', () => {
   const verified = (email) => issueVerified(email).token;
-
-  if (edition !== 'personal-as') {
-    it('is not offered (the full edition keeps its welcome page)', async () => {
-      const { server } = await makeApp([ANN]);
-      const r = await request(server).post('/api/phone-setup/email').send({ token: verified('ann@example.com') });
-      expect(r.status).toBe(404);
-    });
-    return;
-  }
 
   it('needs an email whose code was right', async () => {
     const { server } = await makeApp([ANN]);
@@ -125,8 +112,7 @@ describe.each(EDITIONS)('what a verified email opens, edition "%s"', (edition) =
   });
 });
 
-describe.each(EDITIONS)('signing in with a passkey from a signed-out browser, edition "%s"', (edition) => {
-  beforeEach(() => setEditionForTests(edition));
+describe('signing in with a passkey from a signed-out browser', () => {
   afterEach(() => vi.useRealTimers());
   const assertion = (id, handle, signature = 'good') => ({ id, rawId: id, type: 'public-key', response: { userHandle: b64u(handle), signature } });
   const SIGNED = { ...ANN, assignedAgentId: 'agent-ann' };

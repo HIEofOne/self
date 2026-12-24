@@ -1,24 +1,20 @@
 /**
- * Personal AS setup checklist (group_requests.md §5): the derived status,
- * the folder fact, and the account rules the edition enforces on the
- * server (verified email to create an account; accounts start from GET
- * STARTED, not a bare passkey; the private AI starts at verification).
- * Every behavior test runs under both editions.
+ * The setup checklist (group_requests.md §5): the derived status, the
+ * folder fact, and the account rules the server enforces (verified email
+ * to create an account; accounts start from Get Started, not a bare
+ * passkey; the private AI starts at verification).
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import session from 'express-session';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 import setupSetupRoutes, { deriveSetupStatus } from '../../server/routes/setup.js';
 import setupAuthRoutes from '../../server/routes/auth.js';
 import { createApiGuard } from '../../server/utils/api-guard.js';
 import { issueCode, checkCode } from '../../server/emailVerification.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 class FakeCloudant {
   constructor(docs = {}, groups = []) {
@@ -70,7 +66,6 @@ describe('deriveSetupStatus', () => {
   };
 
   it('derives every row from the account alone', () => {
-    setEditionForTests('personal-as');
     const s = deriveSetupStatus(full, { joinableGroup: OPEN });
     expect(s.steps.map((x) => [x.key, x.done])).toEqual([
       ['email', true], ['passkey', true], ['folder', true], ['group', true], ['summary', true], ['sharing', true]
@@ -81,7 +76,6 @@ describe('deriveSetupStatus', () => {
   });
 
   it('required: email, passkey, folder, and the group when it can be joined directly; the summary is urged', () => {
-    setEditionForTests('personal-as');
     const fresh = deriveSetupStatus({}, { joinableGroup: OPEN });
     expect(fresh.steps.filter((x) => x.required).map((x) => x.key)).toEqual(['email', 'passkey', 'folder', 'group']);
     expect(fresh.requiredDone).toBe(false);
@@ -93,7 +87,6 @@ describe('deriveSetupStatus', () => {
   });
 
   it('a MAIA whose records came from a phone works without a folder', () => {
-    setEditionForTests('personal-as');
     const phone = deriveSetupStatus({ emailVerified: true, credentialID: 'cred', phoneRecordsAt: '2026-12-15T00:00:00Z' }, {});
     expect(phone.steps.find((x) => x.key === 'folder')).toMatchObject({ required: false, done: false });
     expect(phone.requiredDone).toBe(true);
@@ -104,13 +97,10 @@ describe('deriveSetupStatus', () => {
     expect(s.steps.find((x) => x.key === 'group')).toMatchObject({ done: false, pending: ['Trustee'] });
   });
 
-  it('agent: waits for email in personal-as, then none / creating / ready', () => {
-    setEditionForTests('personal-as');
+  it('agent: waits for email, then none / creating / ready', () => {
     expect(deriveSetupStatus({}).agent).toBe('waiting-for-email');
     expect(deriveSetupStatus({ emailVerified: true }).agent).toBe('none');
     expect(deriveSetupStatus({ emailVerified: true, assignedAgentId: 'a' }).agent).toBe('creating');
-    setEditionForTests('full');
-    expect(deriveSetupStatus({}).agent).toBe('none');
   });
 
   it('agentSince: when the private AI started, for the checklist to count up from', () => {
@@ -121,10 +111,9 @@ describe('deriveSetupStatus', () => {
   });
 });
 
-describe.each(EDITIONS)('setup routes, edition "%s"', (edition) => {
+describe('setup routes', () => {
   let cloudant, server;
   beforeEach(async () => {
-    setEditionForTests(edition);
     cloudant = new FakeCloudant(
       { carol03: { _id: 'carol03', userId: 'carol03', emailVerified: true } },
       [{ _id: 'g1', type: 'group', name: 'Trustee Local', publiclyListed: true, joinMode: 'open', joinLinkToken: 'tok1' }]
@@ -168,11 +157,9 @@ describe.each(EDITIONS)('setup routes, edition "%s"', (edition) => {
   });
 });
 
-describe.each(EDITIONS)('account rules, edition "%s"', (edition) => {
-  const pa = edition === 'personal-as';
+describe('account rules', () => {
   let cloudant, server, doCalls;
   beforeEach(async () => {
-    setEditionForTests(edition);
     cloudant = new FakeCloudant();
     doCalls = [];
     const app = express();
@@ -189,39 +176,30 @@ describe.each(EDITIONS)('account rules, edition "%s"', (edition) => {
     server = await serve(app);
   });
 
-  it('a new account needs a verified email in personal-as', async () => {
+  it('a new account needs a verified email', async () => {
     const r = await request(server).post('/api/temporary/start').send({ forceNew: true });
-    if (pa) {
-      expect(r.status).toBe(400);
-      expect(r.body.error).toBe('EMAIL_VERIFICATION_REQUIRED');
-      expect(cloudant.docs.size).toBe(0);
-    } else {
-      expect(r.body.authenticated).toBe(true);
-    }
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('EMAIL_VERIFICATION_REQUIRED');
+    expect(cloudant.docs.size).toBe(0);
     const unverified = await request(server).post('/api/temporary/start')
       .send({ forceNew: true, email: 'dan@example.org', emailVerifyToken: 'a'.repeat(32) });
-    expect(unverified.status).toBe(pa ? 400 : 200);
+    expect(unverified.status).toBe(400);
   });
 
-  it('with a verified email the account is created verified, and personal-as starts the private AI', async () => {
-    const email = `erin-${edition}@example.org`;
+  it('with a verified email the account is created verified, and the private AI starts', async () => {
+    const email = 'erin@example.org';
     const r = await request(server).post('/api/temporary/start')
       .send({ forceNew: true, email, emailVerifyToken: verifiedToken(email) });
     expect(r.body.authenticated).toBe(true);
     expect(cloudant.docs.get(r.body.user.userId).emailVerified).toBe(true);
     await settle();
-    if (pa) expect(doCalls.length).toBeGreaterThan(0); // background start reached DO
-    else expect(doCalls).toEqual([]);                  // full: the wizard starts it, as before
+    expect(doCalls.length).toBeGreaterThan(0); // background start reached DO
   });
 
-  it('personal-as refuses a brand-new account made from a bare passkey', async () => {
+  it('refuses a brand-new account made from a bare passkey', async () => {
     const r = await request(server).post('/api/passkey/register').send({ userId: 'newbie07', displayName: 'newbie07' });
-    if (pa) {
-      expect(r.status).toBe(403);
-      expect(r.body.code).toBe('START_WITH_EMAIL');
-      expect(cloudant.docs.has('newbie07')).toBe(false);
-    } else {
-      expect(r.status).toBe(200);
-    }
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('START_WITH_EMAIL');
+    expect(cloudant.docs.has('newbie07')).toBe(false);
   });
 });

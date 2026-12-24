@@ -6,7 +6,7 @@
  * rounds; then it must answer. The limits and the per-question budgets
  * hold, and it never needs an account.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
@@ -17,11 +17,8 @@ import {
   buildKnowledge, runResearchTool, search, splitMarkdown, htmlText, githubSlug, buildResearchPrompt, filePurpose, RESEARCH_TOOLS, BRIEF_PATH
 } from '../../server/ask-maia.js';
 import { summarize } from '../../server/pr-history.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const PRS = [
   { number: 344, mergedAt: '2026-09-26', title: 'P11: a MAIA asks another MAIA for its user', body: 'A MAIA can now ask another MAIA for its user, after the user clicks Send.\n\n## Details\nPairwise keys; the email hand-off.' },
@@ -38,7 +35,7 @@ describe('the repository the tools see', () => {
     }
     expect(paths.some((p) => p.startsWith('node_modules/') || p.startsWith('dist/') || p.startsWith('.claude/'))).toBe(false);
     expect(paths.some((p) => p.endsWith('.min.js') || /(^|\/)\.env/.test(p) || p.endsWith('.pdf'))).toBe(false);
-    expect(repo.brief).toMatch(/Personal AS edition/);
+    expect(repo.brief).toMatch(/## What MAIA is/);
   });
 
   it('the code map gives every folder\'s size and each file\'s purpose, with totals', () => {
@@ -110,8 +107,8 @@ describe('the repository the tools see', () => {
   });
 
   it('the prompt is the knowledge pack: instructions, the host, the brief, both maps and the PR history', () => {
-    const p = buildResearchPrompt(repo, { url: 'https://www.trustee.ai', edition: 'personal-as', hostRole: 'group-only' });
-    expect(p).toMatch(/This welcome page is https:\/\/www\.trustee\.ai\. It runs the Personal AS edition\. It is a group-only host/);
+    const p = buildResearchPrompt(repo, { url: 'https://www.trustee.ai', hostRole: 'group-only' });
+    expect(p).toMatch(/This welcome page is https:\/\/www\.trustee\.ai\. It is a group-only host/);
     for (const part of [`=== MAIA IN BRIEF (${BRIEF_PATH}) ===`, '=== CODE MAP ===', '=== DOCUMENTATION MAP', '=== PR HISTORY']) expect(p).toContain(part);
     expect(p).toContain('#344 2026-09-26 P11: a MAIA asks another MAIA for its user');
     expect(p).toMatch(/Never ask for health information/);
@@ -191,13 +188,12 @@ async function makeServer({ replies, inference = { key: 'k', model: 'anthropic-c
   app.use(express.json());
   setupAskMaiaRoutes(app, {
     rootDir: ROOT, limits, fetchImpl: model.fetchImpl, getInference: () => inference, getPrs: () => prs,
-    describeHost: () => ({ url: 'https://maia.example.org', edition: getEdition() }), now: () => Date.parse('2026-09-27T12:00:00Z'), forum
+    describeHost: () => ({ url: 'https://maia.example.org' }), now: () => Date.parse('2026-09-27T12:00:00Z'), forum
   });
   return { server: await serve(app), model };
 }
 
-describe.each(EDITIONS)('the route, edition "%s"', (edition) => {
-  beforeEach(() => setEditionForTests(edition));
+describe('the route', () => {
 
   it('says whether this host can answer, and with which model', async () => {
     const { server } = await makeServer({ replies: [] });
@@ -252,7 +248,7 @@ describe.each(EDITIONS)('the route, edition "%s"', (edition) => {
     // The pack is one cached block; today's date follows it, outside the cache.
     const [pack, today] = first.body.messages[0].content;
     expect(pack.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
-    expect(pack.text).toContain(`It runs the ${edition === 'personal-as' ? 'Personal AS' : 'full'} edition.`);
+    expect(pack.text).toContain('This welcome page is https://maia.example.org.');
     expect(pack.text).toContain('=== PR HISTORY');
     expect(today).toEqual({ type: 'text', text: 'Today is 2026-09-27.' });
     const tools = second.body.messages.filter((m) => m.role === 'tool');

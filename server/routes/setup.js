@@ -10,7 +10,6 @@
  * see for itself: that the browser connected the user's MAIA folder. Only
  * a timestamp is kept — never the folder's name or contents.
  */
-import { combinedSummaryReview, getEdition } from '../edition.js';
 import { asStateOf } from './policies.js';
 import { joinLinkFor } from './groups.js';
 import { wrappedFor } from './received.js';
@@ -21,7 +20,7 @@ const GROUPS_DB = 'maia_groups';
 
 /** The private AI's state, from the account alone. */
 const agentState = (doc) => {
-  if (getEdition() === 'personal-as' && !doc?.emailVerified) return 'waiting-for-email';
+  if (!doc?.emailVerified) return 'waiting-for-email';
   if (!doc?.assignedAgentId) return 'none';
   return doc.agentEndpoint ? 'ready' : 'creating';
 };
@@ -59,9 +58,7 @@ export const deriveSetupStatus = (doc, { joinableGroup = null, inviteOnlyGroup =
       key: 'summary',
       required: false, // urged, skippable (§5 row 5)
       // P7d: the medications are verified as part of the summary.
-      done: combinedSummaryReview()
-        ? !!doc?.patientSummaryVerifiedAt
-        : !!(doc?.currentMedicationsVerifiedAt && doc?.patientSummaryVerifiedAt),
+      done: !!doc?.patientSummaryVerifiedAt,
       medicationsVerified: !!doc?.currentMedicationsVerifiedAt,
       summaryVerified: !!doc?.patientSummaryVerifiedAt
     },
@@ -77,7 +74,6 @@ export const deriveSetupStatus = (doc, { joinableGroup = null, inviteOnlyGroup =
     }
   ];
   return {
-    edition: getEdition(),
     steps,
     requiredDone: steps.every((s) => !s.required || s.done),
     agent: agentState(doc),

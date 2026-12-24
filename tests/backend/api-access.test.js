@@ -13,6 +13,7 @@ import request from 'supertest';
 import { createApiGuard, isLocalDevRequest, provesAccount, isInternalCall, INTERNAL_CALL_HEADER, TEMP_USER_COOKIE } from '../../server/utils/api-guard.js';
 import setupAuthRoutes from '../../server/routes/auth.js';
 import { serve } from '../helpers/serve.js';
+import { issueCode, checkCode } from '../../server/emailVerification.js';
 
 // ── Guard unit tests ────────────────────────────────────────────────────
 const run = async (guard, req) => {
@@ -148,9 +149,18 @@ beforeEach(async () => {
   server = await serve(app);
 });
 
+// A new account needs a verified email (each start its own address).
+let starts = 0;
+const verifiedStart = () => {
+  const email = `start${++starts}@example.org`;
+  const { token, code } = issueCode(email);
+  expect(checkCode(token, code).email).toBe(email);
+  return { forceNew: true, email, emailVerifyToken: token };
+};
+
 const signedInAs = async () => {
   const agent = request.agent(server);
-  const r = await agent.post('/api/temporary/start').send({});
+  const r = await agent.post('/api/temporary/start').send(verifiedStart());
   expect(r.body.authenticated).toBe(true);
   return { agent, userId: r.body.user.userId };
 };
@@ -220,7 +230,9 @@ describe('no session without proof of ownership', () => {
   });
 
   it('a forged, unsigned temporary-account cookie is not a credential', async () => {
-    const r = await request(server).post('/api/temporary/start').set('Cookie', 'maia_temp_user=victim01').send({});
+    // Not forceNew: the cookie path runs, and the unsigned cookie is ignored.
+    const { forceNew: _new, ...body } = verifiedStart();
+    const r = await request(server).post('/api/temporary/start').set('Cookie', 'maia_temp_user=victim01').send(body);
     expect(r.body.authenticated).toBe(true);
     expect(r.body.user.userId).not.toBe('victim01');
   });

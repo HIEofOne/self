@@ -7,7 +7,7 @@
  * seals it at once to its user's folder key, and keeps no readable copy.
  * Keys are pairwise; receiving never makes a MAIA send.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync } from 'crypto';
@@ -19,10 +19,7 @@ import setupReceivedRoutes from '../../server/routes/received.js';
 import { createMemoryHoldStore } from '../../server/gnap/documents.js';
 import { openBytesFrom, FOLDER_DOCUMENT_INFO } from '../../server/utils/sealed-box.js';
 import { buildEditionAdvisorContext } from '../../server/advisor-context.js';
-import { getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
 class FakeCloudant {
@@ -62,7 +59,6 @@ const makeHost = async ({ cloudant, holds, emails, now = () => Date.now() }) => 
 };
 
 beforeEach(async () => {
-  setEditionForTests('personal-as');
   clockOffset = 0;
   emailsA = []; emailsB = [];
   cA = new FakeCloudant(); cB = new FakeCloudant();
