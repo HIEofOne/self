@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useSetupChecklist } from '../src/composables/useSetupChecklist';
 
 const status = (agent: string, requiredDone = false) => ({
-  success: true, edition: 'personal-as', requiredDone, agent,
+  success: true, requiredDone, agent,
   steps: [{ key: 'email', required: true, done: true }]
 });
 

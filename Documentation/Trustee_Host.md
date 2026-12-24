@@ -34,7 +34,7 @@ In the DigitalOcean account that runs the other MAIA apps:
 | `DIGITALOCEAN_TOKEN` (encrypted) | the same token the other MAIA apps use |
 | `SPACES_AWS_ACCESS_KEY_ID` (encrypted) | the same as the other apps |
 | `SPACES_AWS_SECRET_ACCESS_KEY` (encrypted) | the same as the other apps |
-| `MAIA_EDITION` | `personal-as` |
+| `MAIA_EDITION` | not needed from v2.1.22, which ignores it (remove it then) |
 | `MAIA_HOST_ROLE` | `group-only` |
 | `MAIA_MEMBER_HOSTS` | `https://test.agropper.xyz` while testing; later `https://maia.agropper.xyz` (both, comma-separated, if you like) |
 | `COUCHDB_DB_PREFIX` | `trustee_` |
@@ -84,4 +84,4 @@ Browsers try `https://trustee.ai` first. A Namecheap URL-redirect record on `@` 
 2. On a member host (test.agropper.xyz), create a MAIA, or use one you have. Then, from trustee.ai, click **Join with test.agropper.xyz**, or paste the join link into Workbook → Groups.
 3. From a clean browser, open **Ask this group** on trustee.ai and send a request. The member's MAIA picks it up within the hour, and their rules decide.
 
-Requests between a group and its members need the Personal AS edition on both hosts: a full-edition host doesn't read GNAP requests. maia.agropper.xyz can be a member host once it runs `MAIA_EDITION=personal-as`.
+Requests between a group and its members go over GNAP, which every MAIA host reads. (Before v2.1.22 a host needed `MAIA_EDITION=personal-as` for that; the full edition didn't read GNAP requests.)

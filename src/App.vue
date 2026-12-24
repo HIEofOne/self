@@ -59,7 +59,7 @@
           </template>
           <!-- The new setup (Phone_First_Setup.md, phase A), at /start: one email
                field, one button. The landing page's Get Started opens it. -->
-          <PhoneWelcome v-else-if="phoneWelcome" :folder-setup-here="isChromeCapable" @authenticated="onStartSignedIn" />
+          <PhoneWelcome v-else-if="phoneWelcome" :resume-user-id="startResumeUserId" @authenticated="onStartSignedIn" />
 
           <template v-else>
             <q-card style="width: 95vw; max-width: 95vw; height: 95vh; max-height: 95vh; display: flex; flex-direction: column; overflow: hidden;">
@@ -79,28 +79,10 @@
                      Its only sign-in is the group admin's, at /admin. -->
                 <GroupHostWelcome v-if="isGroupOnlyHost && !showAuth" :member-hosts="[...editionState.memberHosts]" :version="appVersion" />
                 <div v-else-if="isGroupOnlyHost" class="text-h6 text-center q-mb-md">Group admin sign-in</div>
-                <template v-else>
-                <template v-if="isPersonalAs">
-                  <div class="text-h6 text-center q-mb-xs">{{ hostGroup?.name || 'MAIA' }}</div>
-                  <!-- Decision D5 (Phone_First_Setup.md §8): this page stays the landing,
-                       on computers and phones; Get Started opens the new setup (/start). -->
-                  <div v-if="showGetStarted" class="text-center q-my-md">
-                    <q-btn unelevated no-caps color="dark" size="lg" class="welcome-get-started" label="Get Started" @click="openStart" />
-                  </div>
-                  <p class="welcome-lede">
-                    MAIA serves <strong>patient communities</strong> creating private peer support networks powered by personalized, confidential AI; <strong>specialty clinics</strong> offering trusted support circles alongside clinician-recommended AI tools; and <strong>primary care practices</strong> that collaborate with patients who manage their most sensitive records with a personal AI assistant.
-                  </p>
-                  <p class="welcome-lede">
-                    Anyone, anywhere in the world can start a patient group, as defined by its suggested records access policies. The open source MAIA software is free and groups don’t have to host patient records, use AI, or see patient data. Any group can sell Credits to fund records hosting and personal AI. A patient needs one MAIA host but can be a member of many groups.
-                  </p>
-                  <p class="welcome-lede">
-                    MAIA is published in The New England Journal of Medicine AI Journal as <strong>The Medical AI Assistant as Publication, Not Device: Why Peer-Reviewed, Open-Source AI Belongs in the Standard of Care</strong>; June 2026 <a href="https://ai.nejm.org/stoken/default+domain/MJAMGE2HGAZPX58JA8VB/full?redirectUri=doi/full/10.1056/AIp2600289" target="_blank" rel="noopener">Free access</a>.
-                  </p>
-                </template>
-                <div v-else-if="editionReady" class="text-h6 text-center q-mb-sm">
-                  Welcome to MAIA
-                </div>
-
+                <!-- A patient host, once /api/edition answered (or failed), so
+                     a group-only host's page never flashes this one first. -->
+                <template v-else-if="editionReady">
+                <div class="text-h6 text-center q-mb-sm">{{ hostGroup?.name ? `MAIA and ${hostGroup.name} Host Group` : 'MAIA' }}</div>
                 <!-- Pending group invitation banner (Groups & AS feature).
                      Shown pre-auth so an invitee landing from the email
                      knows exactly what to do next. Plain flex div with
@@ -154,6 +136,52 @@
                   <q-btn flat dense color="negative" label="Dismiss" style="flex: 0 0 auto;" @click="invalidInviteMessage = ''" />
                 </div>
 
+                <!-- Phone_First_Setup.md §6.12: every account button, link and badge at the
+                     top, under the heading; decision D5 keeps this page the landing, on
+                     computers and phones, and Get Started opens the setup (/start). -->
+                <template v-if="!inviteLandingActive && !deepLinkShareId">
+                  <WelcomeAccounts
+                    v-if="!showAuth"
+                    :primary="welcomeModel.primary"
+                    :others="welcomeModel.others"
+                    :status-of="welcomeUserCloudStatus"
+                    :activity-of="welcomeUserActivity"
+                    :deleting="deletingUsers"
+                    @get-started="openStart()"
+                    @new-account="openStart()"
+                    @continue-setup="(id) => openStart(id)"
+                    @folder-sign-in="(id) => withDiscovered(id, handleGetStartedForUser)"
+                    @folder-restore="(id) => withDiscovered(id, handleUserCardRestore)"
+                    @folder-delete="handleDeleteUser"
+                    @sign-in-with-id="openPasskeySignIn(true)"
+                    @sign-in-any="openPasskeySignIn(false)"
+                    @authenticated="onStartSignedIn"
+                    @deleted="afterDeviceDelete"
+                  />
+                  <div v-else class="welcome-auth">
+                    <p v-if="welcomeBackPasskeyUserId" class="text-body2 text-center text-primary q-mb-md">
+                      Welcome back. Sign in with your passkey for <strong>{{ welcomeBackPasskeyUserId }}</strong>.
+                    </p>
+                    <PasskeyAuth
+                      :prefill-user-id="passkeyPrefillUserId"
+                      :prefill-action="passkeyPrefillAction"
+                      :id-first="passkeyIdFirst"
+                      sign-in-only
+                      @authenticated="handleAuthenticated"
+                      @cancelled="onPasskeyAuthCancelled"
+                    />
+                  </div>
+                </template>
+                <p class="welcome-lede">
+                  MAIA serves <strong>patient communities</strong> creating private peer support networks powered by personalized, confidential AI; <strong>specialty clinics</strong> offering trusted support circles alongside clinician-recommended AI tools; and <strong>primary care practices</strong> that collaborate with patients who manage their most sensitive records with a personal AI assistant.
+                </p>
+                <p class="welcome-lede">
+                  Anyone, anywhere in the world can start a patient group, as defined by its suggested records access policies. The open source MAIA software is free and groups don’t have to host patient records, use AI, or see patient data. Any group can sell Credits to fund records hosting and personal AI. A patient needs one MAIA host but can be a member of many groups.
+                </p>
+                <p class="welcome-lede">
+                  MAIA is published in The New England Journal of Medicine AI Journal as <strong>The Medical AI Assistant as Publication, Not Device: Why Peer-Reviewed, Open-Source AI Belongs in the Standard of Care</strong>; June 2026 <a href="https://ai.nejm.org/stoken/default+domain/MJAMGE2HGAZPX58JA8VB/full?redirectUri=doi/full/10.1056/AIp2600289" target="_blank" rel="noopener">Free access</a>.
+                </p>
+
                 <!-- The tour video, for a new patient and for one who already has a MAIA -->
                 <div class="welcome-tour q-mb-md">
                   <p class="q-ma-none q-mb-sm text-body2" style="color: #1a1a1a">
@@ -170,97 +198,6 @@
                   <div class="text-caption text-grey-7">6½ minutes, no sound</div>
                 </div>
 
-                <!-- Account status cards derived from IndexedDB + .webloc -->
-                <!-- MAIAs found in this browser's folders (not on a phone or in Safari: no folder) -->
-                <div v-if="discoveredUsers.length > 0 && !companionWelcome" class="q-mb-md">
-                  <div
-                    v-for="du in discoveredUsers"
-                    :key="du.userId"
-                    class="q-mb-xs q-pa-sm rounded-borders"
-                    :style="{
-                      border: '1px solid ' + (welcomeUserCloudStatus[du.userId] === 'ready' ? '#c8e6c9' : welcomeUserCloudStatus[du.userId] === 'loading' ? '#e0e0e0' : '#ffe0b2'),
-                      background: welcomeUserCloudStatus[du.userId] === 'ready' ? '#f1f8e9' : welcomeUserCloudStatus[du.userId] === 'loading' ? '#fafafa' : '#fff8e1'
-                    }"
-                  >
-                    <!-- Deletion in progress (async): shown until the background delete resolves -->
-                    <div v-if="deletingUsers[du.userId]" class="row items-center no-wrap">
-                      <q-spinner color="negative" size="sm" class="q-mr-sm" />
-                      <div class="col text-body2">
-                        <strong>{{ du.displayName }}</strong>
-                        <span v-if="du.displayName.toLowerCase() !== du.userId.toLowerCase()" class="text-grey-7"> ({{ du.userId }})</span>
-                        <div class="text-caption text-negative">
-                          Deletion in progress… ({{ deletingElapsedText(du.userId) }})
-                        </div>
-                      </div>
-                    </div>
-                    <div v-else class="row items-center no-wrap">
-                      <q-icon
-                        :name="welcomeUserCloudStatus[du.userId] === 'ready' ? 'check_circle' : welcomeUserCloudStatus[du.userId] === 'loading' ? 'hourglass_empty' : 'warning'"
-                        :color="welcomeUserCloudStatus[du.userId] === 'ready' ? 'green' : welcomeUserCloudStatus[du.userId] === 'loading' ? 'grey' : 'orange'"
-                        size="sm"
-                        class="q-mr-sm"
-                      />
-                      <div class="col text-body2">
-                        <strong>{{ du.displayName }}</strong>
-                        <span v-if="du.displayName.toLowerCase() !== du.userId.toLowerCase()" class="text-grey-7"> ({{ du.userId }})</span>
-                        <span v-if="du.folderName" class="text-grey-6"> &mdash; {{ du.folderName }}</span>
-                        <div v-if="welcomeUserCloudStatus[du.userId] === 'ready' && welcomeUserActivity[du.userId]?.total" class="text-caption text-orange-10 row items-center no-wrap">
-                          <q-badge rounded color="orange-8" :label="welcomeUserActivity[du.userId].total" class="q-mr-xs" />
-                          <span>New: {{ welcomeUserActivity[du.userId].text }}</span>
-                        </div>
-                        <div v-else-if="welcomeUserCloudStatus[du.userId] === 'ready'" class="text-caption text-green-8">
-                          Cloud account ready
-                        </div>
-                        <div v-else-if="welcomeUserCloudStatus[du.userId] === 'loading'" class="text-caption text-grey-6">
-                          Checking account...
-                        </div>
-                        <div v-else class="text-caption text-orange-9">
-                          Cloud account needs restoring
-                        </div>
-                      </div>
-                      <div class="row no-wrap q-gutter-xs">
-                        <q-btn
-                          v-if="welcomeUserCloudStatus[du.userId] === 'ready'"
-                          :flat="!isPersonalAs" :unelevated="isPersonalAs" dense
-                          :size="isPersonalAs ? 'md' : 'xs'" color="green-8"
-                          :label="isPersonalAs ? 'CONTINUE' : 'GET STARTED'"
-                          @click="handleGetStartedForUser(du)"
-                        >
-                          <q-tooltip>Sign in and continue where you left off</q-tooltip>
-                        </q-btn>
-                        <q-btn
-                          v-else-if="welcomeUserCloudStatus[du.userId] === 'restore'"
-                          flat dense size="xs" color="orange-9" label="RESTORE"
-                          @click="handleUserCardRestore(du)"
-                        >
-                          <q-tooltip>Restore cloud account from local backup</q-tooltip>
-                        </q-btn>
-                        <q-btn
-                          flat dense round size="xs" icon="close" color="grey-5"
-                          @click="handleDeleteUser(du.userId)"
-                        >
-                          <q-tooltip>Delete account completely</q-tooltip>
-                        </q-btn>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="text-center q-mt-xs">
-                    <q-btn flat dense size="sm" color="grey-6" icon="person_add" :label="isPersonalAs ? 'Start another MAIA on this computer' : 'Add family member'" @click="handleAddFamilyMember" />
-                    <!-- A MAIA set up elsewhere (a phone) isn't among the cards -->
-                    <q-btn v-if="isPersonalAs" flat dense size="sm" color="grey-6" icon="key" label="Sign in to another MAIA" class="q-ml-sm" @click="handlePasskeySignInLink" />
-                  </div>
-                </div>
-                <!-- No discovered users: passkey link (a phone or Safari has its own card below) -->
-                <div v-else-if="!companionWelcome" class="text-center q-mb-md">
-                  <p class="q-ma-none text-body2" style="color: #1a1a1a">
-                    {{ isPersonalAs ? 'Already have a MAIA?' : 'Start a new account or' }}
-                    <a
-                      href="#"
-                      style="color: #1976d2; text-decoration: underline; cursor: pointer"
-                      @click.prevent="handlePasskeySignInLink"
-                    >{{ isPersonalAs ? 'Sign in with a passkey' : 'sign-in with a passkey' }}</a>.
-                  </p>
-                </div>
 
                 <!-- Focused invite landing: one decision, no noise -->
                 <div v-if="!showAuth && inviteLandingActive" class="q-mx-auto" style="max-width: 560px;">
@@ -310,183 +247,16 @@
                   />
                 </div>
 
-                <div v-if="!showAuth && !inviteLandingActive && editionReady">
-                  <!-- Content-driven welcome (redesign): all prose + the FAQ
-                       come from src/content/welcome_A.md so the copy is
-                       editable without touching Vue. The three live pieces —
-                       Get Started checkboxes, the policy editor, and the
-                       footer — slot into their marked positions. -->
-                  <!-- Personal AS edition: only what this configuration needs,
-                       each with an (i) explanation. The setup checklist (P2)
-                       adds the passkey and the folder after GET STARTED. -->
-                  <!-- A phone, an iPad, or Safari: no MAIA folder here. A new MAIA starts
-                       with Get Started above (Phone_First_Setup.md); an existing one opens
-                       with its passkey (companion mode). Every browser on an iPhone or
-                       iPad, Chrome included, is WebKit. -->
-                  <div v-if="companionWelcome" class="edition-start">
-                    <div class="text-subtitle1 text-weight-medium q-mb-xs">Open your MAIA</div>
-                    <div class="text-body2 q-mb-md">
-                      Already have a MAIA? Open it with your passkey to read your messages, answer
-                      requests, chat with your private AI and review your Patient Summary.
-                    </div>
-                    <PasskeyAuth sign-in-only @authenticated="handleAuthenticated" />
-                    <div class="text-caption text-grey-7 q-mt-md">
-                      To start a new MAIA on this phone, tap Get Started above.
-                    </div>
-                  </div>
-                  <div v-else-if="isPersonalAs" class="edition-start">
-                    <template v-if="!discoveredUsers.length || addingFamilyMember">
-                    <div v-if="!folderSetupOpen && !addingFamilyMember" class="text-center">
-                      <a href="#" class="welcome-footer-link" @click.prevent="folderSetupOpen = true">Or set up with a folder on this computer</a>
-                    </div>
-                    <template v-else>
-                    <div v-if="addingFamilyMember" class="text-body2 text-weight-medium q-mb-sm">A new MAIA</div>
-                    <div class="edition-start__row">
-                      <q-checkbox v-model="wf.privateComputer" dense label="This is my own computer" />
-                      <q-icon name="info_outline" size="18px" color="grey-7" class="edition-start__info" tabindex="0" aria-label="Why your own computer">
-                        <q-tooltip max-width="300px">MAIA keeps your passkey and your folder on this computer, so it should be one that only you use.</q-tooltip>
-                      </q-icon>
-                    </div>
-                    <div class="edition-start__row q-mt-md">
-                      <span class="text-body2">Your email address</span>
-                      <q-icon name="info_outline" size="18px" color="grey-7" class="edition-start__info" tabindex="0" aria-label="Why your email">
-                        <q-tooltip max-width="300px">MAIA emails you when a request needs your decision or when something was shared, plus a weekly summary. It never emails your health information.</q-tooltip>
-                      </q-icon>
-                    </div>
-                    <EmailVerifyBox label="Email address" />
-                    <div v-if="trusteeGroup" class="edition-start__row q-mt-md">
-                      <span class="text-body2">You'll join {{ trusteeGroup.name }} as <strong>{{ wfSuggestedId || '…' }}</strong></span>
-                      <q-icon name="info_outline" size="18px" color="grey-7" class="edition-start__info" tabindex="0" aria-label="About the group">
-                        <q-tooltip max-width="300px">{{ trusteeGroup.name }} suggests starting rules for who may see your information. You review every rule before anything is shared.</q-tooltip>
-                      </q-icon>
-                    </div>
-                    <q-btn
-                      unelevated color="primary" class="full-width q-mt-lg" size="lg" label="SET UP WITH A FOLDER"
-                      :disable="!wf.privateComputer || !verifiedEmail.verified" :loading="tempStartLoading" @click="welcomeFormStart"
-                    />
-                    <div v-if="tempStartError" class="text-negative q-mt-sm">{{ tempStartError }}</div>
-                    <div v-if="addingFamilyMember" class="text-center q-mt-sm">
-                      <a href="#" class="welcome-footer-link text-caption" @click.prevent="addingFamilyMember = false">Back to my MAIA</a>
-                    </div>
-                    </template>
-                    </template>
-                  </div>
-                  <WelcomeContent v-else @sign-in="handlePasskeySignInLink">
-                    <!-- Get Started setup form (New_User_Flows.md §5 step 4):
-                         every decision the arrival dialogs used to ask is a
-                         checkbox HERE, so setup runs with zero dialogs. -->
-                    <template #checkboxes>
-                  <div class="welcome-door wf-form q-mb-md" style="max-width: 680px; margin: 0 auto; height: auto;">
-                    <div class="text-subtitle1 text-weight-medium q-mb-sm">Start as:</div>
-
-                    <div><q-checkbox v-model="wf.privateComputer" dense label="New User on a private computer (required)" /></div>
-                    <div class="text-caption text-grey-7 q-mb-sm" style="margin-left: 28px;">
-                      New MAIA accounts need a computer. Mobile access is possible later, after passkey creation.
-                    </div>
-
-                    <div class="row items-center">
-                      <q-icon name="mark_email_read" size="20px" :color="verifiedEmail.verified ? 'green-7' : 'grey-6'" class="q-mr-xs" />
-                      <span class="text-body2">Verified email address&nbsp;<span class="text-grey-7">(required)</span></span>
-                    </div>
-                    <div class="text-caption text-grey-7 q-mb-sm" style="margin-left: 28px; max-width: 460px;">
-                      MAIA uses this to notify you of new messages and to record account activity in your log — so it never has to poll. Verify it below to continue.
-                    </div>
-                    <div class="q-mb-sm" style="margin-left: 28px; max-width: 460px;">
-                      <EmailVerifyBox label="Email address" />
-                    </div>
-
-                    <template v-if="trusteeGroup">
-                      <div><q-checkbox v-model="wf.joinTrustee" dense :label="`Join the ${trusteeGroup.name} user group (required)`" /></div>
-                      <div v-if="wf.joinTrustee" class="text-caption q-mb-sm" style="margin-left: 28px;">
-                        MAIA ID&nbsp;<strong>{{ wfSuggestedId || '…' }}</strong>
-                        <span class="text-grey-7">&nbsp;You can add a display name later.</span>
-                      </div>
-                    </template>
-
-                    <div><q-checkbox v-model="wf.haveFile" dense label="Have an Apple Health or other PDF health record file to start with (optional)" /></div>
-                    <div v-if="wf.haveFile" class="q-mb-sm row items-center q-gutter-sm" style="margin-left: 28px;">
-                      <q-btn outline dense color="primary" label="SELECT" @click="wfFileInput?.click()" />
-                      <span v-if="wfFile" class="text-caption">{{ wfFile.name }} ({{ (wfFile.size / 1e6).toFixed(1) }} MB)</span>
-                      <input ref="wfFileInput" type="file" accept="application/pdf,.pdf" style="display: none" @change="wfOnFilePicked" />
-                    </div>
-
-                    <div><q-checkbox v-model="wf.haveFolder" dense :disable="!isChromeCapable" label="Have a folder with copies of my health records for my MAIA (can be added later)" /></div>
-                    <div v-if="!isChromeCapable" class="text-caption text-grey-7 q-mb-sm" style="margin-left: 28px;">
-                      Available only with Chrome browsers.
-                    </div>
-                    <div v-else-if="wf.haveFolder" class="q-mb-sm row items-center q-gutter-sm" style="margin-left: 28px;">
-                      <q-btn outline dense color="primary" label="SELECT" @click="wfPickFolder" />
-                      <span v-if="wfFolderName" class="text-caption">
-                        {{ wfFolderName }} — {{ wfFolderPdfCount }} PDF file(s), {{ (wfFolderPdfBytes / 1e6).toFixed(1) }} MB
-                        <span v-if="wfFolderPdfCount === 0" class="text-negative">— no PDF files to index in this folder</span>
-                      </span>
-                    </div>
-
-                    <div class="q-mt-sm text-body2">Estimated setup time: <strong>{{ wfEstimate }}</strong></div>
-
-                    <div class="q-mt-md">
-                      <q-btn
-                        unelevated color="primary" class="full-width" size="lg" label="GET STARTED"
-                        :disable="!wf.privateComputer || !verifiedEmail.verified || (!!trusteeGroup && !wf.joinTrustee) || (wf.haveFile && !wfFile) || (wf.haveFolder && !wfFolderHandle)" :loading="tempStartLoading" @click="welcomeFormStart"
-                      />
-                    </div>
-                    <div class="text-caption text-grey-7 q-mt-sm">
-                      Have an invitation? <a href="#" class="welcome-footer-link" @click.prevent="showWelcomePasteDialog = true">Use my invitation or link</a>.
-                    </div>
-                    <div v-if="tempStartError" class="text-negative q-mt-sm">{{ tempStartError }}</div>
-                  </div>
-
-                    </template>
-
-                    <!-- Policy editor (embedded in the "How is MAIA different" FAQ) -->
-                    <template #policies>
-                      <div style="max-width: 940px; margin: 0 auto;">
-                        <PolicyCardBuilder mode="demo" :show-try-it="false" />
-                      </div>
-                    </template>
-
-                    <!-- Request editor (embedded in the "Trustee Group Example" FAQ) -->
-                    <template #request>
-                      <!-- pass the Trustee group so the builder can really submit -->
-                      <div style="max-width: 940px; margin: 0 auto;">
-                        <RequestBuilder :group="requestGroup" />
-                      </div>
-                    </template>
-
-                    <!-- Footer: doc links, explore links, version -->
-                    <template #footer>
-                      <div class="text-center q-mb-md">
-                        <a href="/page.html?doc=Privacy" target="_blank" class="welcome-footer-link">Privacy</a>
-                        <span class="text-grey-5 q-mx-sm">|</span>
-                        <a href="/page.html?doc=user-guide" target="_blank" class="welcome-footer-link">User Guide</a>
-                        <span class="text-grey-5 q-mx-sm">|</span>
-                        <a href="/page.html?doc=faq" target="_blank" class="welcome-footer-link">FAQ</a>
-                        <span class="text-grey-5 q-mx-sm">|</span>
-                        <a href="/page.html?doc=about" target="_blank" class="welcome-footer-link">About</a>
-                        <span class="text-grey-5 q-mx-sm">|</span>
-                        <a href="/ask" target="_blank" class="welcome-footer-link">Ask Claude about MAIA</a>
-                        <div class="text-caption text-grey-6 q-mt-sm">
-                          Join the <a href="https://forum.agropper.xyz" target="_blank" class="welcome-footer-link">community forum</a>
-                          · See the <a href="/MAIA-overview.pdf" target="_blank" class="welcome-footer-link">slide show</a>
-                          · <a href="/MAIA_Request_Security_Privacy_Design.pdf" target="_blank" class="welcome-footer-link">security &amp; privacy design</a>
-                          · <a href="https://trustee.substack.com" target="_blank" class="welcome-footer-link">Substack</a>
-                          · <a href="https://github.com/HIEofOne/self#readme" target="_blank" class="welcome-footer-link">GitHub</a>
-                        </div>
-                        <div class="text-caption text-grey-6 q-mt-sm">CC-BY MAIA v{{ appVersion }} by Adrian Gropper, MD</div>
-                      </div>
-                    </template>
-                  </WelcomeContent>
+                <div v-if="!showAuth && !inviteLandingActive">
                   <!-- The MAIA Request Map, the Group Network (public/*.html) and Ask
                        Claude about MAIA (/ask): open to anyone, before any account
                        exists, on a computer and on a phone or iPad alike. -->
-                  <template v-if="isPersonalAs">
-                    <WelcomeMaps class="q-mt-lg" />
-                    <div class="text-center text-caption text-grey-6 q-mt-lg">
-                      <a href="/page.html?doc=Privacy" target="_blank" class="welcome-footer-link">Privacy</a>
-                      · <a href="https://forum.agropper.xyz" target="_blank" rel="noopener" class="welcome-footer-link">Community forum</a>
-                      · MAIA v{{ appVersion }}
-                    </div>
-                  </template>
+                  <WelcomeMaps class="q-mt-lg" />
+                  <div class="text-center text-caption text-grey-6 q-mt-lg">
+                    <a href="/page.html?doc=Privacy" target="_blank" class="welcome-footer-link">Privacy</a>
+                    · <a href="https://forum.agropper.xyz" target="_blank" rel="noopener" class="welcome-footer-link">Community forum</a>
+                    · MAIA v{{ appVersion }}
+                  </div>
 
                   <!-- Paste an invite / join link (pre-auth capture) -->
                   <q-dialog v-model="showWelcomePasteDialog">
@@ -506,12 +276,10 @@
                   </q-dialog>
                 </div>
 
-                <p v-if="showAuth && welcomeBackPasskeyUserId" class="text-body2 text-center text-primary q-mb-md">
-                  Welcome back. Sign in with your passkey for <strong>{{ welcomeBackPasskeyUserId }}</strong>.
-                </p>
                 </template>
+                <!-- A patient host shows it at the top, where its account buttons were -->
                 <PasskeyAuth
-                  v-if="showAuth"
+                  v-if="showAuth && isGroupOnlyHost"
                   :prefill-user-id="passkeyPrefillUserId"
                   :prefill-action="passkeyPrefillAction"
                   @authenticated="handleAuthenticated"
@@ -548,8 +316,21 @@
             </template>
           </q-banner>
           <AdminUsers v-if="showAdminPage" />
+          <!-- Signed in without a passkey yet (the setup's cookie): the passkey first, on any device (§6.12) -->
+          <PhoneWelcome v-else-if="needsPasskey && user" :key="`passkey:${user.userId}`" :resume-user-id="user.userId" @authenticated="onStartSignedIn" />
           <!-- A phone (or /m): the patient's side of the encounter at full screen (step 4). -->
-          <PatientPhone v-else-if="phoneScreen && user" :user-id="user.userId" @full-app="openFullApp" @sign-out="handleSignOut()" />
+          <!-- The patient's phone; on a computer, the setup screens until the summary is verified (§6.12) -->
+          <PatientPhone
+            v-else-if="(phoneScreen || setupScreen) && user"
+            :key="`${user.userId}:${phoneScreen ? 'phone' : 'setup'}`"
+            :user-id="user.userId"
+            :setup-only="!phoneScreen"
+            :folder-here="isChromeCapable && !phoneScreen"
+            @full-app="onPhoneFullApp"
+            @sign-out="handleSignOut()"
+            @setup-done="onSetupDone"
+            @folder-now="onFolderNow"
+          />
           <ChatInterface
             v-else
             ref="chatInterfaceRef"
@@ -560,7 +341,7 @@
             :rehydration-files="rehydrationFiles"
             :rehydration-active="rehydrationActive"
             :restore-active="showRestoreWizard"
-            :suppress-wizard="suppressWizard || isPersonalAs"
+            :suppress-wizard="true"
             :folder-access-tier="folderAccessTier"
             :passkey-without-folder="passkeyWithoutFolder"
             :welcome-setup-files="welcomeSetupFiles"
@@ -848,7 +629,7 @@
     />
 
     <!-- The microphone stays on for a visit while the patient looks at something else here: this says so -->
-    <ListeningPill v-if="isPersonalAs && authenticated && user?.userId" :user-id="user.userId" />
+    <ListeningPill v-if="authenticated && user?.userId" :user-id="user.userId" />
 
     <!-- Passkey dialog for authenticated users -->
     <q-dialog v-model="showPasskeyDialog" persistent>
@@ -1179,7 +960,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, watchEffect, nextTick } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted, watch, watchEffect, nextTick } from 'vue';
 
 // Store route check interval and event listener for cleanup (must be at top level)
 const routeCheckInterval = ref<ReturnType<typeof setInterval> | null>(null);
@@ -1203,16 +984,12 @@ onUnmounted(() => {
 import PasskeyAuth from './components/PasskeyAuth.vue';
 import RestoreWizard from './components/RestoreWizard.vue';
 import ChatInterface from './components/ChatInterface.vue';
-import PolicyCardBuilder from './components/PolicyCardBuilder.vue';
-import RequestBuilder from './components/RequestBuilder.vue';
 import WelcomeMaps from './components/WelcomeMaps.vue';
 import GroupHostWelcome from './components/GroupHostWelcome.vue';
-import WelcomeContent from './components/WelcomeContent.vue';
 import { useEdition } from './composables/useEdition';
 import { usePhoneScreen } from './composables/usePhoneScreen';
 import SetupChecklist from './components/SetupChecklist.vue';
 import { useSetupChecklist } from './composables/useSetupChecklist';
-import EmailVerifyBox from './components/EmailVerifyBox.vue';
 import { useVerifiedEmail } from './composables/verifiedEmail';
 import DeepLinkAccess from './components/DeepLinkAccess.vue';
 import AdminUsers from './components/AdminUsers.vue';
@@ -1220,13 +997,14 @@ import PatientPhone from './components/PatientPhone.vue';
 import ListeningPill from './components/ListeningPill.vue';
 import { stopListening } from './speech/visitListening';
 import PhoneWelcome from './components/setup/PhoneWelcome.vue';
+import WelcomeAccounts from './components/WelcomeAccounts.vue';
 import { useQuasar } from 'quasar';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { saveUserSnapshot, getUserSnapshot, clearUserSnapshot } from './utils/localDb';
 import {
   writeStateFile, clearDirectoryHandle, scanWeblocOwner,
   getActiveUserId, setActiveUserId, discoverUsers,
-  readStateFileByUserId, storeDirectoryHandle,
+  readStateFileByUserId,
   setRestoreActive, clearRestoreActive, getRestoreActive,
   bufferLogEvent, pickLocalFolder, readStateFile, writeWeblocFile, MAIA_FOLDER_PDFS,
   type MaiaState, type DiscoveredUser
@@ -1234,7 +1012,7 @@ import {
 import { ensureFolderKey, forgetFolderKey, FOLDER_KEY_FILE } from './utils/folderKey';
 import { uploadFolderRecords, recordsIndexProgress } from './utils/recordsSearch';
 import { hasPrfSecret, syncFolderKeyWithPasskey } from './utils/passkeyFolderKey';
-import { rememberUserId } from './utils/phoneSetup';
+import { forgetMaia, readSignInParam, recentUserIds, rememberUserId, welcomeAccounts } from './utils/phoneSetup';
 import { rememberActivityToken, forgetActivityToken, fetchActivity, activitySummary, readSeenMessages } from './utils/welcomeActivity';
 import { LOG_DIR } from './utils/requestLog';
 import packageJson from '../package.json';
@@ -1545,7 +1323,7 @@ const showAdminPage = ref(false);
 
 // Edition (server/edition.js). Loaded once at startup and again whenever
 // the signed-in user changes, so per-user unlocks are current.
-const { load: loadEdition, isPersonalAs, isGroupOnlyHost, state: editionState } = useEdition();
+const { load: loadEdition, isGroupOnlyHost, state: editionState } = useEdition();
 void loadEdition();
 // Until the edition is known, the welcome body waits, so neither edition
 // flashes the other's page. If the request fails, the full welcome shows.
@@ -1562,7 +1340,7 @@ watch(() => user.value?.userId, () => { void loadEdition(true); });
 // until the Workbook's Phone screen button or the next sign-in (usePhoneScreen).
 const { state: phoneScreenState, chooseFullApp, backToPhone } = usePhoneScreen();
 const atPhonePath = ref(window.location.pathname === '/m');
-const phoneScreenFits = computed(() => !!user.value?.userId && isPersonalAs.value && !isGroupOnlyHost.value
+const phoneScreenFits = computed(() => !!user.value?.userId && editionReady.value && !isGroupOnlyHost.value
   && !isDeepLinkUser.value && !showAdminPage.value);
 const phoneScreen = computed(() => phoneScreenFits.value && (atPhonePath.value || (!isChromeCapable && !phoneScreenState.fullAppChosen)));
 watchEffect(() => { phoneScreenState.canReturn = phoneScreenFits.value && !isChromeCapable && phoneScreenState.fullAppChosen; });
@@ -1570,22 +1348,48 @@ const openFullApp = () => {
   chooseFullApp();
   if (atPhonePath.value) { atPhonePath.value = false; window.history.replaceState(null, '', '/'); }
 };
-const companionWelcome = computed(() =>
-  isPersonalAs.value && !isGroupOnlyHost.value && !isChromeCapable && !deepLinkShareId.value && !isDeepLinkUser.value
-  && !showAdminPage.value && window.location.pathname !== '/admin');
-// Phone-first setup (Documentation/Phone_First_Setup.md, phase A). Decision
-// D5: the landing page stays, on computers and phones, and its Get Started
-// opens the new setup at /start; folder-first setup on a computer is one tap
-// below it ("Or set up with a folder", or /?setup=folder from the new ☰).
+// The setup screens on a computer too (Phone_First_Setup.md §6.12): after a
+// sign-in, a MAIA whose summary isn't verified yet (and whose records didn't
+// come from a folder) sets up as on a phone, then opens the full MAIA. Asked
+// once per sign-in (PatientPhone's setupOnly), for this tab.
+const computerSetup = reactive({ doneFor: '' });
+// A MAIA signed in without a passkey (its setup's signed cookie): the passkey comes first, on any device.
+const needsPasskey = computed(() => phoneScreenFits.value && !!user.value?.isTemporary);
+const setupScreen = computed(() => phoneScreenFits.value && !phoneScreen.value && !!user.value?.userId
+  && computerSetup.doneFor !== user.value.userId);
+// Got it on the setup's last screen opens the chat: the setup checklist
+// doesn't open over it then (it opens at the next sign-in when a step is missing).
+const skipChecklistFor = ref('');
+const onPhoneFullApp = () => {
+  if (setupScreen.value && user.value?.userId) { computerSetup.doneFor = user.value.userId; return; }
+  openFullApp();
+};
+const onSetupDone = (how: 'not-needed' | 'got-it') => {
+  const uid = user.value?.userId;
+  if (!uid) return;
+  if (how === 'got-it') skipChecklistFor.value = uid;
+  computerSetup.doneFor = uid;
+};
+// Let's do it now, in Chrome on a computer: the full MAIA, the folder picker
+// at once (still inside the tap), and the setup checklist showing its progress.
+const onFolderNow = () => {
+  const uid = user.value?.userId;
+  if (!uid) return;
+  computerSetup.doneFor = uid;
+  void checklistChooseFolder();
+  setupChecklist.show();
+};
+// Phone-first setup (Documentation/Phone_First_Setup.md, phase A and §6.12):
+// the landing page stays, on computers and phones (decision D5), and Get
+// Started opens the setup at /start, the same everywhere: email, code,
+// passkey, one file, the summary, then a folder suggested for later.
 const startOpen = ref(window.location.pathname === '/start');
-const folderSetupOpen = ref(new URLSearchParams(window.location.search).get('setup') === 'folder');
-const phoneWelcome = computed(() => editionReady.value && startOpen.value && isPersonalAs.value && !isGroupOnlyHost.value
+const phoneWelcome = computed(() => editionReady.value && startOpen.value && !isGroupOnlyHost.value
   && !inviteLandingActive.value && !showAuth.value && !deepLinkShareId.value && !isDeepLinkUser.value && !showAdminPage.value);
-// Shown also on a computer that knows a MAIA (its cards follow below): its
-// email opens another MAIA's sign-in, or a new one (decision D5).
-const showGetStarted = computed(() => editionReady.value && !isGroupOnlyHost.value && !showAuth.value && !inviteLandingActive.value
-  && !deepLinkShareId.value);
-const openStart = () => {
+/** A setup left before its passkey, resumed at /start (Continue setting up). */
+const startResumeUserId = ref<string | null>(null);
+const openStart = (resumeUserId: string | null = null) => {
+  startResumeUserId.value = resumeUserId;
   window.history.pushState(null, '', '/start');
   startOpen.value = true;
 };
@@ -1600,25 +1404,13 @@ const onStartSignedIn = (userData: any) => {
 /** Publicly-listed groups on this deployment (admin opt-in per group). */
 const publicGroups = ref<Array<{ groupId: string; name: string; description: string; postingPolicy: string; activeMemberCount: number; mentors?: Array<{ alias: string; tag: string }>; joinLink: string | null; joinMode?: string; origin?: string | null; originHost?: string | null }>>([]);
 
-// ── Modal-free welcome setup form (New_User_Flows.md §5 step 4) ────────
-// The form front-loads every decision the arrival dialogs used to ask.
-const wf = ref({ privateComputer: false, emailOptIn: true, email: '', joinTrustee: false, haveFile: false, haveFolder: false });
-const wfSuggestedId = ref<string | null>(null);
-const wfFile = ref<File | null>(null);
-const wfFileInput = ref<HTMLInputElement | null>(null);
-const wfFolderHandle = ref<FileSystemDirectoryHandle | null>(null);
-const wfFolderName = ref<string | null>(null);
-const wfFolderPdfCount = ref(0);
-const wfFolderPdfBytes = ref(0);
-const wfFolderFiles: File[] = []; // File objects don't need reactivity
-/** Files handed to ChatInterface for upload after provisioning. */
+/** Files handed to ChatInterface for upload after provisioning (none: the
+ *  old welcome form that filled it is gone; Documentation/Issues.md 160). */
 const welcomeSetupFiles = ref<File[]>([]);
 
-// Verified-email cross-fill: the setup form and the policy table's "Verified
-// email" cell share ONE address (composable state). Mirror it into wf.email so
-// GET STARTED sends it; if it gets verified anywhere, surface it in the setup
-// block (auto-open the notification-email row).
-const { state: verifiedEmail, hydrate: hydrateVerifiedEmail, beginEdit: beginEditVerifiedEmail, setEmail: setVerifiedEmail, sendCode: sendVerifiedEmailCode } = useVerifiedEmail();
+// The verified email (composable state, shared with the policy table's
+// "Verified email" cell).
+const { state: verifiedEmail, hydrate: hydrateVerifiedEmail, setEmail: setVerifiedEmail, sendCode: sendVerifiedEmailCode } = useVerifiedEmail();
 // Test apps only (MAIA_EMAIL_VERIFY_BYPASS): the sign-up email is filled in
 // and verified without asking — nothing to type.
 // One try per address (no retry loop if it fails); a reset re-arms it.
@@ -1634,8 +1426,6 @@ watch(
   },
   { immediate: true }
 );
-watch(() => verifiedEmail.email, (v) => { wf.value.email = v; });
-watch(() => verifiedEmail.verified, (ok) => { if (ok) wf.value.emailOptIn = true; });
 
 const trusteeGroup = computed(() =>
   (publicGroups.value || []).find((g) => /trustee/i.test(g.name || '') && g.joinLink) || null);
@@ -1646,162 +1436,7 @@ const hostGroup = computed(() => {
   return gs.find((g) => /trustee/i.test(g.name || '')) || gs[0] || null;
 });
 
-// The RequestBuilder's real-submit target: the Trustee group + its registry
-// origin (derived from the join link, falling back to this host).
-const requestGroup = computed(() => {
-  const g = trusteeGroup.value;
-  if (!g?.groupId) return null;
-  let origin = window.location.origin;
-  try {
-    if (g.joinLink) {
-      const u = new URL(g.joinLink, window.location.origin);
-      origin = u.searchParams.get('registry') || origin;
-    }
-  } catch { /* keep default origin */ }
-  return { groupId: g.groupId, name: g.name, origin };
-});
-
-// Fetch the MAIA ID the account WILL get, so the form can show it.
-watch(() => wf.value.joinTrustee, async (on) => {
-  if (!on || wfSuggestedId.value) return;
-  try {
-    const r = await fetch('/api/temporary/suggested-id');
-    const j = await r.json().catch(() => null);
-    if (j?.userId) wfSuggestedId.value = j.userId;
-  } catch { /* shown as … until it loads */ }
-});
-
-// Personal AS edition: this page IS the group's page, so joining it is
-// part of getting started, not a separate choice.
-watch([isPersonalAs, trusteeGroup], ([pa, g]) => { if (pa && g) wf.value.joinTrustee = true; }, { immediate: true });
-
-// File and folder are mutually exclusive: a folder already contains
-// records, so checking it clears any single-file pick (and vice versa).
-// The estimate and the upload set follow the checkboxes exactly.
-watch(() => wf.value.haveFolder, (on) => { if (on) wf.value.haveFile = false; });
-watch(() => wf.value.haveFile, (on) => { if (on) wf.value.haveFolder = false; });
-
-const wfOnFilePicked = (e: Event) => {
-  wfFile.value = (e.target as HTMLInputElement).files?.[0] || null;
-};
-
-const wfPickFolder = async () => {
-  try {
-    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-    wfFolderHandle.value = handle;
-    wfFolderName.value = handle.name;
-    wfFolderFiles.length = 0;
-    let bytes = 0;
-    for await (const entry of handle.values()) {
-      if (entry.kind === 'file' && /\.pdf$/i.test(entry.name)) {
-        const f = await (entry as FileSystemFileHandle).getFile();
-        wfFolderFiles.push(f);
-        bytes += f.size;
-      }
-    }
-    wfFolderPdfCount.value = wfFolderFiles.length;
-    wfFolderPdfBytes.value = bytes;
-  } catch { /* picker cancelled */ }
-};
-
-// Calibrated against real runs (0.5 MB → ~2 min; 12.8 MB → ~10 min on
-// test.agropper.xyz): ~1 minute per MB of PDFs plus a minute of fixed
-// overhead (agent deploy + KB creation), rounded up. 30s floor with no
-// files. The original 10 min/MB guess over-estimated 10x.
-const wfEstimate = computed(() => {
-  // Only count what is CURRENTLY CHECKED — unchecking a box (or picking
-  // then unchecking) must lower the estimate to match the actual plan.
-  const bytes = (wf.value.haveFile ? (wfFile.value?.size || 0) : 0)
-    + (wf.value.haveFolder ? wfFolderPdfBytes.value : 0);
-  if (!bytes) return 'about 30 seconds';
-  const minutes = Math.max(2, Math.ceil(1 + bytes / 1e6));
-  return `about ${minutes} minutes`;
-});
-
-/** GET STARTED: the entire setup with zero dialogs. Checkbox 1 IS the
- *  device-privacy answer; the account is created with the shown MAIA ID
- *  and email; join/upload/indexing run after arrival (ChatInterface
- *  reads maiaWelcomeSetup + welcomeSetupFiles); the user lands in the
- *  chat with the Workbook sidebar open. */
-const welcomeFormStart = async () => {
-  if (!wf.value.privateComputer || tempStartLoading.value) return;
-  // Trustee membership is required by policy (when the group is listed).
-  if (trusteeGroup.value && !wf.value.joinTrustee) return;
-  sharedComputerMode.value = false;
-  deviceChoiceResolved.value = true;
-  tempStartLoading.value = true;
-  tempStartError.value = '';
-  try {
-    let join: { groupId: string; token: string; registryUrl: string } | null = null;
-    if (wf.value.joinTrustee && trusteeGroup.value?.joinLink) {
-      try {
-        const u = new URL(trusteeGroup.value.joinLink, window.location.origin);
-        const token = u.searchParams.get('groupJoin');
-        const groupId = u.searchParams.get('groupId') || trusteeGroup.value.groupId;
-        const registryUrl = u.searchParams.get('registry') || window.location.origin;
-        if (token) join = { groupId, token, registryUrl };
-      } catch { /* no join */ }
-    }
-    // Payload + files must exist BEFORE the account does: Vue mounts
-    // ChatInterface in the reactive flush triggered inside
-    // createTemporarySession (setAuthenticatedUser), which runs before
-    // this function's continuation — writing the flag afterwards is
-    // exactly too late (the runner's mount-time check would miss it).
-    const files: File[] = [];
-    if (wf.value.haveFile && wfFile.value) files.push(wfFile.value);
-    if (wf.value.haveFolder) files.push(...wfFolderFiles);
-    welcomeSetupFiles.value = files;
-    // Personal AS edition: the setup checklist joins the group and there is
-    // nothing to upload, so the full edition's welcome runner doesn't run.
-    if (!isPersonalAs.value) {
-      try {
-        sessionStorage.setItem('maiaWelcomeSetup', JSON.stringify({
-          join, // alias defaults to the final userId in the runner
-          fileCount: files.length,
-          // Tells the runner to schedule the welcome email (server has the
-          // actual address). Only when the box was checked AND filled.
-          hasEmail: !!(wf.value.emailOptIn && wf.value.email.trim())
-        }));
-      } catch { /* best-effort */ }
-    }
-    const user = await createTemporarySession({
-      forceNew: isPersonalAs.value && addingFamilyMember.value,
-      desiredUserId: wf.value.joinTrustee ? (wfSuggestedId.value || undefined) : undefined,
-      email: wf.value.emailOptIn ? (wf.value.email.trim() || undefined) : undefined,
-      emailVerifyToken: (wf.value.emailOptIn && verifiedEmail.verified) ? (verifiedEmail.token || undefined) : undefined
-    });
-    if (!user) {
-      try { sessionStorage.removeItem('maiaWelcomeSetup'); } catch { /* cleanup */ }
-      welcomeSetupFiles.value = [];
-      return;
-    }
-    if (wfFolderHandle.value) {
-      // The picked folder becomes the account's auto-backup home — the
-      // SAME treatment every other folder-connect path gives it: store
-      // the handle, make it the live folder, and write the .webloc
-      // shortcut so the folder points back to this MAIA.
-      try { await storeDirectoryHandle(user.userId, wfFolderHandle.value); } catch { /* optional */ }
-      try {
-        localFolderHandle.value = wfFolderHandle.value;
-        localFolderName.value = wfFolderHandle.value.name;
-        const { writeWeblocFile } = await import('./utils/localFolder');
-        await writeWeblocFile(wfFolderHandle.value, window.location.origin, { userId: user.userId });
-      } catch { /* shortcut is best-effort */ }
-    }
-  } catch (error) {
-    try { sessionStorage.removeItem('maiaWelcomeSetup'); } catch { /* cleanup */ }
-    tempStartError.value = error instanceof Error ? error.message : 'Unable to start';
-    // The server no longer holds this verification (it expired, or the
-    // server restarted). Drop the stale badge so a new code can be sent.
-    if ((error as { code?: string })?.code === 'EMAIL_VERIFICATION_REQUIRED' && verifiedEmail.verified) {
-      beginEditVerifiedEmail();
-      tempStartError.value = 'Your email verification expired. Send a new code to verify it again.';
-    }
-  } finally {
-    tempStartLoading.value = false;
-  }
-};
-// publicGroups is populated for the Trustee join checkbox (trusteeGroup).
+// publicGroups names the host's group on the welcome page (hostGroup).
 const loadPublicGroups = async () => {
   try {
     const res = await fetch('/api/groups/public');
@@ -1865,14 +1500,10 @@ const startDeleteBadgeTicker = () => {
     }
   }, 1000);
 };
-const deletingElapsedText = (userId: string) => {
-  const start = deletingUsers.value[userId];
-  if (!start) return '';
-  const s = Math.max(0, Math.floor((deleteBadgeNow.value - start) / 1000));
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
-};
 const passkeyPrefillUserId = ref<string | null>(null);
 const passkeyPrefillAction = ref<'signin' | 'register' | null>(null);
+/** The welcome page's "Sign in with your MAIA ID": the passkey view opens at the MAIA ID field. */
+const passkeyIdFirst = ref(false);
 /** When set, we showed PasskeyAuth for a returning passkey user (from Get Started + local snapshot). */
 const welcomeBackPasskeyUserId = ref<string | null>(null);
 const showPasskeyDialog = ref(false);
@@ -1950,6 +1581,8 @@ const welcomeStatus = ref<{
   tempCookieHasPasskey?: boolean;
   cloudFileCount?: number;
   cloudIndexedCount?: number;
+  /** The MAIA that last signed in on this browser (the server's cookie, §6.12). */
+  lastUserId?: string;
 }>({});
 const welcomeLocalUserId = ref<string | null>(null);
 /** When we have only local storage (no cookie), true if that userId has a passkey (Cloud User). */
@@ -2012,11 +1645,9 @@ const checkAllUserCloudStatus = async () => {
       const resp = await fetch(`/api/agent-exists?userId=${encodeURIComponent(u.userId)}`);
       if (resp.ok) {
         const data = await resp.json();
-        // Full edition: ready once the agent + endpoint exist (anything else
-        // is wizard continuation). Personal AS edition: ready whenever the
-        // cloud account exists — the setup checklist covers what's missing,
-        // including an agent that isn't ready yet.
-        const ready = isPersonalAs.value && typeof data.accountExists === 'boolean'
+        // Ready whenever the cloud account exists — the setup checklist
+        // covers what's missing, including an agent that isn't ready yet.
+        const ready = typeof data.accountExists === 'boolean'
           ? data.accountExists
           : data.wizardComplete;
         statusMap[u.userId] = ready ? 'ready' : 'restore';
@@ -2203,6 +1834,53 @@ const isNewClient = computed(() => !welcomeLocalUserId.value && !welcomeStatus.v
 const discoveredUsers = ref<DiscoveredUser[]>([]);
 /** [MULTI-USER] Currently selected userId in the Welcome page selector. */
 const selectedWelcomeUserId = ref<string | null>(null);
+
+// ── The welcome page's account area (Phone_First_Setup.md §6.12) ──────
+// The MAIA IDs this device remembers change outside Vue (localStorage):
+// deviceTick re-reads them after a sign-in, a deletion or a status load.
+const deviceTick = ref(0);
+// The welcome email's link, /?signin=<MAIA ID>: that MAIA becomes the one to sign in to.
+{
+  const named = readSignInParam(window.location.search);
+  if (named) {
+    rememberUserId(named);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('signin');
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }
+}
+const welcomeModel = computed(() => {
+  void deviceTick.value;
+  const ws = welcomeStatus.value;
+  const setupUserId = ws.tempCookieUserId && ws.tempCookieHasPasskey === false ? ws.tempCookieUserId : null;
+  return welcomeAccounts({
+    setupUserId,
+    lastUserId: ws.lastUserId || (ws.tempCookieHasPasskey ? ws.tempCookieUserId : null) || null,
+    recent: recentUserIds(),
+    // Folders on this computer only (the browser's own account, which loadWelcomeStatus adds, isn't one).
+    folders: discoveredUsers.value.filter((du) => du.folderName || du.hasPermission)
+  });
+});
+/** A folder MAIA's card action, found by its MAIA ID. */
+const withDiscovered = (userId: string, act: (du: DiscoveredUser) => unknown) => {
+  const du = discoveredUsers.value.find((u) => u.userId === userId);
+  if (du) void act(du);
+};
+const openPasskeySignIn = (idFirst: boolean) => {
+  passkeyIdFirst.value = idFirst;
+  handlePasskeySignInLink();
+};
+/** A MAIA that signed in here was deleted with its passkey (WelcomeAccounts): forget it on this device too. */
+const afterDeviceDelete = async (userId: string) => {
+  await clearUserSnapshot(userId).catch(() => null);
+  await forgetFolderKey(userId).catch(() => null);
+  forgetActivityToken(userId);
+  clearWizardPendingKey(userId);
+  if (getActiveUserId() === userId) setActiveUserId(null);
+  deviceTick.value += 1;
+  void loadWelcomeStatus();
+  $q.notify({ type: 'positive', message: `${userId} was deleted.`, timeout: 5000 });
+};
 
 /** Refresh discoveredUsers from IndexedDB + .webloc scan. */
 const refreshDiscoveredUsers = async () => {
@@ -2395,14 +2073,16 @@ const loadWelcomeStatus = async () => {
       tempCookieUserId: data.tempCookieUserId || undefined,
       tempCookieHasPasskey: data.tempCookieHasPasskey,
       cloudFileCount: data.cloudFileCount,
-      cloudIndexedCount: data.cloudIndexedCount
+      cloudIndexedCount: data.cloudIndexedCount,
+      lastUserId: data.lastUserId || undefined
     };
-    // Personal AS edition: this browser's own account (its signed cookie)
+    deviceTick.value += 1;
+    // This browser's own account (its signed cookie)
     // is always offered as the way back, even when no local snapshot or
     // folder remembers it.
     await loadEdition();
     const cookieId = data.tempCookieUserId;
-    if (isPersonalAs.value && cookieId && !discoveredUsers.value.some((u) => u.userId === cookieId)) {
+    if (cookieId && !discoveredUsers.value.some((u) => u.userId === cookieId)) {
       discoveredUsers.value = [...discoveredUsers.value, { userId: cookieId, displayName: cookieId, folderName: '', hasPermission: false }];
       void checkAllUserCloudStatus();
     }
@@ -2714,6 +2394,7 @@ const handleAuthenticated = async (userData: any) => {
   // secret from this sign-in opens or stores the folder key's copy (§6.2).
   if (userData?.userId && !userData?.isAdmin && !pendingDeepLink) {
     rememberUserId(String(userData.userId));
+    deviceTick.value += 1;
     if (!isChromeCapable && hasPrfSecret(String(userData.userId))) {
       void syncFolderKeyWithPasskey(String(userData.userId)).catch(() => null);
     }
@@ -3072,22 +2753,26 @@ const handleLocalFolderConnected = async (payload: { handle: FileSystemDirectory
 };
 
 // ── Personal AS setup checklist (group_requests.md §5) ───────────────
-// Replaces the full edition's setup wizard for patients in this edition.
 // Every row is derived on the server (GET /api/setup-status), so a reload
 // at any step resumes where the patient is.
 const setupChecklist = useSetupChecklist();
 const showSetupChecklist = computed(() =>
-  isPersonalAs.value && authenticated.value && !!user.value?.userId
+  editionReady.value && authenticated.value && !!user.value?.userId
   && !user.value?.isDeepLink && !user.value?.isAdmin && !showAdminPage.value
-  // Not over the patient's phone screen: setup belongs to the full app (its Full MAIA button).
-  && !phoneScreen.value);
+  // Not over the patient's phone screen, nor the setup screens: setup belongs to the full app (its Full MAIA button).
+  && !phoneScreen.value && !setupScreen.value && !needsPasskey.value);
 
 // Open the checklist after sign-in while a required step is missing, or
 // while the records are being indexed (it shows the indexing's time).
 watch([showSetupChecklist, () => user.value?.userId], async ([show, uid]) => {
   if (!show) { setupChecklist.reset(); return; }
   const status = await setupChecklist.refresh();
+  // Got it on the setup screens opens the chat, with nothing over it (§6.12).
+  if (uid && skipChecklistFor.value === uid) { skipChecklistFor.value = ''; return; }
   if (status && !status.requiredDone) { setupChecklist.show(); return; }
+  // A MAIA made without a folder, signed in on a computer that can keep one (Chrome): the welcome
+  // email sent them here for it, so the checklist offers it until a folder is chosen (§6.12).
+  if (status && isChromeCapable && status.steps.some((st) => st.key === 'folder' && !st.done)) { setupChecklist.show(); return; }
   if (uid && (await recordsIndexProgress(uid).catch(() => null))?.state === 'running') setupChecklist.show();
 }, { immediate: true });
 
@@ -3692,8 +3377,14 @@ const confirmDeleteLocalUser = async () => {
     try {
       await clearDirectoryHandle(localId);
     } catch { /* non-fatal */ }
-    // Clear the httpOnly temp-user cookie so /api/welcome-status doesn't re-surface this user
-    await fetch('/api/auth/clear-temp-cookie', { method: 'POST', credentials: 'include' }).catch(() => {});
+    // Clear the httpOnly temp-user cookie so /api/welcome-status doesn't re-surface this user,
+    // and the last-MAIA hint when it names this one; this device forgets its MAIA ID too.
+    await fetch('/api/auth/clear-temp-cookie', {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: localId })
+    }).catch(() => {});
+    forgetMaia(localId);
+    deviceTick.value += 1;
     await refreshDiscoveredUsers();
     selectedWelcomeUserId.value = discoveredUsers.value[0]?.userId || null;
     // Reset welcome state so GET STARTED creates a new userId
@@ -4890,18 +4581,6 @@ onMounted(async () => {
   line-height: 1.55;
   color: #37424d;
   font-size: 0.95rem;
-}
-.edition-start {
-  max-width: 460px;
-  margin: 8px auto 0;
-}
-.edition-start__row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.edition-start__info {
-  cursor: help;
 }
 
 .welcome-footer-link {

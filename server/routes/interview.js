@@ -1,5 +1,5 @@
 /**
- * Patient Summary by interview (Personal AS edition; group_requests.md §5,
+ * Patient Summary by interview (group_requests.md §5,
  * D11 route 2).
  *
  * A member with no records answers a few questions; their private AI drafts
@@ -11,7 +11,6 @@
  * as the patient's summary here, and nothing is verified.
  */
 import { getClinicalPrompt } from '../utils/clinical-prompts.js';
-import { getEdition } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 
 const USERS_DB = 'maia_users';
@@ -115,9 +114,6 @@ export default function setupInterviewRoutes(app, { cloudant, chatWithPrimaryAge
   // answers and start drafting. 202: poll the pipeline's summaryDrafted
   // stage, then load the draft into the review dialog.
   app.post('/api/patient-summary/interview', async (req, res) => {
-    if (getEdition() !== 'personal-as') {
-      return res.status(400).json({ success: false, error: 'NOT_IN_THIS_EDITION' });
-    }
     const userId = requestedUserId(req) || req.session?.userId;
     if (!userId) return res.status(401).json({ success: false, error: 'NOT_AUTHENTICATED', message: 'Sign in required' });
     const answers = normalizeInterview(req.body?.answers);

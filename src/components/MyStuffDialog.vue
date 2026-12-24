@@ -59,7 +59,7 @@
              a non-idle state), a yellow rotating ring appears
              around the icon as a "wizard in progress" indicator. -->
         <button
-          v-if="!isPersonalAs || setupIncomplete"
+          v-if="setupIncomplete"
           type="button"
           class="my-stuff-rail__btn my-stuff-rail__btn--wizard"
           :class="{ 'is-wizard-active': setupIncomplete }"
@@ -81,7 +81,7 @@
             aria-hidden="true"
           ></span>
           <q-tooltip v-if="setupIncomplete" anchor="center right" self="center left">
-            Setup incomplete — click to continue {{ isPersonalAs ? 'setting up' : 'the Setup Wizard' }}
+            Setup incomplete — click to continue setting up
           </q-tooltip>
         </button>
 
@@ -136,23 +136,6 @@
              toolbar group that used to live in ChatInterface.vue's
              header. -->
         <div class="my-stuff-rail__user">
-          <!-- Backup: browser-universal download of maia-state.json (and
-               the setup log). The Chrome folder auto-writes these; this
-               is the always-available manual path for everyone else.
-               Personal AS requires the folder and keeps it current, so
-               there is nothing for this button to add. -->
-          <button
-            v-if="!isPersonalAs"
-            type="button"
-            class="my-stuff-rail__signout"
-            :class="{ 'my-stuff-rail__signout--icon': !railLabeled }"
-            @click="emit('download-backup')"
-            aria-label="Download backup"
-            :title="railLabeled ? 'Download a backup of your MAIA (maia-state.json)' : 'Download backup'"
-          >
-            <q-icon name="download" size="20px" />
-            <span v-if="railLabeled" class="my-stuff-rail__signout-label">BACKUP</span>
-          </button>
           <!-- On a phone that chose the full MAIA: back to the phone screen (usePhoneScreen). -->
           <button
             v-if="phoneScreen.canReturn"
@@ -445,9 +428,9 @@
                       >
                         To be added and indexed
                       </q-chip>
-                      <!-- Personal AS: the server's indexing job takes every record not yet indexed -->
+                      <!-- The server's indexing job takes every record not yet indexed -->
                       <q-chip
-                        v-else-if="isPersonalAs && serverIndex.running && !isFileIndexed(file.bucketKey)"
+                        v-else-if="serverIndex.running && !isFileIndexed(file.bucketKey)"
                         color="blue"
                         text-color="white"
                         size="sm"
@@ -1896,9 +1879,9 @@
             <div v-else class="text-center q-pa-md text-grey">
               <q-icon name="description" size="3em" />
               <div class="q-mt-sm">No patient summary found</div>
-              <!-- Personal AS edition (D11): two ways to a summary without a
-                   search index — an Apple Health export, or an interview. -->
-              <div v-if="isPersonalAs" class="q-mt-md column items-center q-gutter-sm">
+              <!-- D11: two ways to a summary without a search index — an
+                   Apple Health export, or an interview. -->
+              <div class="q-mt-md column items-center q-gutter-sm">
                 <div v-if="appleHealthProgress" class="row items-center no-wrap q-gutter-sm text-grey-8">
                   <q-spinner size="1.3em" color="primary" />
                   <span>{{ appleHealthProgress }}</span>
@@ -1939,7 +1922,7 @@
                       unelevated no-caps color="primary" icon="description"
                       label="Write my summary from my records"
                       :loading="loadingSummary"
-                      @click="currentTab = 'summary'; requestNewSummary({ skipCmGate: true })"
+                      @click="currentTab = 'summary'; requestNewSummary()"
                     />
                     <q-icon name="info_outline" size="18px" color="grey-6" class="q-ml-sm cursor-pointer">
                       <q-tooltip max-width="320px">
@@ -1968,15 +1951,6 @@
                 </template>
                 <input ref="appleHealthInput" type="file" accept="application/pdf,.pdf" style="display: none"
                        @change="handleAppleHealthFile" />
-              </div>
-              <div v-else class="q-mt-md">
-                <q-btn
-                  label="Request Summary"
-                  color="primary"
-                  @click="handleRequestNewSummary"
-                  icon="add"
-                  :loading="loadingSummary"
-                />
               </div>
             </div>
             </template>
@@ -2129,8 +2103,8 @@
     </q-dialog>
 
     <!-- Replace Summary Dialog (when new summary is created and all slots are full) -->
-    <!-- Personal AS edition: Patient Summary by interview (D11) -->
-    <PatientInterview v-if="isPersonalAs" v-model="showInterview" :user-id="userId" @drafted="onInterviewDrafted" />
+    <!-- Patient Summary by interview (D11) -->
+    <PatientInterview v-model="showInterview" :user-id="userId" @drafted="onInterviewDrafted" />
 
     <q-dialog v-model="showReplaceSummaryDialog" persistent>
       <q-card style="min-width: 800px; max-width: 1200px; max-height: 90vh;">
@@ -2150,18 +2124,18 @@
             You can also edit it first — saving the edit counts as your
             verification. Nothing is saved until you choose.
           </div>
-          <div v-if="isPersonalAs && reviewMedsView" class="text-body2 q-mb-sm text-grey-9">
+          <div v-if="reviewMedsView" class="text-body2 q-mb-sm text-grey-9">
             Check your Current Medications in the list below: edit, remove or add medicines right there.
             They are verified with the rest of your summary.
           </div>
           <!-- The records list no medications (an export of lab results only, say): ask, don't say "None". -->
-          <div v-if="isPersonalAs && reviewMedsView && !reviewMedRows.length" class="review-no-meds q-mb-sm">
+          <div v-if="reviewMedsView && !reviewMedRows.length" class="review-no-meds q-mb-sm">
             <q-icon name="medication" size="18px" class="q-mr-xs" />
             Your records don't list any medications. Add each medicine you take below (name, dose, how often),
             so your summary is complete.
           </div>
           <!-- P7d: the Current Medications section as rows, in place -->
-          <div v-if="isPersonalAs && reviewMedsView" class="text-body2 q-pa-md bg-grey-1 rounded-borders" @click="handlePsCitationClick">
+          <div v-if="reviewMedsView" class="text-body2 q-pa-md bg-grey-1 rounded-borders" @click="handlePsCitationClick">
             <div v-html="reviewMedsView.before"></div>
             <SummaryMedsRows
               :model-value="reviewMedRows" :caption="medsProvenance.caption" :record-keys="medsProvenance.recordKeys"
@@ -2403,7 +2377,6 @@ const emit = defineEmits<{
   'group-joined': [];
   'pending-summary-consumed': [];
   'download-backup': [];
-  'index-now-triggered': [];
   'update:modelValue': [value: boolean];
   'chat-selected': [chat: SavedChat];
   'indexing-started': [data: { jobId: string; phase: string }];
@@ -2534,7 +2507,7 @@ const handleAcceptUpdateSummary = async () => {
       // injected) is the only path; consent was just given.
       loadingSummary.value = true;
       pendingSummaryRegeneration.value = true;
-      requestNewSummary({ skipCmGate: true });
+      requestNewSummary();
       return;
     }
     const wasVerified = !!psVerifiedAt.value;
@@ -2544,7 +2517,7 @@ const handleAcceptUpdateSummary = async () => {
       // the consent already given rather than fail silently.
       loadingSummary.value = true;
       pendingSummaryRegeneration.value = true;
-      requestNewSummary({ skipCmGate: true });
+      requestNewSummary();
       return;
     }
     if (updated !== patientSummary.value) {
@@ -2652,17 +2625,13 @@ watch(() => props.userId, () => { groupsSeenMessages.value = readGroupsSeen(); }
 const groupsNewMessages = computed(() =>
   Math.max(0, groupsMessageCount.value - groupsSeenMessages.value)
 );
-// Personal AS: requests have their own tab, so Groups doesn't flag them.
-const groupsRequestAlert = computed(() => !isPersonalAs.value && groupsPendingRequests.value > 0);
+// Requests have their own tab, so Groups doesn't flag them.
 const groupsAlert = computed(() =>
-  groupsHasInvite.value || groupsRequestAlert.value || groupsNewMessages.value > 0
+  groupsHasInvite.value || groupsNewMessages.value > 0
 );
 const groupsAlertTitle = computed(() => {
   const parts: string[] = [];
   if (groupsHasInvite.value) parts.push('You have a group invitation');
-  if (groupsRequestAlert.value) {
-    parts.push(`${groupsPendingRequests.value} group request${groupsPendingRequests.value > 1 ? 's' : ''} awaiting your response`);
-  }
   if (groupsNewMessages.value > 0) {
     parts.push(`${groupsNewMessages.value} new group message${groupsNewMessages.value > 1 ? 's' : ''}`);
   }
@@ -2707,16 +2676,16 @@ const TAB_FEATURES: Record<string, string> = {
   diary: 'diary', references: 'references'
   // lists: always shown; without `lists-full` it is Current Medications only
 };
-const { has, isPersonalAs, load: reloadEdition } = useEdition();
+const { has, load: reloadEdition } = useEdition();
 const { state: phoneScreen, backToPhone } = usePhoneScreen();
-// Personal AS: at sign-in (§7, §10.12) — quietly, once per account — make
+// At sign-in (§7, §10.12) — quietly, once per account — make
 // sure the folder key is in place (an account set up before P9 gets one
 // here), save documents accepted since the last visit into Received/, and
 // bring the folder's request log up to date. The Requests tab offers Allow
 // when the browser needs the folder permission again.
 const logSyncedFor = new Set<string>();
-watch([isPersonalAs, () => props.userId], ([pas, uid]) => {
-  if (!pas || !uid || logSyncedFor.has(uid)) return;
+watch(() => props.userId, (uid) => {
+  if (!uid || logSyncedFor.has(uid)) return;
   logSyncedFor.add(uid);
   void (async () => {
     await ensureFolderKey(uid).catch(() => null);
@@ -2728,24 +2697,22 @@ watch([isPersonalAs, () => props.userId], ([pas, uid]) => {
     await catchUpFolder(uid);
   })().catch(() => { /* next time */ });
 }, { immediate: true });
-// P7d: in Personal AS the medicines are reviewed inside the Patient Summary,
-// so there is no separate Current Medications tab (Lists, if unlocked, stays).
-// Requests: its own tab in Personal AS only (the full edition keeps
-// requests in the conversation rail). Personal AS: Saved Chats appears once
-// there is a saved chat.
+// P7d: the medicines are reviewed inside the Patient Summary, so there is
+// no separate Current Medications tab (Lists, if unlocked, stays). Saved
+// Chats appears once there is a saved chat.
 const tabVisible = (name: string) => (name === 'lists'
-  ? !isPersonalAs.value || has('lists-full')
+  ? has('lists-full')
   : name === 'requests'
-    ? isPersonalAs.value && has('requests')
+    ? has('requests')
   : name === 'mobile'
-    ? isPersonalAs.value && has('requests') && has('mobile-preview')
+    ? has('requests') && has('mobile-preview')
   : name === 'features'
-    ? isPersonalAs.value
-  : name === 'chats' && isPersonalAs.value && !((props.savedChatCount || 0) > 0)
+    ? true
+  : name === 'chats' && !((props.savedChatCount || 0) > 0)
     ? false
     : !TAB_FEATURES[name] || has(TAB_FEATURES[name]));
 // Anything that still asks for the hidden tab lands on the summary.
-watch([currentTab, isPersonalAs], ([t]) => {
+watch(currentTab, (t) => {
   if (t === 'lists' && !tabVisible('lists')) currentTab.value = 'summary';
 }, { immediate: true });
 
@@ -2889,17 +2856,12 @@ const handleSignOutClick = () => {
   emit('sign-out-requested');
 };
 
-// Personal AS edition: the rail's setup button opens the setup checklist
-// (the full edition's wizard never runs there).
+// The rail's setup button opens the setup checklist.
 const setupChecklist = useSetupChecklist();
-const setupLabel = computed(() => (isPersonalAs.value ? 'Setup' : 'Setup Wizard'));
-const setupIncomplete = computed(() => (isPersonalAs.value
-  ? !!setupChecklist.state.status && !setupChecklist.state.status.steps.every((s) => s.done)
-  : props.wizardActive));
-const handleWizardClick = () => {
-  if (isPersonalAs.value) { setupChecklist.show(); return; }
-  emit('wizard-requested');
-};
+const setupLabel = 'Setup';
+const setupIncomplete = computed(() =>
+  !!setupChecklist.state.status && !setupChecklist.state.status.steps.every((s) => s.done));
+const handleWizardClick = () => { setupChecklist.show(); };
 
 // On unmount (e.g. sign-out → canAccessMyStuff false → component
 // removed), clear the rail width so the chat reclaims full width.
@@ -3332,7 +3294,7 @@ const summaryGenerationSteps = computed(() => [
   { label: 'Extracting medical & social history', delay: 14 },
   { label: 'Extracting radiology / imaging', delay: 17 },
   { label: 'Building stopped medications list', delay: 20 },
-  { label: isPersonalAs.value ? 'Your private AI is writing the summary...' : 'Querying AI agent with knowledge base...', delay: 23 },
+  { label: 'Your private AI is writing the summary...', delay: 23 },
 ]);
 const startSummaryProgress = () => {
   summaryGenerationStep.value = 0;
@@ -3515,7 +3477,7 @@ const reviewMedsDiffer = ref<string[] | null>(null);
 watch(showReplaceSummaryDialog, async (open) => {
   reviewMedParts.value = null;
   reviewMedsDiffer.value = null;
-  if (!open || !isPersonalAs.value) return;
+  if (!open) return;
   const p = splitMedsSection(newSummaryToReplace.value);
   if (!p.found) return;
   reviewMedParts.value = p;
@@ -3536,7 +3498,7 @@ const reviewMedsView = computed(() => {
 // The Patient Summary tab (the stored summary). Editing a row makes the
 // tab's Verify a "Save & verify" of the edited text.
 const tabMedParts = computed(() => {
-  if (!isPersonalAs.value || !patientSummary.value) return null;
+  if (!patientSummary.value) return null;
   const p = splitMedsSection(patientSummary.value);
   return p.found ? p : null;
 });
@@ -7662,12 +7624,12 @@ const dismissSummaryPair = () => {
   pairError.value = '';
 };
 
-// Personal AS edition (§7): Verify also writes the summary PDFs to the
+// §7: Verify also writes the summary PDFs to the
 // patient's folder. Every stamped save calls this; it re-reads the server,
 // so it writes only a summary that is actually verified.
 const folderPdfs = useFolderPdfs();
 const saveVerifiedPdfs = () => {
-  if (isPersonalAs.value && props.userId) void folderPdfs.saveSummaryPdfs(props.userId);
+  if (props.userId) void folderPdfs.saveSummaryPdfs(props.userId);
 };
 
 // Personal AS edition: a new summary comes from an interview (D11); its
@@ -7732,10 +7694,10 @@ const allowFolderAndLook = async () => {
   await lookForFolderExport();
 };
 
-// Look as soon as the empty summary tab shows (Personal AS only) — after
-// the summary has loaded, so a patient who has one isn't scanned for.
-watch([currentTab, patientSummary, isPersonalAs, summaryLoadedOnce], ([tab, summary, pa, loaded]) => {
-  if (pa && loaded && tab === 'summary' && !summary && folderExport.state === 'idle') void lookForFolderExport();
+// Look as soon as the empty summary tab shows — after the summary has
+// loaded, so a patient who has one isn't scanned for.
+watch([currentTab, patientSummary, summaryLoadedOnce], ([tab, summary, loaded]) => {
+  if (loaded && tab === 'summary' && !summary && folderExport.state === 'idle') void lookForFolderExport();
 }, { immediate: true });
 
 const useFoundAppleHealthExport = async () => {
@@ -7831,7 +7793,7 @@ const continueAppleHealthRoute = async () => {
     }
     // P7d: the medicines are checked in the summary review itself.
     currentTab.value = 'summary';
-    void requestNewSummary({ skipCmGate: true });
+    void requestNewSummary();
   } catch (e) {
     $q.notify({ type: 'negative', message: e instanceof Error ? e.message : 'Could not read your Apple Health export.' });
   } finally {
@@ -7840,26 +7802,19 @@ const continueAppleHealthRoute = async () => {
 };
 
 const handleRequestNewSummary = () => {
-  if (isPersonalAs.value) {
-    currentTab.value = 'summary';
-    // A new draft from the Apple Health export when there is one;
-    // otherwise the interview.
-    void fetchPipeline(props.userId).then((p) => {
-      // An Apple Health export, or any records: the private AI reads them.
-      if (p?.pipeline.hasAppleFile || p?.pipeline.stages?.imported?.status === 'done') {
-        summaryPair.value = null;
-        pendingSummaryRegeneration.value = true;
-        void requestNewSummary();
-      } else {
-        showInterview.value = true;
-      }
-    });
-    return;
-  }
-  summaryPair.value = null;
   currentTab.value = 'summary';
-  pendingSummaryRegeneration.value = true;
-  requestNewSummary();
+  // A new draft from the Apple Health export when there is one;
+  // otherwise the interview.
+  void fetchPipeline(props.userId).then((p) => {
+    // An Apple Health export, or any records: the private AI reads them.
+    if (p?.pipeline.hasAppleFile || p?.pipeline.stages?.imported?.status === 'done') {
+      summaryPair.value = null;
+      pendingSummaryRegeneration.value = true;
+      void requestNewSummary();
+    } else {
+      showInterview.value = true;
+    }
+  });
 };
 
 // Chat-generated draft handoff: when the summary tab is (or becomes)
@@ -7872,55 +7827,9 @@ watch([currentTab, () => props.pendingSummary], ([tab, pending]) => {
   }
 }, { immediate: true });
 
-/** Phase 3: does the current PS's Current Medications section differ from the
- *  verified list on the server? (Same comparison handleVerifySummaryTab uses.) */
-const psMedsDifferFromVerified = async (): Promise<boolean> => {
-  if (!props.userId || !patientSummary.value) return false;
-  const psMeds = extractMedsFromPS(patientSummary.value);
-  let verifiedMeds = '';
-  try {
-    const res = await fetch(`/api/user-status?userId=${encodeURIComponent(props.userId)}`, { credentials: 'include' });
-    if (res.ok) verifiedMeds = String((await res.json()).currentMedications || '').trim();
-  } catch { /* treat as no verified list */ }
-  const verifiedLines = verifiedMeds.split('\n').map(l => l.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
-  const verifiedIsNone = !verifiedMeds || verifiedMeds.toLowerCase() === 'none' || verifiedLines.length === 0;
-  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-  const medsMatch = [...psMeds].map(norm).sort().join('|') === [...verifiedLines].map(norm).sort().join('|');
-  return !medsMatch && (psMeds.length > 0 || !verifiedIsNone);
-};
 
-const requestNewSummary = async (opts?: { skipCmGate?: boolean }) => {
+const requestNewSummary = async () => {
   if (!props.userId) return;
-  // Phase 3 consent gate: a new PS always reflects the VERIFIED Current
-  // Medications (the draft endpoint injects them). When a VERIFIED summary
-  // already exists and its meds differ from the verified list, stop and ask
-  // before generating — the user either reviews the list first or explicitly
-  // keeps the difference. Skipped when the caller already carries that consent
-  // (e.g. the "Update Patient Summary?" dialog) and self-skips when no
-  // verified summary exists (first-run wizard stays smooth).
-  if (!opts?.skipCmGate && !isPersonalAs.value && psVerifiedAt.value && patientSummary.value) {
-    const differ = await psMedsDifferFromVerified();
-    if (differ && $q && typeof $q.dialog === 'function') {
-      logModalEvent(props.userId, 'cm-differ-before-new-ps', 'shown');
-      $q.dialog({
-        title: 'Current Medications differ',
-        message: 'Your verified Patient Summary lists different Current Medications than your verified medication list. ' +
-          'A new summary will use the verified list. Review the list first, or keep the difference and continue.',
-        ok: { label: 'Review the Current Medications', color: 'primary' },
-        cancel: { label: 'Keep different Current Medications', flat: true },
-        persistent: true
-      }).onOk(() => {
-        logModalEvent(props.userId, 'cm-differ-before-new-ps', 'review-meds');
-        loadingSummary.value = false;
-        pendingSummaryRegeneration.value = false;
-        currentTab.value = 'lists'; // review/verify meds, then request again
-      }).onCancel(() => {
-        logModalEvent(props.userId, 'cm-differ-before-new-ps', 'keep-different');
-        void requestNewSummary({ skipCmGate: true });
-      });
-      return;
-    }
-  }
   try {
     // THE GATES, pipeline edition (New_User_Flows.md §5 step 2): the
     // server decides what stands between this user and a summary; this
@@ -7928,32 +7837,30 @@ const requestNewSummary = async (opts?: { skipCmGate?: boolean }) => {
     // meds are INJECTED into the prompt (unverified → "Not documented"),
     // no indexed KB → no AI summary, and every gate ACTS (a warning-only
     // gate looped the user with no way forward).
-    // Personal AS: a new account's private AI may still be deploying —
-    // wait for it here rather than start a draft that fails.
-    if (isPersonalAs.value) {
-      startWaitClock();
-      const ready = await waitForPrivateAi({
-        onWaiting: ({ startedAt }) => { loadingSummary.value = true; aiWaitSince.value = startedAt; aiWaiting.value = true; }
-      });
-      aiWaiting.value = false;
-      if (ready !== 'ready') {
-        stopWaitClock();
-        loadingSummary.value = false;
-        summaryError.value = privateAiNotReadyText(ready);
-        summaryDraftFailed.value = true;
-        return;
-      }
-      // The patient chose to index: wait for it (or "Write it now instead").
-      const ip = await recordsIndexProgress(props.userId).catch(() => null);
-      if (ip?.state === 'running') {
-        loadingSummary.value = true;
-        skipIndexWait.value = false;
-        indexWait.value = ip;
-        await waitForIndexing(props.userId, { onProgress: (p) => { indexWait.value = p; }, shouldStop: () => skipIndexWait.value });
-        indexWait.value = null;
-      }
+    // A new account's private AI may still be deploying — wait for it
+    // here rather than start a draft that fails.
+    startWaitClock();
+    const ready = await waitForPrivateAi({
+      onWaiting: ({ startedAt }) => { loadingSummary.value = true; aiWaitSince.value = startedAt; aiWaiting.value = true; }
+    });
+    aiWaiting.value = false;
+    if (ready !== 'ready') {
       stopWaitClock();
+      loadingSummary.value = false;
+      summaryError.value = privateAiNotReadyText(ready);
+      summaryDraftFailed.value = true;
+      return;
     }
+    // The patient chose to index: wait for it (or "Write it now instead").
+    const ip = await recordsIndexProgress(props.userId).catch(() => null);
+    if (ip?.state === 'running') {
+      loadingSummary.value = true;
+      skipIndexWait.value = false;
+      indexWait.value = ip;
+      await waitForIndexing(props.userId, { onProgress: (p) => { indexWait.value = p; }, shouldStop: () => skipIndexWait.value });
+      indexWait.value = null;
+    }
+    stopWaitClock();
     const adv = await advancePipeline(props.userId, 'draft-summary');
     if (!adv) {
       await loadPatientSummary();
@@ -8000,12 +7907,7 @@ const requestNewSummary = async (opts?: { skipCmGate?: boolean }) => {
     switch (adv.next.action) {
       case 'process-initial-file':
       case 'lists-build-running':
-        if (isPersonalAs.value) {
-          $q.notify({ type: 'info', message: 'MAIA is still reading your Apple Health export. Try again in a minute.', timeout: 10000 });
-          return;
-        }
-        $q.notify({ type: 'warning', message: 'Your Lists are still being built from your records — opening Lists...', timeout: 12000 });
-        currentTab.value = 'lists';
+        $q.notify({ type: 'info', message: 'MAIA is still reading your Apple Health export. Try again in a minute.', timeout: 10000 });
         return;
       case 'verify-medications':
         $q.notify({
@@ -8018,23 +7920,13 @@ const requestNewSummary = async (opts?: { skipCmGate?: boolean }) => {
       case 'add-records':
       case 'start-indexing':
       case 'indexing-running':
-        // Personal AS edition: records aren't indexed there. The edition's
-        // own summary routes (an interview, or an Apple Health export)
-        // replace this path (group_requests.md §5, P7).
-        if (isPersonalAs.value) {
-          $q.notify({
-            type: 'info',
-            message: 'Creating your Patient Summary here is coming next: an interview with your private AI, or your Apple Health export.',
-            timeout: 12000
-          });
-          return;
-        }
+        // Records aren't indexed for the summary: an interview, or an
+        // Apple Health export, replace this path (group_requests.md §5, P7).
         $q.notify({
-          type: 'warning',
-          message: 'Your records aren\'t indexed yet — starting the Setup Wizard indexing now. The summary is one click away once it finishes.',
-          timeout: 16000
+          type: 'info',
+          message: 'Creating your Patient Summary here is coming next: an interview with your private AI, or your Apple Health export.',
+          timeout: 12000
         });
-        emit('index-now-triggered');
         return;
       default:
         // Unexpected decision — nothing to run (step 3b deleted the
@@ -8266,7 +8158,7 @@ const handleMedsMismatchUpdate = async () => {
   if (!updated) {
     // Couldn't find the section — fall back to full regeneration. The user
     // JUST verified these meds, so the CM-difference question is resolved.
-    await requestNewSummary({ skipCmGate: true });
+    await requestNewSummary();
     return;
   }
 
@@ -8482,32 +8374,7 @@ const saveSummaryFromTab = async () => {
     saveVerifiedPdfs();
     emit('patient-summary-saved', { userId: props.userId, summary: patientSummary.value || '' });
 
-    // Extract Current Medications from Patient Summary and save — but only if
-    // the user hasn't already verified medications (their verified list is authoritative).
-    // P7d (Personal AS): the server derives the list from this verified save.
-    if (!isPersonalAs.value) try {
-      const statusRes = await fetch(`/api/user-status?userId=${encodeURIComponent(props.userId)}`, {
-        credentials: 'include'
-      });
-      const hasVerifiedMeds = statusRes.ok && (await statusRes.json()).currentMedications;
-      if (!hasVerifiedMeds) {
-        const medsText = extractMedicationsFromSummary(summaryToSave);
-        if (medsText) {
-          await fetch('/api/user-current-medications', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({
-              userId: props.userId,
-              currentMedications: medsText
-            })
-          });
-          emit('current-medications-saved', { value: medsText, edited: false });
-        }
-      }
-    } catch (medsError) {
-      console.warn('Failed to auto-save medications from summary:', medsError);
-    }
+    // P7d: the server derives the medication list from this verified save.
 
     if ($q && typeof $q.notify === 'function') {
       $q.notify({
@@ -8553,69 +8420,13 @@ const extractMedsFromPS = (psText: string): string[] => {
 const handleVerifySummaryTab = async () => {
   if (!props.userId || !patientSummary.value) return;
 
-  // P7d (Personal AS): the medicines are part of what is verified — no
-  // separate list to compare against. Edited rows are saved with it.
-  if (isPersonalAs.value) {
-    if (tabMedsDirty.value && tabMedParts.value) {
-      summaryEditText.value = joinMedsSection(tabMedParts.value, tabMedRows.value);
-      await saveSummaryFromTab();
-      return;
-    }
-    finishVerifySummary();
+  // P7d: the medicines are part of what is verified — no separate list to
+  // compare against. Edited rows are saved with it.
+  if (tabMedsDirty.value && tabMedParts.value) {
+    summaryEditText.value = joinMedsSection(tabMedParts.value, tabMedRows.value);
+    await saveSummaryFromTab();
     return;
   }
-
-  // Setup: this PS was just auto-patched from the verified meds list, so any
-  // apparent diff is a formatting artifact, not a manual edit. Skip the
-  // "Custom Medications" modal — it doesn't belong in new-user setup.
-  if (psPatchedFromVerifiedMeds.value) {
-    psPatchedFromVerifiedMeds.value = false;
-    finishVerifySummary();
-    return;
-  }
-
-  // Compare the PS's Current Medications against the SERVER's verified list
-  // (userDoc.currentMedications — the source of truth). We do NOT read the
-  // Lists component ref: the Lists tab panel is UNMOUNTED while the Summary
-  // tab is active (q-tab-panels has no keep-alive), so that ref is null here
-  // and produced a phantom "meds differ" every time. During the wizard the
-  // PS was just patched from the verified list, so they match by construction
-  // → no modal. Only a genuine manual PS edit trips the warning.
-  const psMeds = extractMedsFromPS(patientSummary.value);
-  let verifiedMeds = '';
-  try {
-    const res = await fetch(`/api/user-status?userId=${encodeURIComponent(props.userId)}`, { credentials: 'include' });
-    if (res.ok) {
-      const status = await res.json();
-      verifiedMeds = String(status.currentMedications || '').trim();
-    }
-  } catch { /* treat as no verified list */ }
-
-  const verifiedLines = verifiedMeds.split('\n').map(l => l.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
-  const verifiedIsNone = !verifiedMeds || verifiedMeds.toLowerCase() === 'none' || verifiedLines.length === 0;
-
-  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-  const psSorted = [...psMeds].map(norm).sort().join('|');
-  const verifiedSorted = [...verifiedLines].map(norm).sort().join('|');
-  const medsMatch = psSorted === verifiedSorted;
-
-  // Warn only if the PS's Current Medications genuinely differ from the verified list.
-  if (!medsMatch && (psMeds.length > 0 || !verifiedIsNone)) {
-    if ($q && typeof $q.dialog === 'function') {
-      $q.dialog({
-        title: 'Custom Medications in Patient Summary',
-        message: 'The Current Medications in your Patient Summary differ from your verified medication list. ' +
-          'This is allowed — the next time a Patient Summary is generated, it will use your verified list again.',
-        ok: { label: 'Keep custom & verify', color: 'primary' },
-        cancel: { label: 'Cancel', flat: true },
-        persistent: false
-      }).onOk(() => {
-        finishVerifySummary();
-      });
-      return;
-    }
-  }
-
   finishVerifySummary();
 };
 

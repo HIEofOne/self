@@ -21,7 +21,7 @@
  * Answers are sealed to the member's per-group X25519 key.
  * Each member's AS decides with its own cards and answers sealed to the
  * requester's X25519 key: the group stores boxes it can't open, and counts.
- * Personal AS edition only (feature `gnap`).
+ * Feature `gnap`.
  */
 import { randomBytes } from 'crypto';
 import { isFeatureEnabled } from '../edition.js';

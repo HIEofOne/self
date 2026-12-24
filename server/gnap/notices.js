@@ -1,6 +1,6 @@
 /**
  * What MAIA tells the patient about requests, and when (group_requests.md
- * §8.2–8.3, §7 retention; D5, D10). Personal AS edition.
+ * §8.2–8.3, §7 retention; D5, D10).
  *
  *   - Your MAIA shared automatically → an email each time (data left).
  *   - A request needs your decision → at most one email per 6 hours, listing

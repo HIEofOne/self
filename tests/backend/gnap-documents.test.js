@@ -7,7 +7,7 @@
  * nothing stored. The upload must be exactly the document described, once.
  * What the server keeps is sealed to the folder key and opens only with it.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync, createHash } from 'crypto';
@@ -24,10 +24,7 @@ import { openBytesFrom, FOLDER_DOCUMENT_INFO } from '../../server/utils/sealed-b
 import { normalizeCard, evaluatePolicies, policySentence } from '../../server/routes/policies.js';
 import { evaluate, sentenceFor } from '../../src/utils/policyCards';
 import { renderShared, renderAsks } from '../../server/gnap/notices.js';
-import { getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
 class FakeCloudant {
@@ -55,7 +52,6 @@ const patient = () => cloudant.db('maia_users').get('pat01');
 const requests = () => [...cloudant.db('maia_as_requests').values()];
 
 beforeEach(async () => {
-  setEditionForTests('personal-as');
   clock = Date.parse('2026-09-26T12:00:00Z');
   emails = [];
   audits = [];

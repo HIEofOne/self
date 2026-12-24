@@ -1,7 +1,7 @@
 /**
  * One-time invitations (Blinded_Notary_Spec.md Steps 1–3, Profile H): the patient makes a link, a clinician redeems it once with a passkey on this host, their requests count as from someone the patient invited (identified answers, the rule the patient ticked), they see only their own conversations, and withdrawing stops everything.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync } from 'crypto';
@@ -18,10 +18,7 @@ import { createMemoryHoldStore } from '../../server/gnap/documents.js';
 import { conversationOf } from '../../server/gnap/conversations.js';
 import { invitationState, invitationSummary, invitationIdFor, TOKEN_RE } from '../../server/gnap/invitations.js';
 import { extractAndSaveCategoryFiles } from '../../server/utils/lists-processor.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
 class FakeCloudant {
@@ -109,8 +106,7 @@ describe('a page cited to an invited clinician', () => {
   });
 });
 
-describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) => {
-  const live = edition === 'personal-as';
+describe('invitations at the endpoint', () => {
   let server, cloudant, clock, baseUrl, sessions, privatelyAsked, answered, emails;
   const patient = () => cloudant.db('maia_users').get('pat01');
 
@@ -126,7 +122,6 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
   };
 
   beforeEach(async () => {
-    setEditionForTests(edition);
     clock = Date.parse('2026-12-12T12:00:00Z');
     sessions = new Map();
     privatelyAsked = [];
@@ -162,20 +157,6 @@ describe.each(EDITIONS)('invitations at the endpoint, edition "%s"', (edition) =
   const asPatient = (r) => r.set('x-test-user', 'pat01');
   const invite = (body = {}) => asPatient(request(server).post('/api/invitations')).send({ userId: 'pat01', name: 'Dr. Lee Park', ...body });
   const tokenOf = (url) => url.split('/i/')[1];
-
-  if (!live) {
-    it('has no invitations', async () => {
-      expect((await invite()).status).toBe(404);
-      expect((await asPatient(request(server).post('/api/invitations/let-in')).send({ userId: 'pat01', requestId: 'asreq_gnap_x' })).status).toBe(404);
-      expect((await request(server).options(`/r/${AS_ID}`)).body.grant_request_endpoint).toBeUndefined();
-      expect((await request(server).post(`/gnap/invite/${'a'.repeat(32)}/state`)).status).toBe(404);
-      expect((await request(server).get('/gnap/clinician/me')).status).toBe(404);
-      expect((await asPatient(request(server).post('/api/invitations/settings')).send({ userId: 'pat01', emailInPerson: true })).status).toBe(404);
-      expect((await request(server).post(`/gnap/invite/${'a'.repeat(32)}/join`).send({})).status).toBe(404);
-      expect((await request(server).post(`/gnap/as/${AS_ID}/visitor`).send({})).status).toBe(404);
-    });
-    return;
-  }
 
   const newDevice = (kid = 'phone-1') => {
     const { privateKey } = generateKeyPairSync('ed25519');

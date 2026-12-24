@@ -117,8 +117,8 @@ export function medsFromSummary(text) {
  * nothing verified to release (the request then comes to the patient).
  *   1. A verified summary: its Current Medications and Allergies sections,
  *      from the privacy-filtered copy.
- *   2. Otherwise a separately verified medication list (full edition, until
- *      its back-port of P7d), with the pseudonym mapping applied.
+ *   2. Otherwise a separately verified medication list (an account from
+ *      before P7d), with the pseudonym mapping applied.
  */
 export function medsAllergiesArtifact(userDoc, applyMapping) {
   if (userDoc?.patientSummaryVerifiedAt) {

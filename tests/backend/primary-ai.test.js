@@ -6,13 +6,10 @@
  * agent last; the check reports ready once the new agent runs, has its
  * address, and has every knowledge base attached.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { pickPrimaryModels, modelFamily } from '../../server/utils/primary-models.js';
 import { switchPrimaryAgent, checkPrimarySwitch } from '../../server/routes/auth.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const hosted = (id, name, inP, outP, extra = {}) => ({
   uuid: `00000000-0000-4000-8000-${String(Math.abs(id.split('').reduce((a, c) => a * 31 + c.charCodeAt(0), 7)) % 1e12).padStart(12, '0')}`,
@@ -96,8 +93,7 @@ const ACCOUNT = {
   agentProfiles: { default: { agentId: 'old-agent', endpoint: 'https://old.example/api/v1', modelName: 'openai-gpt-oss-120b', apiKey: 'old-key', createdAt: '2026-09-01T00:00:00Z' } }
 };
 
-describe.each(EDITIONS)('switching the primary private AI, edition "%s"', (edition) => {
-  beforeEach(() => setEditionForTests(edition));
+describe('switching the primary private AI', () => {
 
   it('sets up a new agent with the same instructions and knowledge bases, repoints the account, then deletes the old agent', async () => {
     const { doClient, calls } = fakeDo();

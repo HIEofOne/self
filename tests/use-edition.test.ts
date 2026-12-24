@@ -1,9 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useEdition, _resetEditionForTests } from '../src/composables/useEdition';
 
-const answer = (edition: string, enabled: Record<string, boolean>) => ({
+const answer = (enabled: Record<string, boolean>) => ({
   success: true,
-  edition,
   features: Object.fromEntries(Object.entries(enabled).map(([key, on]) => [key, {
     name: key, description: '', whatItMeans: null, available: true, defaultOn: on, unlockable: !on, enabled: on
   }]))
@@ -19,25 +18,23 @@ beforeEach(() => _resetEditionForTests());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('useEdition', () => {
-  it('reports every feature as on until the server answers (the full edition)', () => {
-    const { has, isPersonalAs, state } = useEdition();
+  it('reports every feature as on until the server answers', () => {
+    const { has, state } = useEdition();
     expect(state.loaded).toBe(false);
     expect(has('records-index')).toBe(true);
-    expect(isPersonalAs.value).toBe(false);
   });
 
   it('follows the server once loaded', async () => {
-    stubFetch(answer('personal-as', { account: true, 'records-index': false }));
-    const { load, has, isPersonalAs, state } = useEdition();
+    stubFetch(answer({ account: true, 'records-index': false }));
+    const { load, has, state } = useEdition();
     await load();
     expect(state.loaded).toBe(true);
-    expect(isPersonalAs.value).toBe(true);
     expect(has('account')).toBe(true);
     expect(has('records-index')).toBe(false);
     expect(has('no-such-feature')).toBe(false);
   });
 
-  it('keeps the full-edition behavior when the request fails', async () => {
+  it('hides nothing when the request fails', async () => {
     stubFetch({}, false);
     const { load, has, state } = useEdition();
     await load();
@@ -47,7 +44,7 @@ describe('useEdition', () => {
   });
 
   it('shares one request between callers and refetches only when forced', async () => {
-    const fetchMock = stubFetch(answer('full', { account: true }));
+    const fetchMock = stubFetch(answer({ account: true }));
     const { load } = useEdition();
     await Promise.all([load(), load()]);
     await load();

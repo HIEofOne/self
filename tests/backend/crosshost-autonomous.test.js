@@ -8,12 +8,16 @@
  *
  * Self-contained: in-memory cloudant fakes + a fake global fetch that
  * routes cross-host HTTP to the right in-memory app. No CouchDB needed.
+ *
+ * The outside-request routes are retired (the app's feature gate refuses
+ * `legacy-requests`); these tests call the handlers directly and keep the
+ * relay code they share covered until it is removed (Issues.md 160). Rules
+ * act only once confirmed, and only while sharing is on.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import setupGroupRoutes from '../../server/routes/groups.js';
 import { issueCode, checkCode } from '../../server/emailVerification.js';
 import { grantCredits, getAccount } from '../../server/credits.js';
-import { getEdition, setEditionForTests } from '../../server/edition.js';
 import { generateKeyPairSync } from 'crypto';
 import { sealBytesTo, openBytesFrom } from '../../server/utils/sealed-box.js';
 
@@ -188,12 +192,14 @@ describe('cross-host autonomous responses (registry on Host A, member AS on Host
       { userId: 'bob', groupId, token: await invite('bob@example.com'), alias: 'bob', registryUrl: 'https://hosta.test' });
     expect(bjoin.body?.success).toBe(true);
 
-    // Jessica adopts two allow cards (as if imported from suggestions).
+    // Jessica adopts two allow cards (as if imported from suggestions),
+    // confirms them, and turns sharing on.
     const jd = await B.cloudant.getDocument('maia_users', 'jessica76');
+    jd.asState = 'active';
     jd.sharingPolicies = [
-      { id: 'pol_ve_meds', outcome: 'allow', enabled: true, provenance: 'user',
+      { id: 'pol_ve_meds', outcome: 'allow', enabled: true, provenance: 'user', confirmedAt: '2026-09-24T12:00:00Z',
         elements: { party: { type: 'anyone' }, purpose: 'clinical', scope: 'meds-allergies', filtered: true, signature: 'verified-email', payment: 'none' }, createdFrom: 'manual' },
-      { id: 'pol_gm_ps', outcome: 'allow', enabled: true, provenance: `group:${groupId}`,
+      { id: 'pol_gm_ps', outcome: 'allow', enabled: true, provenance: `group:${groupId}`, confirmedAt: '2026-09-24T12:00:00Z',
         elements: { party: { type: 'group', groupId, groupName: 'Trustee Test' }, purpose: 'peer-support', scope: 'patient-summary', filtered: true, signature: 'group-member', payment: 'none' }, createdFrom: 'manual' }
     ];
     await B.cloudant.saveDocument('maia_users', jd);
@@ -377,7 +383,7 @@ describe('cross-host autonomous responses (registry on Host A, member AS on Host
     // jessica now offers her summary to any verified email — IF they pay.
     const jd = await B.cloudant.getDocument('maia_users', 'jessica76');
     jd.sharingPolicies.push({
-      id: 'pol_paid_ps', outcome: 'allow', enabled: true, provenance: 'user',
+      id: 'pol_paid_ps', outcome: 'allow', enabled: true, provenance: 'user', confirmedAt: '2026-09-24T12:00:00Z',
       elements: { party: { type: 'anyone' }, purpose: 'research', scope: 'patient-summary', filtered: true, signature: 'verified-email', payment: 'sharing-payment' },
       createdFrom: 'manual'
     });
@@ -476,7 +482,7 @@ describe('cross-host autonomous responses (registry on Host A, member AS on Host
     // jessica offers her summary for clinical use to people SHE vouched for.
     const jd = await B.cloudant.getDocument('maia_users', 'jessica76');
     jd.sharingPolicies.push({
-      id: 'pol_vbm_ps', outcome: 'allow', enabled: true, provenance: 'user',
+      id: 'pol_vbm_ps', outcome: 'allow', enabled: true, provenance: 'user', confirmedAt: '2026-09-24T12:00:00Z',
       elements: { party: { type: 'anyone' }, purpose: 'clinical', scope: 'patient-summary', filtered: true, signature: 'verified-by-me', payment: 'none' },
       createdFrom: 'manual'
     });
@@ -551,14 +557,11 @@ describe('cross-host autonomous responses (registry on Host A, member AS on Host
   });
 });
 
-// ── Personal AS edition (group_requests.md §6.1–6.2, I-24) ──────────────
+// ── Confirmed rules and the sharing switch (group_requests.md §6.1–6.2, I-24)
 // Same two hosts and the same allow card on jessica's MAIA (Host B): the
 // card acts only once confirmed, and only while sharing is on.
-describe('Personal AS edition: only confirmed cards act, and only while sharing is on (I-24)', () => {
-  let originalEdition;
-  beforeAll(() => { originalEdition = getEdition(); setEditionForTests('personal-as'); });
-  afterAll(() => setEditionForTests(originalEdition));
-
+describe('only confirmed cards act, and only while sharing is on (I-24)', () => {
+  
   const updateJessica = async (mutate) => {
     const d = await B.cloudant.getDocument('maia_users', 'jessica76');
     mutate(d);

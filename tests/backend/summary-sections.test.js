@@ -4,15 +4,12 @@
  * summary is the source of the medication list; a "meds and allergies"
  * share releases only what the patient verified.
  */
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as server from '../../server/utils/summary-sections.js';
 import * as client from '../../src/utils/summaryMeds';
 import { applyPseudonymMapping } from '../../server/privacyFilter.js';
 import { deriveSetupStatus } from '../../server/routes/setup.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const PS = `**Pat Doe**, 66, F
 
@@ -107,7 +104,7 @@ describe('what a "meds and allergies" share releases', () => {
     expect(server.medsAllergiesArtifact({ currentMedications: '- Metformin', privacyFilteredSummary: { text: filtered } }, applyPseudonymMapping)).toBe('');
   });
 
-  it('a separately verified list still leaves, filtered (full edition until its back-port)', () => {
+  it('a separately verified list (an account from before P7d) still leaves, filtered', () => {
     const a = server.medsAllergiesArtifact({
       currentMedications: '- Metformin (prescribed for Pat Doe)', currentMedicationsVerifiedAt: '2026-09-24T12:00:00Z',
       privacyFilter: { pseudonymMapping: mapping }
@@ -117,11 +114,10 @@ describe('what a "meds and allergies" share releases', () => {
   });
 });
 
-describe.each(EDITIONS)('setup checklist row 5, edition "%s"', (edition) => {
-  it('personal-as: done with the verified summary alone; full: needs both stamps', () => {
-    setEditionForTests(edition);
+describe('setup checklist row 5', () => {
+  it('done with the verified summary alone', () => {
     const row = (doc) => deriveSetupStatus(doc).steps.find((s) => s.key === 'summary');
-    expect(row({ patientSummaryVerifiedAt: 'y' }).done).toBe(edition === 'personal-as');
+    expect(row({ patientSummaryVerifiedAt: 'y' }).done).toBe(true);
     expect(row({ patientSummaryVerifiedAt: 'y', currentMedicationsVerifiedAt: 'x' }).done).toBe(true);
   });
 });

@@ -20,7 +20,7 @@
  */
 import { buildKnowledge, buildResearchPrompt, runResearchTool, RESEARCH_TOOLS } from '../ask-maia.js';
 import { summarize } from '../pr-history.js';
-import { describeEdition } from '../edition.js';
+import { getHostRole } from '../edition.js';
 
 export const DEFAULT_ASK_MODEL = 'anthropic-claude-opus-5.5';
 export const FALLBACK_ASK_MODEL = 'anthropic-claude-4.6-sonnet';
@@ -109,17 +109,14 @@ async function complete({ key, model, messages, tools = true, maxTokens, fetchIm
 const ANSWER_NOW = 'No more lookups are possible. Answer the question now from the knowledge pack and what you have read, and say what you couldn\'t check.';
 
 /** This host, as the answers describe it. */
-const thisHost = () => {
-  const { edition, hostRole } = describeEdition();
-  return { url: process.env.PUBLIC_APP_URL, edition, hostRole };
-};
+const thisHost = () => ({ url: process.env.PUBLIC_APP_URL, hostRole: getHostRole() });
 
 /**
  * @param {import('express').Express} app
  * @param {object} deps
  * @param {string} deps.rootDir              the repository the tools read
  * @param {() => ({key: string, model: string}|null)} deps.getInference  set once the inference key and model are known
- * @param {() => object} [deps.describeHost] { url, edition, hostRole }; this host by default
+ * @param {() => object} [deps.describeHost] { url, hostRole }; this host by default
  * @param {object} [deps.limits]             overrides of ASK_LIMITS
  * @param {Function} [deps.fetchImpl]
  * @param {() => number} [deps.now]

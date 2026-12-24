@@ -974,19 +974,6 @@
       </q-card>
     </q-dialog>
 
-    <q-dialog v-model="showPrivateUnavailableDialog" persistent>
-      <q-card style="min-width: 520px; max-width: 640px">
-        <q-card-section>
-          <div class="text-h6">Private AI Unavailable</div>
-        </q-card-section>
-        <q-card-section class="text-body2">
-          Your Private AI agent is not available. You may access the public AIs but they will not have any access to your health records knowledge base.
-        </q-card-section>
-        <q-card-actions align="right">
-          <q-btn flat label="OK" color="primary" @click="showPrivateUnavailableDialog = false" />
-        </q-card-actions>
-      </q-card>
-    </q-dialog>
 
     <!-- PDF Viewer Modal -->
     <PdfViewerModal
@@ -1042,7 +1029,6 @@
       :show-close-prompt="showWorkbookClosePrompt"
       :saved-chat-count="savedChatCount"
       @group-joined="handleGroupJoined"
-      @index-now-triggered="handleWorkbookIndexNow"
       @download-backup="downloadBackup"
       @chat-selected="handleChatSelected"
       @indexing-started="handleIndexingStarted"
@@ -1610,23 +1596,6 @@ const showWorkbookClosePrompt = ref(false);
  *  later, optional upgrade), and the Workbook shows the same blue
  *  "Close the Workbook to chat" prompt the indexing wizard ends with. */
 const wizardSuspendedByJoin = ref(false);
-/** The Workbook's index gate fired (e.g. Patient Summary tab with no
- *  indexed KB): close the Workbook so the wizard is visible, and start
- *  indexing immediately — the gate acts, never loops. */
-const handleWorkbookIndexNow = async () => {
-  // Personal AS edition: no record indexing (records-index is off).
-  if (isPersonalAs.value) return;
-  showMyStuffDialog.value = false;
-  wizardDismissed.value = false;
-  showAgentSetupDialog.value = true;
-  // Step 3c: if the server already started indexing (advance executes
-  // start-indexing now), the wizard is just the progress view — firing
-  // the client flow too would double-run the DO orchestration.
-  const p = props.user?.userId ? await fetchPipeline(props.user.userId) : null;
-  if (p?.pipeline.stages.indexed?.status === 'running') return;
-  void handleIndexUploadsClick();
-};
-
 const handleGroupJoined = () => {
   wizardSuspendedByJoin.value = true;
   wizardResumeAttempted.value = true;
@@ -1662,12 +1631,12 @@ const pendingPageLink = ref<{ pageNum: number; bucketKey?: string } | null>(null
 const availableUserFiles = ref<Array<{ fileName: string; bucketKey: string; fileType?: string }>>([]);
 const loadingUserFiles = ref(false);
 const showAgentSetupDialog = ref(false);
-// Personal AS edition: the setup checklist (SetupChecklist.vue) replaces
-// this wizard, which must never open there — whichever of its many paths
-// asks for it (group_requests.md §4.4).
-const { isPersonalAs, state: editionState, load: reloadEdition, has: hasEditionFeature } = useEdition();
+// The setup checklist (SetupChecklist.vue) replaces this wizard, which must
+// never open — whichever of its many paths asks for it (group_requests.md
+// §4.4). Its code is to be removed (Documentation/Issues.md 160).
+const { state: editionState, load: reloadEdition, has: hasEditionFeature } = useEdition();
 watch(showAgentSetupDialog, (open) => {
-  if (open && isPersonalAs.value) showAgentSetupDialog.value = false;
+  if (open) showAgentSetupDialog.value = false;
 }, { flush: 'sync' });
 const showNeedsIndexingPrompt = ref(false);
 const showPostIndexingSummaryPrompt = ref(false);
@@ -1751,16 +1720,6 @@ const appleExportFooterNormalized = appleExportFooterSnippet.toLowerCase().repla
 const stage3Checked = computed(() =>
   !wizardRestoreActive.value && (wizardStage2Complete.value || wizardCurrentMedications.value || wizardStage2NoDevice.value)
 );
-const showPrivateUnavailableDialog = ref(false);
-// Personal AS: the setup checklist shows the private AI starting, failing
-// or ready, and public AIs stay locked until the patient turns them on, so
-// this full-edition dialog would only mislead (it opened while a new
-// account's private AI was still starting).
-const notePrivateUnavailable = () => {
-  if (isPersonalAs.value) return;
-  showPrivateUnavailableDialog.value = true;
-};
-watch(isPersonalAs, (on) => { if (on) showPrivateUnavailableDialog.value = false; });
 /** Becomes true after first refreshWizardState (or immediately for deep-link). Gates spinner and "Private AI unavailable" modal. */
 const initialLoadComplete = ref(false);
 const wizardStage2Complete = ref(false);
@@ -3519,14 +3478,7 @@ const loadProviders = async () => {
         if (!isSpecificProfile && !pickStillOffered) {
           selectedProvider.value = privateAiProfiles.value[0]?.label || providerLabels.digitalocean;
         }
-        showPrivateUnavailableDialog.value = false; // clear in case it was shown before refetch
       } else {
-        if (initialLoadComplete.value && !showAgentSetupDialog.value && !props.restoreActive
-            && !welcomeSetupActive.value && !agentSetupPollingActive.value) {
-          // Not shown while the agent is actively DEPLOYING (welcome-form
-          // setup keeps the wizard closed; "unavailable" would be a lie).
-          notePrivateUnavailable();
-        }
         if (!pickStillOffered) selectFirstNonPrivateProvider();
       }
     }
@@ -3540,11 +3492,7 @@ const loadProviders = async () => {
     providers.value = fallbackProviders;
     if (providers.value.includes('digitalocean')) {
       selectedProvider.value = defaultPrivateAiLabel();
-      showPrivateUnavailableDialog.value = false;
     } else {
-      if (initialLoadComplete.value && !showAgentSetupDialog.value && !props.restoreActive) {
-        notePrivateUnavailable();
-      }
       selectFirstNonPrivateProvider();
     }
   }
@@ -3580,14 +3528,9 @@ watch(
       if (!privateAiProfiles.value.some(pr => pr.label === currentWatchLabel)) {
         selectedProvider.value = defaultPrivateAiLabel();
       }
-      showPrivateUnavailableDialog.value = false; // Private AI is available
       return;
     }
     if (getProviderKey(selectedProvider.value) === 'digitalocean') {
-      if (initialLoadComplete.value && !showAgentSetupDialog.value && !props.restoreActive
-          && !welcomeSetupActive.value && !agentSetupPollingActive.value) {
-        notePrivateUnavailable();
-      }
       selectFirstNonPrivateProvider();
     }
   },
@@ -3642,9 +3585,9 @@ watch(() => messages.value.length, (n) => { if (n === 0) policyAdvisorMode.value
  *  attach the parsed cards for the confirmable-card renderer. */
 const extractPolicyCards = (msg: Message) => {
   if (!msg?.content || msg.role !== 'assistant') return;
-  // Personal AS: every answer from the patient's own private AI may carry
-  // proposals — its context always says how to make them (§9).
-  const editionAdvisor = isPersonalAs.value && msg.providerKey === 'digitalocean';
+  // Every answer from the patient's own private AI may carry proposals —
+  // its context always says how to make them (§9).
+  const editionAdvisor = msg.providerKey === 'digitalocean';
   if (editionAdvisor) {
     const { proposals, content } = extractFeatureProposals(msg.content, editionState.features);
     if (proposals.length) msg.featureProposals = proposals;
@@ -4184,10 +4127,7 @@ const sendMessage = async () => {
         credentials: 'include', // Include session cookie
         body: JSON.stringify({
           messages: sanitizedMessages,
-          options: requestOptions,
-          // Policy Advisor: the server assembles and injects the policy
-          // context (cards, request log, profile) for this user only.
-          ...(policyAdvisorMode.value ? { policyAdvisor: true } : {})
+          options: requestOptions
         })
       }
     );
@@ -4954,7 +4894,6 @@ const dismissWizard = () => {
   showMyStuffDialog.value = false;
   stopAgentSetupTimer();
   if (initialLoadComplete.value && providers.value.length > 0 && !providers.value.includes('digitalocean')) {
-    notePrivateUnavailable();
     selectFirstNonPrivateProvider();
   }
 };

@@ -1,7 +1,7 @@
 /**
  * Me and my MAIA (Documentation/Phone_First_Setup.md §6.9): the patient's own conversation with their twin on the phone — saved as pending, then the records or a model's answer; topics; deletion; only the patient's session; Personal AS edition only.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
@@ -11,10 +11,7 @@ import {
 } from '../../server/gnap/my-maia.js';
 import { newEncounter } from '../../server/gnap/encounters.js';
 import { changeOf, MY_MAIA_EVENT } from '../../server/gnap/events.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 class FakeCloudant {
   constructor(docs = []) { this.docs = new Map(docs.map((d) => [d._id, JSON.parse(JSON.stringify(d))])); this.saves = []; }
@@ -140,17 +137,11 @@ describe('the conversation document', () => {
   });
 });
 
-describe.each(EDITIONS)('the My MAIA routes, edition "%s"', (edition) => {
-  beforeEach(() => setEditionForTests(edition));
+describe('the My MAIA routes', () => {
 
-  it(edition === 'personal-as' ? 'asks the twin, keeps the exchange, and lists it' : 'are not there', async () => {
+  it('asks the twin, keeps the exchange, and lists it', async () => {
     const { server, cloudant, calls } = await makeApp();
     const res = await request(server).post('/api/user-groups/my-maia/ask').set('x-test-user', 'robin42').send({ text: 'Show me my allergies' });
-    if (edition !== 'personal-as') {
-      expect(res.status).toBe(404);
-      expect((await request(server).get('/api/user-groups/my-maia').set('x-test-user', 'robin42')).status).toBe(404);
-      return;
-    }
     expect(res.status).toBe(200);
     expect(res.body.entry).toMatchObject({ question: 'Show me my allergies', status: 'done', generated: false });
     // Saved as pending before the answer was asked for, so other devices see it.
@@ -172,7 +163,6 @@ describe.each(EDITIONS)('the My MAIA routes, edition "%s"', (edition) => {
     expect(list.body.entries[0].access).toBeUndefined();
   });
 
-  if (edition !== 'personal-as') return;
 
   it('starts a topic, deletes one exchange, then all of it', async () => {
     const { server, cloudant, logged } = await makeApp();

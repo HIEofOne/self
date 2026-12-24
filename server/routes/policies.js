@@ -15,24 +15,22 @@
  * enforcement path ("AI assists, never grants", Refinement 7a).
  */
 
-import { getEdition } from '../edition.js';
 import { CATEGORY_KEYS, canonicalDatatypes, categoryKeyOf, datatypeLabel, listWords } from '../request-vocabulary.js';
 
 const USERS_DB = 'maia_users';
 const MAX_POLICIES = 200;
 
-// Personal AS edition (group_requests.md §6.1–6.2): a card acts only once
-// the patient has confirmed it (I-24), and nothing is decided
-// automatically until the patient turns sharing on.
+// group_requests.md §6.1–6.2: a card acts only once the patient has
+// confirmed it (I-24), and nothing is decided automatically until the
+// patient turns sharing on.
 export const AS_STATES = Object.freeze(['setup', 'active', 'paused']);
-export const asStateOf = (userDoc) =>
-  (getEdition() === 'personal-as' ? (AS_STATES.includes(userDoc?.asState) ? userDoc.asState : 'setup') : 'active');
+export const asStateOf = (userDoc) => (AS_STATES.includes(userDoc?.asState) ? userDoc.asState : 'setup');
 
-/** Options for evaluatePolicies() for this account (all are no-ops in `full`). */
+/** Options for evaluatePolicies() for this account. */
 export const evaluationOptionsFor = (userDoc) => ({
-  requireConfirmed: getEdition() === 'personal-as',
+  requireConfirmed: true,
   // Among the rules that allow, one with real names decides (an invited guest's rule over an older privacy-filtered one).
-  preferUnfiltered: getEdition() === 'personal-as',
+  preferUnfiltered: true,
   asState: asStateOf(userDoc)
 });
 
@@ -386,11 +384,11 @@ const cardMatches = (card, req) => cardBlockers(card, req).length === 0;
  *
  *  opts.requireConfirmed: only cards with a confirmedAt stamp take part
  *  (I-24). opts.asState: anything but 'active' decides nothing — every
- *  request comes to the patient as a question (§6.2). opts.preferUnfiltered
- *  (Personal AS): when several cards allow, one that gives real names
- *  decides, so the requester gets the most the patient allowed them, not
- *  whatever card was saved first. Defaults keep the full edition's
- *  behavior. Mirrors evaluate() in src/utils/policyCards.ts. */
+ *  request comes to the patient as a question (§6.2). opts.preferUnfiltered:
+ *  when several cards allow, one that gives real names decides, so the
+ *  requester gets the most the patient allowed them, not whatever card was
+ *  saved first. A patient's requests use all three (evaluationOptionsFor);
+ *  the bare defaults evaluate cards alone. Mirrors evaluate() in src/utils/policyCards.ts. */
 export const evaluatePolicies = (cards, req, { requireConfirmed = false, asState = 'active', preferUnfiltered = false } = {}) => {
   if (asState !== 'active') return { outcome: 'ask', decidedBy: null, reason: 'sharing-off' };
   const active = (cards || []).filter((c) => c && c.enabled !== false && (!requireConfirmed || !!c.confirmedAt));
@@ -446,7 +444,7 @@ export default function setupPolicyRoutes(app, cloudant, auditLog) {
     try {
       const userDoc = await cloudant.getDocument(USERS_DB, userId);
       if (!userDoc) return res.status(404).json({ success: false, error: 'User not found' });
-      res.json({ success: true, policies: userDoc.sharingPolicies || [], asState: asStateOf(userDoc), edition: getEdition() });
+      res.json({ success: true, policies: userDoc.sharingPolicies || [], asState: asStateOf(userDoc) });
     } catch (error) {
       console.error('[policies] list failed:', error);
       res.status(500).json({ success: false, error: 'Failed to list policies' });
@@ -513,7 +511,7 @@ export default function setupPolicyRoutes(app, cloudant, auditLog) {
 
   // POST /api/user-policies/:id/confirm — the patient confirms a card as it
   // is (typically one their group suggested). Only a confirmed card acts
-  // in the Personal AS edition (I-24).
+  // (I-24).
   app.post('/api/user-policies/:id/confirm', async (req, res) => {
     const userId = requireMatchingUser(req, res);
     if (!userId) return;
@@ -544,15 +542,12 @@ export default function setupPolicyRoutes(app, cloudant, auditLog) {
   });
 
   // POST /api/as-state { state: 'active' | 'paused' } — turn sharing on, or
-  // pause it (Personal AS edition, §6.2). Turning it on needs every enabled
+  // pause it (§6.2). Turning it on needs every enabled
   // card confirmed; pausing is always allowed and takes effect at once.
   app.post('/api/as-state', async (req, res) => {
     const userId = requireMatchingUser(req, res);
     if (!userId) return;
     const state = req.body?.state;
-    if (getEdition() !== 'personal-as') {
-      return res.status(400).json({ success: false, error: 'NOT_IN_THIS_EDITION' });
-    }
     if (state !== 'active' && state !== 'paused') {
       return res.status(400).json({ success: false, error: 'INVALID_STATE' });
     }

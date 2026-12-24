@@ -1,7 +1,7 @@
 /**
  * Listening in an encounter (Blinded_Notary_Spec.md §4.4): one phone listens at a time with a token for the speech service, its statements are kept with the conversation, each voice is named once per session and forgotten after, what the physician says is drafted into a request they send with a tap, and an invited physician sees only their own conversations.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import express from 'express';
@@ -21,10 +21,7 @@ import {
   commandOf, stopByCommand
 } from '../../server/gnap/encounters.js';
 import { createSpeech, streamUrl, SPEECH_MODEL } from '../../server/speech.js';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
 class FakeCloudant {
@@ -289,8 +286,7 @@ describe('the speech service', () => {
   });
 });
 
-describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) => {
-  const live = edition === 'personal-as';
+describe('listening at the endpoints', () => {
   const AS_ID = 'e'.repeat(32);
   let server, cloudant, clock, baseUrl, sessions, configured, drafted, toMaiaDrafts, routes;
   const patient = () => cloudant.db('maia_users').get('pat01');
@@ -303,7 +299,6 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
   };
 
   beforeEach(async () => {
-    setEditionForTests(edition);
     clock = T0;
     sessions = new Map();
     configured = true;
@@ -356,15 +351,6 @@ describe.each(EDITIONS)('listening at the endpoints, edition "%s"', (edition) =>
     d.features = { 'encounter-listening': { enabledAt: new Date(T0).toISOString() } };
     await cloudant.saveDocument('maia_users', d);
   };
-
-  if (!live) {
-    it('doesn\'t listen, and has no physician\'s side', async () => {
-      await turnOn();
-      expect((await step(THREAD, 'listen')).body.error).toBe('LISTENING_OFF');
-      expect((await request(server).get(`/gnap/clinician/patients/${AS_ID}/encounters`)).status).toBe(404);
-    });
-    return;
-  }
 
   it('listens only once the patient turns it on, and only where the host can', async () => {
     expect((await request(server).post(`/api/user-groups/encounters/${THREAD}/listen`).send({ userId: 'pat01' })).status).toBe(401);

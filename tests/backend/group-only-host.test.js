@@ -12,17 +12,12 @@ import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
 import setupAuthRoutes from '../../server/routes/auth.js';
-import {
-  describeEdition, mayCreatePrimaryAgent, parseMemberHosts, setHostRoleForTests, getHostRole,
-  setEditionForTests, getEdition
-} from '../../server/edition.js';
+import { describeFeatures, mayCreatePrimaryAgent, parseMemberHosts, setHostRoleForTests, getHostRole } from '../../server/edition.js';
 
 const originalRole = getHostRole();
-const originalEdition = getEdition();
 const originalHosts = process.env.MAIA_MEMBER_HOSTS;
 afterAll(() => {
   setHostRoleForTests(originalRole);
-  setEditionForTests(originalEdition);
   if (originalHosts === undefined) delete process.env.MAIA_MEMBER_HOSTS; else process.env.MAIA_MEMBER_HOSTS = originalHosts;
 });
 
@@ -36,7 +31,6 @@ class FakeCloudant {
 
 let server, cloudant;
 beforeEach(async () => {
-  setEditionForTests('personal-as');
   cloudant = new FakeCloudant();
   const app = express();
   app.use(cookieParser('test-secret'));
@@ -68,10 +62,10 @@ describe('group-only host', () => {
   it('tells the welcome page what it is and which MAIA hosts to join from', () => {
     process.env.MAIA_MEMBER_HOSTS = 'https://maia.agropper.xyz/, http://evil.example, not a url, https://test.agropper.xyz';
     setHostRoleForTests('group-only');
-    expect(describeEdition()).toMatchObject({ hostRole: 'group-only', memberHosts: ['https://maia.agropper.xyz', 'https://test.agropper.xyz'] });
+    expect(describeFeatures()).toMatchObject({ hostRole: 'group-only', memberHosts: ['https://maia.agropper.xyz', 'https://test.agropper.xyz'] });
     setHostRoleForTests('patients');
-    expect(describeEdition().hostRole).toBe('patients');
-    expect(describeEdition()).not.toHaveProperty('memberHosts');
+    expect(describeFeatures().hostRole).toBe('patients');
+    expect(describeFeatures()).not.toHaveProperty('memberHosts');
     expect(parseMemberHosts('')).toEqual([]);
   });
 

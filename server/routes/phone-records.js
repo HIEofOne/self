@@ -1,7 +1,7 @@
 /**
- * The phone's records setup (Documentation/Phone_First_Setup.md, phase B; Personal AS edition): register a PDF the phone uploaded and start the server-run stages, read their progress, and try a failed stage again.
+ * The phone's records setup (Documentation/Phone_First_Setup.md, phase B): register a PDF the phone uploaded and start the server-run stages, read their progress, and try a failed stage again.
  */
-import { getEdition, isGroupOnlyHost } from '../edition.js';
+import { isGroupOnlyHost } from '../edition.js';
 
 // A file in the account's own top-level folder, as /api/files/upload names it.
 const ownKey = (userId, key) => typeof key === 'string'
@@ -10,16 +10,16 @@ const ownKey = (userId, key) => typeof key === 'string'
 
 /** @param {{ phoneRecords: ReturnType<import('../phone-records.js').createPhoneRecords> }} deps */
 export function setupPhoneRecordsRoutes(app, { phoneRecords }) {
-  // Personal AS edition, on a host with patient accounts, signed in.
+  // On a host with patient accounts, signed in.
   const accountOf = (req, res, next) => {
-    if (getEdition() !== 'personal-as' || isGroupOnlyHost()) { next(); return null; }
+    if (isGroupOnlyHost()) { next(); return null; }
     const userId = req.session?.userId;
     if (!userId) { res.status(401).json({ success: false, error: 'SIGN_IN' }); return null; }
     return userId;
   };
 
-  const reply = async (res, userId) => {
-    const progress = await phoneRecords.progress(userId);
+  const reply = async (res, userId, opts) => {
+    const progress = await phoneRecords.progress(userId, opts);
     if (!progress) return res.status(404).json({ success: false, error: 'USER_NOT_FOUND' });
     return res.json({ success: true, ...progress });
   };
@@ -28,7 +28,8 @@ export function setupPhoneRecordsRoutes(app, { phoneRecords }) {
     const userId = accountOf(req, res, next);
     if (!userId) return;
     try {
-      await reply(res, userId);
+      // ?peek=1: a computer's sign-in asking whether to show the setup screens (§6.12): read only.
+      await reply(res, userId, { start: req.query?.peek !== '1' });
     } catch (e) {
       console.error('[phone-records] progress failed:', e?.message || e);
       res.status(500).json({ success: false, error: 'PROGRESS_FAILED' });

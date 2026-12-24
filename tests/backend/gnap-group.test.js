@@ -5,7 +5,7 @@
  * boxes and counts. Real handlers (groups.js, gnap.js, gnap-group.js) on one
  * test server, two members on the same host, an in-memory database.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync } from 'crypto';
@@ -18,10 +18,7 @@ import { signRequest } from '../../server/gnap/httpsig.js';
 import { ACCESS_TYPE } from '../../server/gnap/grants.js';
 import { openFrom } from '../../server/utils/sealed-box.js';
 import { grantCredits, getAccount } from '../../server/credits.js';
-import { getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
 class FakeCloudant {
@@ -55,7 +52,6 @@ let server, cloudant, emails, baseUrl, hooks, pullSameHostMembers, pollSentReque
 const user = (id) => cloudant.db('maia_users').get(id);
 
 beforeEach(async () => {
-  setEditionForTests('personal-as');
   emails = [];
   cloudant = new FakeCloudant();
   const groupKey = jwkPair('ed25519');

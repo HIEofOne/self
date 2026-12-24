@@ -37,20 +37,36 @@ export interface RecordsProgress {
   draft: string | null;
   verified: boolean;
   running: boolean;
+  /** The records came through this setup, not from a folder. */
+  fromSetup?: boolean;
 }
 
-export type RecordsScreen = 'records' | 'upload' | 'setting-up' | 'summary' | 'verified';
+export type RecordsScreen = 'upload' | 'setting-up' | 'summary' | 'verified';
+
+/**
+ * Does this MAIA set up through the setup screens (§6.12)? Until its Patient
+ * Summary is verified, unless its records came from a folder (a MAIA set up
+ * on a computer before, which finishes in the full MAIA).
+ */
+export function needsSetupScreens(p: Pick<RecordsProgress, 'verified' | 'files' | 'fromSetup'>): boolean {
+  if (p.verified) return false;
+  return !!p.fromSetup || !p.files.length;
+}
 
 /** S4 Records → S5 Upload (after Continue) → S6 Setting up → S7 Summary. */
-export function screenFor(p: RecordsProgress, continued: boolean): RecordsScreen {
+export function screenFor(p: RecordsProgress): RecordsScreen {
   if (p.verified) return 'verified';
   if (p.draft) return 'summary';
   if (p.files.length) return 'setting-up';
-  return continued ? 'upload' : 'records';
+  return 'upload';
 }
 
-// The Health app's menus, in one place: their names change between iOS versions.
-export const HEALTH_EXPORT_STEPS = ['Health Records', 'All Records', 'Export PDF', 'Save to Files'];
+// The Health app's menus, in one place: their names change between iOS versions
+// (as in the video below, iOS 26).
+export const HEALTH_EXPORT_STEPS = ['your picture', 'Health Records', 'Export Health Records to PDF', 'Share', 'Save to Files'];
+
+/** The 35-second video of saving the Apple Health records as a PDF (public/). */
+export const APPLE_HEALTH_VIDEO = '/apple-health-export.mp4';
 
 // The same limit as /api/files/upload.
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -58,7 +74,7 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 /** Why this file can't be uploaded, or null. */
 export function uploadProblem(file: { name: string; type: string; size: number }): string | null {
   const pdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-  if (!pdf) return 'Choose the PDF you saved from the Health app.';
+  if (!pdf) return 'Choose a PDF file: your Apple Health export, or a PDF you made.';
   if (file.size > MAX_UPLOAD_BYTES) return 'This file is over 50 MB, more than MAIA takes for now.';
   return null;
 }

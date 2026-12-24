@@ -10,10 +10,10 @@
  *   POST   /api/user-groups/my-maia/questions   { thread } the three questions to ask in that conversation (gnap/questions.js,
  *                                                §6.11): written by their private AI, never saved, the conversation untouched
  *
- * Personal AS edition only. Only the patient's own session reads or changes
+ * Only the patient's own session reads or changes
  * it; it never reaches a physician's phone, a request or a doctor's record.
  */
-import { getEdition, isGroupOnlyHost } from '../edition.js';
+import { isGroupOnlyHost } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { GNAP_DB } from '../gnap/store.js';
 import { isThreadId } from '../gnap/grants.js';
@@ -39,7 +39,7 @@ const answerWithin = (promise, ms) => new Promise((resolve) => {
 
 export function setupMyMaiaRoutes(app, { cloudant, auditLog = null, gnapHooks = {}, now = () => Date.now(), answerTimeoutMs = ANSWER_TIMEOUT_MS }) {
   const patientOf = (req, res, next) => {
-    if (getEdition() !== 'personal-as' || isGroupOnlyHost()) { next(); return null; }
+    if (isGroupOnlyHost()) { next(); return null; }
     const userId = requestedUserId(req) || req.session?.userId;
     if (!userId || req.session?.userId !== userId) {
       res.status(401).json({ success: false, error: 'NOT_AUTHENTICATED' });

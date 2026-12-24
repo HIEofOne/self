@@ -16,9 +16,9 @@
       @pending-info="pendingGroup = $event"
     />
 
-    <!-- Personal AS edition (§6.2): sharing stays off until every rule is
-         confirmed and the patient turns it on; pausing is one click. -->
-    <div v-if="isPersonalAs" class="pp-sharing q-mb-md" :class="`pp-sharing--${asState}`">
+    <!-- §6.2: sharing stays off until every rule is confirmed and the
+         patient turns it on; pausing is one click. -->
+    <div class="pp-sharing q-mb-md" :class="`pp-sharing--${asState}`">
       <div class="row items-center no-wrap q-gutter-sm">
         <q-icon :name="asState === 'active' ? 'toggle_on' : 'toggle_off'" size="30px" :color="asState === 'active' ? 'green-7' : 'grey-7'" />
         <div class="col" style="min-width: 0">
@@ -37,9 +37,9 @@
       </div>
     </div>
 
-    <!-- Personal AS edition (§6.3): what the rules would do with typical
-         requests, before anything is shared. -->
-    <div v-if="isPersonalAs && testRows.length" class="q-mb-md">
+    <!-- §6.3: what the rules would do with typical requests, before
+         anything is shared. -->
+    <div v-if="testRows.length" class="q-mb-md">
       <div class="row items-center q-gutter-xs q-mb-xs">
         <div class="text-subtitle2">Test your rules</div>
         <q-icon name="info_outline" size="18px" color="grey-7" tabindex="0" aria-label="About testing your rules" style="cursor: help">
@@ -60,14 +60,6 @@
       </q-markup-table>
     </div>
 
-    <!-- The default mental model, stated up front -->
-    <q-banner v-else-if="!isPersonalAs" dense rounded class="bg-blue-1 text-blue-10 q-mb-md">
-      <template #avatar><q-icon name="shield" color="blue-8" /></template>
-      MAIA asks you about everything unless you've told it otherwise.
-      Policies are answers MAIA remembers: an <strong>allow</strong> card lets a
-      matching request through automatically, a <strong>deny</strong> card drops it
-      silently, and anything with no matching card comes to you as a question.
-    </q-banner>
 
     <!-- Try it: examples teach, rules don't. Same table design as the
          Welcome page and the New Policy editor — pick one cell per column.
@@ -454,20 +446,20 @@ const handleJoined = () => {
 const policies = ref<PolicyCard[]>([]);
 const loading = ref(false);
 
-// ── Personal AS edition: confirmed rules and the sharing switch (§6.1–6.3)
-const { isPersonalAs, has } = useEdition();
+// ── Confirmed rules and the sharing switch (§6.1–6.3)
+const { has } = useEdition();
 const setupChecklist = useSetupChecklist();
 const asState = ref<AsState>('setup');
 const asStateSaving = ref(false);
 const confirmingId = ref<string | null>(null);
-const needsConfirm = (card: PolicyCard) => isPersonalAs.value && card.enabled !== false && !card.confirmedAt;
+const needsConfirm = (card: PolicyCard) => card.enabled !== false && !card.confirmedAt;
 
 // §7: the folder keeps "MAIA Sharing Policies.pdf" in step with every change
 // to the rules or the sharing switch.
 const folderPdfs = useFolderPdfs();
 const policiesPdfSaved = ref(false);
 const savePoliciesPdf = async () => {
-  if (!isPersonalAs.value || !props.userId) return;
+  if (!props.userId) return;
   const result = await folderPdfs.saveSharingPoliciesPdf(props.userId, { cards: policies.value, asState: asState.value });
   if (result === 'written') policiesPdfSaved.value = true;
 };

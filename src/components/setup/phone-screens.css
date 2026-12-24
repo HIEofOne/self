@@ -29,6 +29,8 @@
   cursor: pointer;
 }
 .pw-button:disabled { background: #9a9a9a; cursor: default; }
+/* The second choice beside the suggested one: outlined. */
+.pw-button--second { background: #fff; color: #111; border: 1.5px solid #111; }
 .pw-links { display: flex; justify-content: center; align-items: center; gap: 8px; color: #888; }
 .pw-link {
   align-self: center;

@@ -367,8 +367,9 @@ export const ROUTE_FEATURES = Object.freeze({
   'POST /api/patient-diary/mark-posted': 'diary',
   'POST /api/patient-diary/update-bubble-id': 'diary',
 
-  // ── legacy-requests: today's request path, replaced by GNAP in the
-  //    Personal AS edition (D12). Includes the group request builder's AI.
+  // ── legacy-requests: the old request path, replaced by GNAP (D12) and
+  //    retired with the full edition: always refused (Issues.md 160).
+  //    Includes the group request builder's AI.
   'POST /api/groups/:groupId/outside-request': 'legacy-requests',
   'GET /api/groups/:groupId/outside-request/:reqId/status': 'legacy-requests',
   'POST /api/groups/:groupId/outside-request/:reqId/responded': 'legacy-requests',

@@ -1,81 +1,52 @@
 /**
- * Editions and the feature registry (server/edition.js; group_requests.md §4).
- * Every behavior test runs under both editions: `full` must stay exactly
- * today's MAIA, and `personal-as` must gate on the server (I-26).
+ * The feature registry (server/edition.js; group_requests.md §4). There is
+ * one MAIA (the full edition and MAIA_EDITION are gone): core features are
+ * on, the rest unlockable, and the server gates them (I-26).
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
-import {
-  EDITIONS, FEATURES, FEATURE_MODES, resolveEdition, getEdition, setEditionForTests,
-  featureMode, isFeatureEnabled, mayCreatePrimaryAgent
-} from '../../server/edition.js';
+import { FEATURES, FEATURE_MODES, featureMode, isFeatureEnabled, mayCreatePrimaryAgent } from '../../server/edition.js';
 import setupEditionRoutes from '../../server/routes/edition.js';
 import setupChatRoutes from '../../server/routes/chat.js';
 import { ensureUserAgent } from '../../server/routes/auth.js';
-
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 // group_requests.md §4.2
 const CORE = ['account', 'groups-core', 'policies', 'requests', 'summary', 'advisor', 'notifications',
   'gnap', 'documents-in', 'requests-out', 'saved-chats', 'deep-links'];
 const UNLOCKABLE = ['records-index', 'lists-full', 'second-ai', 'public-ai',
   'peer-messaging', 'vouch', 'diary', 'references', 'privacy-filter-editor', 'mobile-preview', 'encounter-listening'];
-// Off in the full edition: the new request path, the preview of it, and listening in an encounter.
-const NEW_REQUEST_PATH = ['gnap', 'documents-in', 'requests-out', 'mobile-preview', 'encounter-listening'];
-
-describe('resolveEdition', () => {
-  it('defaults to full', () => {
-    expect(resolveEdition(undefined)).toBe('full');
-    expect(resolveEdition('')).toBe('full');
-  });
-  it('accepts the known editions, ignoring case and spaces', () => {
-    expect(resolveEdition('personal-as')).toBe('personal-as');
-    expect(resolveEdition(' Personal-AS ')).toBe('personal-as');
-    expect(resolveEdition('FULL')).toBe('full');
-  });
-  it('falls back to full for an unknown value', () => {
-    expect(resolveEdition('personal')).toBe('full');
-  });
-});
 
 describe('feature registry', () => {
   it('covers exactly the features of group_requests.md §4.2', () => {
     expect(Object.keys(FEATURES).sort()).toEqual([...CORE, ...UNLOCKABLE, 'legacy-requests'].sort());
   });
 
-  it('gives every feature user-facing text and a valid mode in each edition', () => {
+  it('gives every feature user-facing text and a valid mode', () => {
     for (const [key, f] of Object.entries(FEATURES)) {
       expect(f.name, key).toBeTruthy();
       expect(f.description.length, key).toBeGreaterThan(20);
-      for (const edition of EDITIONS) expect(FEATURE_MODES, `${key}/${edition}`).toContain(f.modes[edition]);
+      expect(FEATURE_MODES, key).toContain(f.mode);
     }
   });
 
-  it('full: every existing feature is on; only the new request path is off (D14)', () => {
-    for (const key of Object.keys(FEATURES)) {
-      expect(featureMode(key, 'full'), key).toBe(NEW_REQUEST_PATH.includes(key) ? 'off' : 'on');
-    }
+  it('core on, the rest unlockable, the retired request path off', () => {
+    for (const key of CORE) expect(featureMode(key), key).toBe('on');
+    for (const key of UNLOCKABLE) expect(featureMode(key), key).toBe('unlockable');
+    expect(featureMode('legacy-requests')).toBe('off');
   });
 
-  it('personal-as: core on, the rest unlockable, the old request path off', () => {
-    for (const key of CORE) expect(featureMode(key, 'personal-as'), key).toBe('on');
-    for (const key of UNLOCKABLE) expect(featureMode(key, 'personal-as'), key).toBe('unlockable');
-    expect(featureMode('legacy-requests', 'personal-as')).toBe('off');
-  });
-
-  it('an unknown feature is off everywhere', () => {
-    for (const edition of EDITIONS) expect(isFeatureEnabled('no-such-feature', null, edition)).toBe(false);
+  it('an unknown feature is off', () => {
+    expect(isFeatureEnabled('no-such-feature', null)).toBe(false);
   });
 
   it('unlocking needs a stored enabledAt, and never turns on a feature that is off', () => {
     const unlocked = { features: { vouch: { enabledAt: '2026-09-24T00:00:00Z' }, 'legacy-requests': { enabledAt: '2026-09-24T00:00:00Z' } } };
-    expect(isFeatureEnabled('vouch', null, 'personal-as')).toBe(false);
-    expect(isFeatureEnabled('vouch', { features: { vouch: {} } }, 'personal-as')).toBe(false);
-    expect(isFeatureEnabled('vouch', unlocked, 'personal-as')).toBe(true);
-    expect(isFeatureEnabled('legacy-requests', unlocked, 'personal-as')).toBe(false);
+    expect(isFeatureEnabled('vouch', null)).toBe(false);
+    expect(isFeatureEnabled('vouch', { features: { vouch: {} } })).toBe(false);
+    expect(isFeatureEnabled('vouch', unlocked)).toBe(true);
+    expect(isFeatureEnabled('legacy-requests', unlocked)).toBe(false);
   });
 });
 
@@ -106,38 +77,36 @@ const makeApp = (cloudant, auditLog = null) => {
   return app;
 };
 
-describe.each(EDITIONS)('edition "%s"', (edition) => {
-  const full = edition === 'full';
+describe('the feature routes', () => {
   let cloudant;
   beforeEach(() => {
-    setEditionForTests(edition);
     cloudant = makeCloudant();
   });
 
   it('GET /api/edition answers before sign-in and describes every feature', async () => {
     const res = await request(await serve(makeApp(cloudant))).get('/api/edition');
     expect(res.status).toBe(200);
-    expect(res.body.edition).toBe(edition);
+    expect(res.body).not.toHaveProperty('edition');
     expect(Object.keys(res.body.features).sort()).toEqual(Object.keys(FEATURES).sort());
     expect(res.body.features.account).toMatchObject({ available: true, defaultOn: true, enabled: true });
     expect(res.body.features['records-index']).toMatchObject({
       name: FEATURES['records-index'].name,
       available: true,
-      defaultOn: full,
-      unlockable: !full,
-      enabled: full
+      defaultOn: false,
+      unlockable: true,
+      enabled: false
     });
-    expect(res.body.features.gnap.enabled).toBe(!full);
-    expect(res.body.features['legacy-requests'].enabled).toBe(full);
+    expect(res.body.features.gnap.enabled).toBe(true);
+    expect(res.body.features['legacy-requests'].enabled).toBe(false);
   });
 
   it("GET /api/edition reflects the signed-in user's own unlocks", async () => {
     const server = await serve(makeApp(cloudant));
     const alice = await request(server).get('/api/edition').set('x-test-user', 'alice01');
     expect(alice.body.features['records-index'].enabled).toBe(true);
-    expect(alice.body.features['second-ai'].enabled).toBe(full);
+    expect(alice.body.features['second-ai'].enabled).toBe(false);
     const bob = await request(server).get('/api/edition').set('x-test-user', 'bob02');
-    expect(bob.body.features['records-index'].enabled).toBe(full);
+    expect(bob.body.features['records-index'].enabled).toBe(false);
   });
 
   it('POST /api/user-features turns an unlockable feature on and off, and logs it', async () => {
@@ -145,12 +114,6 @@ describe.each(EDITIONS)('edition "%s"', (edition) => {
     const server = await serve(makeApp(cloudant, { logEvent: (e) => events.push(e) }));
     const turnOn = await request(server).post('/api/user-features').set('x-test-user', 'bob02')
       .send({ feature: 'diary', on: true });
-    if (full) {
-      // Nothing is unlockable in the full edition: every feature is simply on.
-      expect(turnOn.status).toBe(400);
-      expect(turnOn.body.error).toBe('NOT_UNLOCKABLE');
-      return;
-    }
     expect(turnOn.status).toBe(200);
     expect(turnOn.body.features.diary.enabled).toBe(true);
     expect(cloudant.docs.get('bob02').features.diary).toMatchObject({ via: 'settings' });
@@ -183,31 +146,27 @@ describe('creating the private AI agent', () => {
       return async () => { calls.push(String(prop)); throw new Error('DO_CALLED'); };
     }
   });
-  const attempt = async (edition, userDoc) => {
-    setEditionForTests(edition);
+  const attempt = async (userDoc) => {
     const calls = [];
     try { await ensureUserAgent(recordingDoClient(calls), makeCloudant(), userDoc); } catch { /* DO_CALLED */ }
     return calls;
   };
 
-  it('mayCreatePrimaryAgent: personal-as waits for a verified email; full never waits', () => {
-    expect(mayCreatePrimaryAgent({}, 'full')).toBe(true);
-    expect(mayCreatePrimaryAgent({}, 'personal-as')).toBe(false);
-    expect(mayCreatePrimaryAgent({ emailVerified: true }, 'personal-as')).toBe(true);
+  it('mayCreatePrimaryAgent waits for a verified email', () => {
+    expect(mayCreatePrimaryAgent({})).toBe(false);
+    expect(mayCreatePrimaryAgent({ emailVerified: true })).toBe(true);
   });
 
-  it('personal-as: an unverified account creates nothing and calls DO not at all', async () => {
-    expect(await attempt('personal-as', { _id: 'carol03', userId: 'carol03' })).toEqual([]);
+  it('an unverified account creates nothing and calls DO not at all', async () => {
+    expect(await attempt({ _id: 'carol03', userId: 'carol03' })).toEqual([]);
   });
 
-  it('once the email is verified (or in full), creation goes ahead as before', async () => {
-    expect((await attempt('personal-as', { _id: 'dave04', userId: 'dave04', emailVerified: true })).length).toBeGreaterThan(0);
-    expect((await attempt('full', { _id: 'erin05', userId: 'erin05' })).length).toBeGreaterThan(0);
+  it('once the email is verified, creation goes ahead', async () => {
+    expect((await attempt({ _id: 'dave04', userId: 'dave04', emailVerified: true })).length).toBeGreaterThan(0);
   });
 });
 
-describe.each(EDITIONS)('GET /api/chat/providers, edition "%s"', (edition) => {
-  const full = edition === 'full';
+describe('GET /api/chat/providers', () => {
   const running = { deployment: { status: 'STATUS_RUNNING', url: 'https://agent.example' } };
   const doClient = { agent: { get: async () => running } };
   const chatClient = {
@@ -221,7 +180,6 @@ describe.each(EDITIONS)('GET /api/chat/providers, edition "%s"', (edition) => {
     agentProfiles: { gpt: { agentId: 'agent-gpt', endpoint: 'https://gpt.example/api/v1', modelName: 'qwen3.8-max' } }
   });
   const providersFor = async (doc) => {
-    setEditionForTests(edition);
     const app = express();
     withSession(app);
     setupChatRoutes(app, chatClient, new FakeCloudant({ frank06: doc }), doClient);
@@ -230,8 +188,8 @@ describe.each(EDITIONS)('GET /api/chat/providers, edition "%s"', (edition) => {
 
   it('hides public AIs and the secondary unless the account has them on', async () => {
     const body = await providersFor(userWith());
-    expect(body.providers).toEqual(full ? ['digitalocean', 'anthropic', 'gemini'] : ['digitalocean']);
-    expect(body.privateAiProfiles.map((p) => p.key)).toEqual(full ? ['default', 'gpt'] : ['default']);
+    expect(body.providers).toEqual(['digitalocean']);
+    expect(body.privateAiProfiles.map((p) => p.key)).toEqual(['default']);
   });
 
   it('shows them once the account turned them on', async () => {
@@ -240,9 +198,8 @@ describe.each(EDITIONS)('GET /api/chat/providers, edition "%s"', (edition) => {
     expect(body.privateAiProfiles.map((p) => p.key)).toEqual(['default', 'gpt']);
   });
 
-  // The public AIs of server/public-ais.js: Personal AS lists them below the
-  // private AI, locked until the patient turns Public AIs on; the full
-  // edition is unchanged.
+  // The public AIs of server/public-ais.js: listed below the private AI,
+  // locked until the patient turns Public AIs on.
   const PUBLIC = [{ id: 'openai-gpt-5.4-pro', label: 'GPT-5.4 Pro', reasoning: true, images: true }, { id: 'anthropic-claude-fable-5.1', label: 'Claude Fable 5.1', reasoning: false, images: true }];
   const withPublic = {
     ...chatClient,
@@ -250,7 +207,6 @@ describe.each(EDITIONS)('GET /api/chat/providers, edition "%s"', (edition) => {
     getPublicModels: () => PUBLIC.map((m) => ({ ...m }))
   };
   const providersWithPublic = async (doc, { guest = false } = {}) => {
-    setEditionForTests(edition);
     const app = express();
     withSession(app);
     if (guest) app.use((req, _res, next) => { req.session.isDeepLink = true; next(); });
@@ -262,11 +218,6 @@ describe.each(EDITIONS)('GET /api/chat/providers, edition "%s"', (edition) => {
   it('lists the public AIs below the private AI, locked until Public AIs are on', async () => {
     const off = await providersWithPublic(userWith());
     const on = await providersWithPublic(userWith({ 'public-ai': { enabledAt: UNLOCKED_AT } }));
-    if (full) {
-      expect(off.providers).toEqual(['digitalocean', 'anthropic', 'gemini', 'openai-gpt-5.4-pro', 'anthropic-claude-fable-5.1']);
-      expect(off.publicAis).toEqual([]);
-      return;
-    }
     expect(off.providers).toEqual(['digitalocean', 'openai-gpt-5.4-pro', 'anthropic-claude-fable-5.1']);
     expect(off.publicAis.map((m) => m.label)).toEqual(['GPT-5.4 Pro', 'Claude Fable 5.1']);
     expect(off.publicAiOn).toBe(false);
@@ -275,7 +226,6 @@ describe.each(EDITIONS)('GET /api/chat/providers, edition "%s"', (edition) => {
   });
 
   it('a clinician\'s guest session never sees locked public AIs', async () => {
-    if (full) return;
     const body = await providersWithPublic(userWith(), { guest: true });
     expect(body.providers).not.toContain('openai-gpt-5.4-pro');
     expect(body.publicAis).toEqual([]);

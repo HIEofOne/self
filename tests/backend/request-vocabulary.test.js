@@ -5,7 +5,7 @@
  * when a request is not shared automatically. The specification, the
  * server and the browser twin must name the same things.
  */
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import {
@@ -22,10 +22,7 @@ import {
   evaluate, sentenceFor, RECORD_CATEGORIES as CLIENT_CATEGORIES, VERIFIED_DOCUMENTS as CLIENT_DOCUMENTS,
   categoryKeyOf as clientCategoryKeyOf, isAskAnything as clientIsAskAnything, POLICY_VOCAB_VERSION as CLIENT_VOCAB_VERSION
 } from '../../src/utils/policyCards';
-import { EDITIONS, getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const SPEC = readFileSync(fileURLToPath(new URL('../../Documentation/Blinded_Notary_Spec.md', import.meta.url)), 'utf8');
 
@@ -471,7 +468,7 @@ describe('telling the patient why a request was not shared, and what they can do
     const waiting = card('allow', { scope: 'categories', categories: ['lab-results'] }, { unconfirmed: true });
     const x = explainDecision([waiting], many(['lab-results']), { requireConfirmed: true, asState: 'active' });
     expect(x.reasons.map((r) => r.code)).toEqual(['no-rule', 'unconfirmed-rule']);
-    expect(explainDecision([waiting], many(['lab-results'])).outcome).toBe('allow'); // the full edition needs no confirmation
+    expect(explainDecision([waiting], many(['lab-results'])).outcome).toBe('allow'); // the bare evaluator needs no confirmation
   });
 
   it('sharing off: says so first, then what the rules would do', () => {
@@ -513,14 +510,13 @@ describe('telling the patient why a request was not shared, and what they can do
   });
 });
 
-describe.each(EDITIONS)('deciding a grant, edition "%s"', (edition) => {
+describe('deciding a grant', () => {
   const userDoc = (cards, over = {}) => ({
     userId: 'u1', asState: 'active', sharingPolicies: cards,
     privacyFilteredSummary: { text: 'A filtered summary.' }, patientSummaryVerifiedAt: CONFIRMED, ...over
   });
 
   it('a category is never answered with the Patient Summary in its place', () => {
-    setEditionForTests(edition);
     const doc = userDoc([card('allow', { scope: 'categories', categories: REQUEST_DATATYPES })]);
     for (const c of RECORD_CATEGORIES) expect(artifactFor(doc, c.key)).toBeNull();
     expect(artifactFor(doc, 'patient-summary')).toEqual({ datatype: 'patient-summary', text: 'A filtered summary.' });
@@ -536,17 +532,14 @@ describe.each(EDITIONS)('deciding a grant, edition "%s"', (edition) => {
   });
 
   it('an older single-scope request is decided exactly as before', () => {
-    setEditionForTests(edition);
     const allow = card('allow', { scope: 'patient-summary' });
     const doc = userDoc([allow]);
     const r = { party: { type: 'anyone' }, purpose: 'clinical', scope: 'meds-allergies', signature: 'verified-email', payment: 'none' };
-    expect(evaluationOptionsFor(doc).requireConfirmed).toBe(edition === 'personal-as');
+    expect(evaluationOptionsFor(doc).requireConfirmed).toBe(true);
     // meds-allergies has no verified list in this fixture, so an allow asks.
     expect(decideGrant(doc, { ...r, scope: 'patient-summary' })).toEqual({ outcome: 'allow', policyId: allow.id });
     expect(decideGrant(userDoc([card('deny', { scope: 'everything' }, { denyMode: 'respond' })]), r).outcome).toBe('deny-respond');
     expect(decideGrant(userDoc([]), r)).toEqual({ outcome: 'ask', policyId: null, reason: null });
-    if (edition === 'personal-as') {
-      expect(decideGrant(userDoc([allow], { asState: 'paused' }), { ...r, scope: 'patient-summary' })).toEqual({ outcome: 'ask', policyId: null, reason: 'sharing-off' });
-    }
+    expect(decideGrant(userDoc([allow], { asState: 'paused' }), { ...r, scope: 'patient-summary' })).toEqual({ outcome: 'ask', policyId: null, reason: 'sharing-off' });
   });
 });

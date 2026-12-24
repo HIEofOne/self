@@ -1,5 +1,5 @@
 /**
- * P10: the private AI in the Personal AS edition (group_requests.md §9,
+ * P10: the private AI (group_requests.md §9,
  * I-27). Which turns carry the server-assembled context (only the
  * patient's own private AI, never a deep link, a shared chat or a public
  * AI); what it holds (their summary, their rules and whether each is
@@ -8,19 +8,17 @@
  * document's title). A feature turns on only through the patient's own
  * POST /api/user-features, and the host follows the change.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { serve } from '../helpers/serve.js';
 import {
-  advisorContextKind, buildEditionAdvisorContext, buildPolicyAdvisorContext, advisorRequestLine, recordFilesForLegend,
+  advisorContextKind, buildEditionAdvisorContext, advisorRequestLine, recordFilesForLegend,
   maiaStateLines, recentActivityLines, isHelpQuestion, helpSectionLines, latestQuestion
 } from '../../server/advisor-context.js';
 import setupEditionRoutes from '../../server/routes/edition.js';
-import { FEATURES, getEdition, setEditionForTests } from '../../server/edition.js';
+import { FEATURES } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 
 const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
 class FakeCloudant {
@@ -46,7 +44,6 @@ const PATIENT = {
 
 let cloudant;
 beforeEach(async () => {
-  setEditionForTests('personal-as');
   cloudant = new FakeCloudant();
   await cloudant.saveDocument('maia_users', PATIENT);
   await cloudant.saveDocument('maia_as_requests', {
@@ -66,17 +63,12 @@ beforeEach(async () => {
 
 describe('which turns carry a context', () => {
   const own = { provider: 'digitalocean', userId: 'pat01' };
-  it('personal-as: the patient’s own private AI only', () => {
-    expect(advisorContextKind({ edition: 'personal-as', ...own })).toBe('edition');
-    expect(advisorContextKind({ edition: 'personal-as', ...own, provider: 'anthropic', policyAdvisor: true })).toBeNull();
-    expect(advisorContextKind({ edition: 'personal-as', ...own, isDeepLink: true })).toBeNull();
-    expect(advisorContextKind({ edition: 'personal-as', ...own, shareId: 'share1' })).toBeNull();
-    expect(advisorContextKind({ edition: 'personal-as', ...own, userId: null })).toBeNull();
-  });
-  it('full: the Policy Advisor, only when opened, exactly as before', () => {
-    expect(advisorContextKind({ edition: 'full', ...own })).toBeNull();
-    expect(advisorContextKind({ edition: 'full', ...own, policyAdvisor: true })).toBe('policy');
-    expect(advisorContextKind({ edition: 'full', ...own, policyAdvisor: true, isDeepLink: true })).toBeNull();
+  it('the patient’s own private AI only', () => {
+    expect(advisorContextKind({ ...own })).toBe('edition');
+    expect(advisorContextKind({ ...own, provider: 'anthropic' })).toBeNull();
+    expect(advisorContextKind({ ...own, isDeepLink: true })).toBeNull();
+    expect(advisorContextKind({ ...own, shareId: 'share1' })).toBeNull();
+    expect(advisorContextKind({ ...own, userId: null })).toBeNull();
   });
 });
 
@@ -112,15 +104,6 @@ describe('the edition context', () => {
   it('a member is named by alias; a draft summary is labeled unverified', () => {
     expect(advisorRequestLine({ fromOutsider: false, fromAlias: 'cy55', groupName: 'Trustee', resource: 'meds-allergies', purpose: 'peer-support', status: 'declined', receivedAt: '2026-09-26T00:00:00Z' }))
       .toBe('- 2026-09-26: a member of Trustee (alias "cy55") asked for meds-allergies (peer-support use) → declined by the patient');
-  });
-
-  it('the full edition’s Policy Advisor context is unchanged in shape', async () => {
-    setEditionForTests('full');
-    const t = await buildPolicyAdvisorContext(cloudant, PATIENT);
-    expect(t.startsWith('=== POLICY ADVISOR CONTEXT (server-assembled, authoritative) ===')).toBe(true);
-    expect(t).toContain('THE PATIENT\'S POLICY CARDS:');
-    expect(t).toContain('PROPOSING A CARD: output one fenced code block per card');
-    expect(t).not.toContain('maia-feature');
   });
 });
 
@@ -174,9 +157,6 @@ describe('help with MAIA itself', () => {
     expect(lines[0]).toBe('Setup: email verified; passkey created; MAIA folder connected (2026-09-20); groups: Trustee.');
     expect(lines[1]).toBe('Private AI: ready (openai-gpt-oss-120b).');
     expect(lines[2]).toBe('Patient Summary: saved, verified 2026-09-20; privacy-filtered copy made.');
-    setEditionForTests('full');
-    expect(maiaStateLines(doc)[2]).toBe('Patient Summary: saved, verified 2026-09-20; privacy-filtered copy made; medications not verified.');
-    setEditionForTests('personal-as');
     expect(lines).toContain('  - Health Records - Rowan.pdf (514 KB, uploaded 2026-09-25, Apple Health export, in the search index)');
     expect(lines).toContain('  - MRI.pdf (88 KB, uploaded 2026-09-26, not in the search index)');
     expect(lines[lines.length - 1]).toBe('"Search all my records" is on; the last indexing failed on 2026-09-27: Knowledge base creation requires at least one file.');

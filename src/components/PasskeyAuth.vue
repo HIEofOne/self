@@ -34,7 +34,7 @@
       <q-input
         ref="userIdInputRef"
         v-model="userId"
-        label="User ID"
+        :label="props.idFirst ? 'MAIA ID' : 'User ID'"
         outlined
         :readonly="!!props.prefillUserId"
         :disable="!!props.prefillUserId"
@@ -181,6 +181,8 @@ const props = defineProps<{
   prefillAction?: 'signin' | 'register' | null;
   /** Only signing in to an existing MAIA (a phone, or Safari: no new MAIA there). */
   signInOnly?: boolean;
+  /** Open at the MAIA ID field (the welcome page's "Sign in with your MAIA ID"). */
+  idFirst?: boolean;
 }>();
 
 const emit = defineEmits(['authenticated', 'cancelled']);
@@ -242,6 +244,7 @@ const refreshIfOld = () => {
 };
 let freshTimer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
+  if (props.idFirst && !props.prefillUserId) void startSignInFlow();
   if (!props.prefillUserId) void prefetchDiscover();
   freshTimer = setInterval(refreshIfOld, 60_000);
   document.addEventListener('visibilitychange', refreshIfOld);

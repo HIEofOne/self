@@ -5,7 +5,7 @@
  * current folder key; and the note that the folder's PDFs must catch up on
  * the computer.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
 import session from 'express-session';
 import request from 'supertest';
@@ -13,10 +13,7 @@ import { serve } from '../helpers/serve.js';
 import setupAuthRoutes, { accountFromUserHandle } from '../../server/routes/auth.js';
 import setupReceivedRoutes, { wrappedFor } from '../../server/routes/received.js';
 import setupSetupRoutes, { deriveSetupStatus } from '../../server/routes/setup.js';
-import { getEdition, setEditionForTests } from '../../server/edition.js';
 
-const originalEdition = getEdition();
-afterAll(() => setEditionForTests(originalEdition));
 const b64u = (s) => Buffer.from(s, 'utf8').toString('base64url');
 
 class FakeCloudant {
@@ -57,7 +54,6 @@ describe('signing in with a passkey alone', () => {
   let server;
   let cloudant;
   beforeEach(async () => {
-    setEditionForTests('personal-as'); // no agent before a verified email: ensureUserAgent returns at once
     cloudant = new FakeCloudant([USER, OLD]);
     const app = express();
     app.use(express.json());

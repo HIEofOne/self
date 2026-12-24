@@ -9,28 +9,33 @@
         <button class="pw-button" type="button" @click="load">Try again</button>
       </template>
 
-      <!-- S4 Records -->
-      <template v-else-if="screen === 'records'">
-        <h1 class="pw-title">Get your health records</h1>
+      <!-- S4 One file (§6.12): the same on a phone and a computer -->
+      <template v-else-if="screen === 'upload'">
+        <h1 class="pw-title">Add your health records</h1>
         <p class="pw-text">
+          One PDF file is enough to start. Your Apple Health records work best, or the same from another health
+          app or your patient portal. Or make a short PDF with your name, age and current medications.
+        </p>
+        <button v-if="hasVideo" class="pr-watch" type="button" @click="showVideo = true">
+          <span class="pr-play" aria-hidden="true">▶</span>
+          <span>How to save your Apple Health records <span class="pr-dim">(35 seconds)</span></span>
+        </button>
+        <p class="pw-note pr-steps">
           In the Health app:
           <template v-for="(step, i) in HEALTH_EXPORT_STEPS" :key="step">
             <strong class="pw-nowrap">{{ step }}</strong><span v-if="i < HEALTH_EXPORT_STEPS.length - 1"> › </span>
           </template>.
         </p>
-        <button class="pw-button" type="button" @click="continued = true">Continue</button>
-        <a v-if="onIos" class="pw-link" href="x-apple-health://">Open Health</a>
-      </template>
-
-      <!-- S5 Upload -->
-      <template v-else-if="screen === 'upload'">
-        <h1 class="pw-title">Upload your records</h1>
-        <p class="pw-text">Choose the PDF you saved to Files.</p>
         <input ref="fileInput" class="pr-file" type="file" accept="application/pdf,.pdf" @change="onFile" />
         <button class="pw-button pr-upload" type="button" :disabled="uploading" :style="uploadStyle" @click="fileInput?.click()">
-          {{ uploading ? `Uploading ${percent}%` : 'Upload the file' }}
+          {{ uploading ? `Uploading ${percent}%` : 'Choose the file' }}
         </button>
+        <a v-if="onIos" class="pw-link" href="x-apple-health://">Open Health</a>
         <p v-if="uploadError" class="pw-error">{{ uploadError }}</p>
+        <div v-if="showVideo" class="pr-video" role="dialog" aria-label="How to save your Apple Health records" @click.self="showVideo = false">
+          <video class="pr-video-player" :src="APPLE_HEALTH_VIDEO" controls autoplay playsinline />
+          <button class="pr-video-close" type="button" @click="showVideo = false">Close</button>
+        </div>
       </template>
 
       <!-- S6 Setting up -->
@@ -91,7 +96,7 @@
 
 <script setup lang="ts">
 /**
- * The phone's records setup, S4–S7 (Documentation/Phone_First_Setup.md, phase B): how to export from Health, the upload, the server's stages while they run, and the drafted Patient Summary opened at Current Medications with one Verify.
+ * The records setup, S4–S7 (Documentation/Phone_First_Setup.md, phase B and §6.12), the same on a phone and a computer: one PDF (Apple Health's, with a short video of how, or one the patient made), the server's stages while they run, and the drafted Patient Summary opened at Current Medications with one Verify.
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
@@ -99,7 +104,7 @@ import PdfViewerModal from '../PdfViewerModal.vue';
 import { splitMedsSection } from '../../utils/summaryMeds';
 import { noteFolderCatchUp } from '../../utils/folderCatchUp';
 import {
-  HEALTH_EXPORT_STEPS, screenFor, setupRows, span, summaryPartHtml, uploadProblem, uploadRecords, type RecordsProgress
+  APPLE_HEALTH_VIDEO, HEALTH_EXPORT_STEPS, screenFor, setupRows, span, summaryPartHtml, uploadProblem, uploadRecords, type RecordsProgress
 } from '../../utils/phoneRecords';
 
 const props = defineProps<{ userId: string }>();
@@ -107,8 +112,13 @@ const emit = defineEmits<{ verified: []; 'full-app': [] }>();
 
 const progress = ref<RecordsProgress | null>(null);
 const loadError = ref('');
-const continued = ref(false);
-const screen = computed(() => (progress.value ? screenFor(progress.value, continued.value) : null));
+const showVideo = ref(false);
+// Offered only where the host serves the video (a missing file falls through to the app's page).
+const hasVideo = ref(false);
+void fetch(APPLE_HEALTH_VIDEO, { method: 'HEAD' })
+  .then((r) => { hasVideo.value = r.ok && (r.headers.get('content-type') || '').startsWith('video/'); })
+  .catch(() => { hasVideo.value = false; });
+const screen = computed(() => (progress.value ? screenFor(progress.value) : null));
 const onIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
 // The phone's clock, set against the server's (the steps' times come from the server).
 const now = ref(Date.now());
@@ -314,6 +324,25 @@ const verify = async () => {
 <style scoped>
 .pr-center { display: flex; justify-content: center; padding-top: 20vh; }
 .pr-file { display: none; }
+.pr-watch {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin: 4px 0 10px; padding: 12px 14px;
+  border: 1px solid #d6d6d6; border-radius: 12px; background: #fafafa; color: #111; font: inherit; font-size: 16px;
+  text-align: left; cursor: pointer;
+}
+.pr-play {
+  flex: 0 0 32px; height: 32px; border-radius: 50%; background: #111; color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 13px; padding-left: 2px;
+}
+.pr-dim { color: #666; }
+.pr-steps { margin: 0 0 18px; text-align: left; }
+.pr-video {
+  position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, 0.88);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px;
+}
+.pr-video-player { max-width: 100%; max-height: calc(100dvh - 110px); border-radius: 10px; background: #000; }
+.pr-video-close {
+  border: 0; border-radius: 22px; padding: 10px 26px; background: #fff; color: #111; font-size: 16px; cursor: pointer;
+}
 .pr-upload { transition: background 0.2s; }
 .pr-stages { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 16px; }
 .pr-stage { display: flex; gap: 14px; align-items: flex-start; }

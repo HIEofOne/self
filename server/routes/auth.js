@@ -12,7 +12,8 @@ import { getDoRegion } from '../utils/new-agent-config.js';
 import { resolveSecondaryModel } from '../utils/secondary-models.js';
 import { randomBytes } from 'crypto';
 import { isVerified as isEmailVerified, statusOf as emailTokenStatus } from '../emailVerification.js';
-import { mayCreatePrimaryAgent, getEdition, isGroupOnlyHost } from '../edition.js';
+import { mayCreatePrimaryAgent, isGroupOnlyHost } from '../edition.js';
+import { sendWelcomeOnce } from '../welcome-email.js';
 
 // Wizard-done workflow stages (mirrors WIZARD_DONE_STAGES in
 // ChatInterface.vue): agent-status writers must never downgrade these.
@@ -345,6 +346,34 @@ const readTempCookie = (req, res) => {
   }
   return null;
 };
+
+// The MAIA that last signed in on this browser (Phone_First_Setup.md §6.12):
+// a hint for the welcome page's "Sign in to <MAIA ID>", kept a year so a
+// patient who leaves during setup finds their MAIA again. Not a credential
+// (the passkey is), and the MAIA ID is in the passkey anyway. Set by a
+// passkey made or used; cleared when the account
+// is deleted. A server-set cookie outlasts Safari's seven-day limit on what
+// a page stores itself.
+export const LAST_USER_COOKIE = 'maia_last_user';
+const LAST_USER_COOKIE_MAX_AGE = 1000 * 60 * 60 * 24 * 365;
+const LAST_USER_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const isAdminId = (userId) => String(userId || '').toLowerCase() === (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
+const setLastUserCookie = (res, userId) => {
+  if (!LAST_USER_RE.test(String(userId || '')) || isAdminId(userId)) return;
+  // A hint only: never let it fail a sign-in (signing needs cookie-parser's secret).
+  if (!res.req?.secret) return;
+  res.cookie(LAST_USER_COOKIE, userId, {
+    maxAge: LAST_USER_COOKIE_MAX_AGE,
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: (process.env.PUBLIC_APP_URL || '').startsWith('https://'),
+    signed: true
+  });
+};
+const readLastUserCookie = (req) => {
+  const v = req.signedCookies?.[LAST_USER_COOKIE];
+  return typeof v === 'string' && LAST_USER_RE.test(v) ? v : null;
+};
 let cachedTempUserNames = null;
 let tempUserNamesLoadFailed = false;
 
@@ -433,9 +462,9 @@ export async function ensureUserAgent(doClient, cloudant, userDoc) {
   // If no agent exists, create one while holding a per-user lock
   let needsCreation = !agent;
   if (needsCreation && !mayCreatePrimaryAgent(userDoc)) {
-    // Personal AS edition: no agent before the email is verified. Callers
+    // No agent before the email is verified. Callers
     // see a user without an agent, exactly as before the first creation.
-    console.log(`[AGENT] Not creating an agent for ${userId} yet: email not verified (personal-as edition)`);
+    console.log(`[AGENT] Not creating an agent for ${userId} yet: email not verified`);
     return userDoc;
   }
   let lockResolve = null;
@@ -987,7 +1016,7 @@ export async function checkAgentSetup(doClient, cloudant, userId) {
   });
 }
 
-export default function setupAuthRoutes(app, passkeyService, cloudant, doClient, auditLog, { invalidateResourceCache } = {}) {
+export default function setupAuthRoutes(app, passkeyService, cloudant, doClient, auditLog, { invalidateResourceCache, sendEmail = null } = {}) {
   // Check if user exists and has passkey
   app.get('/api/passkey/check-user', async (req, res) => {
     try {
@@ -1049,9 +1078,9 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
 
       // Check if user already exists
       const existingUser = await cloudant.getDocument('maia_users', userId);
-      // Personal AS edition: accounts are created only by GET STARTED, with a
-      // verified email; a passkey is then added to that account.
-      if (!existingUser && !adminSecretCheck.required && getEdition() === 'personal-as') {
+      // Accounts are created only by Get Started, with a verified email; a
+      // passkey is then added to that account.
+      if (!existingUser && !adminSecretCheck.required) {
         return res.status(403).json({
           error: 'Create your MAIA with GET STARTED first, then add a passkey.',
           code: 'START_WITH_EMAIL'
@@ -1150,6 +1179,8 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
       if (!result.verified) {
         return res.status(400).json({ error: 'Registration verification failed' });
       }
+      // A new MAIA's first passkey (not a replaced one) brings the welcome email.
+      const firstPasskey = !userDoc.credentialID;
 
       // Save the credential on a fresh copy of the account. ensureUserAgent
       // saves only its own agent fields when it has to retry, and saves
@@ -1168,19 +1199,11 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
       // The passkey is saved; the private AI is a step of its own. A failed
       // or slow start must not fail or hold up the passkey (the page showed
       // an error, or spun until the start finished, though the passkey was
-      // saved). In the Personal AS edition it started at GET STARTED and
-      // setup shows and retries it, so don't wait; elsewhere wait as before.
-      let agentReadyUser = updatedUser;
-      if (getEdition() === 'personal-as') {
-        ensureUserAgent(doClient, cloudant, updatedUser).catch((e) =>
-          console.warn(`[AGENT] Start after passkey for ${userId} failed: ${e?.message || e}`));
-      } else {
-        try {
-          agentReadyUser = await ensureUserAgent(doClient, cloudant, updatedUser);
-        } catch (e) {
-          console.warn(`[AGENT] Start after passkey for ${userId} failed: ${e?.message || e}`);
-        }
-      }
+      // saved). It started at Get Started, and setup shows and retries it,
+      // so don't wait.
+      const agentReadyUser = updatedUser;
+      ensureUserAgent(doClient, cloudant, updatedUser).catch((e) =>
+        console.warn(`[AGENT] Start after passkey for ${userId} failed: ${e?.message || e}`));
       console.log(`[NEW FLOW 2] ✅ User document saved`);
 
       // Set session
@@ -1205,6 +1228,11 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
 
       // Clear temp cookie — passkey users no longer need it
       res.clearCookie(TEMP_USER_COOKIE);
+      setLastUserCookie(res, agentReadyUser.userId);
+      // "Welcome to MAIA", once, to the verified email (§6.12).
+      if (firstPasskey && !isAdminId(agentReadyUser.userId)) {
+        void sendWelcomeOnce({ cloudant, sendEmail, userId: agentReadyUser.userId, appUrl: process.env.PUBLIC_APP_URL || 'http://localhost:5173' });
+      }
 
       // Return success with flag indicating file import dialog should be shown
       // The frontend will handle showing the dialog and uploading files
@@ -1290,6 +1318,7 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
 
     // Clear temp cookie — passkey users no longer need it
     res.clearCookie(TEMP_USER_COOKIE);
+    setLastUserCookie(res, agentReadyUser.userId);
 
     const isAdminUser = agentReadyUser.userId?.toLowerCase() === (process.env.ADMIN_USERNAME || 'admin').trim()?.toLowerCase();
     res.json({
@@ -1524,6 +1553,10 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
   // Clear the httpOnly temp-user cookie (used when deleting local storage)
   app.post('/api/auth/clear-temp-cookie', (req, res) => {
     res.clearCookie(TEMP_USER_COOKIE);
+    // The welcome page's "Sign in to <MAIA ID>" hint goes too when it names the account deleted here.
+    const gone = typeof req.body?.userId === 'string' ? req.body.userId : null;
+    const last = readLastUserCookie(req);
+    if (last && (!gone || gone === last)) res.clearCookie(LAST_USER_COOKIE);
     res.json({ success: true });
   });
 
@@ -1845,10 +1878,10 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
         }
       }
 
-      // Personal AS edition: a new account needs a verified email (§5 row 1,
-      // closing the §1.2 gap). Returning to an existing temporary account
-      // (the cookie path above) is unaffected.
-      if (getEdition() === 'personal-as' && !(notifyEmail && isEmailVerified(emailVerifyToken, notifyEmail))) {
+      // A new account needs a verified email (§5 row 1, closing the §1.2
+      // gap). Returning to an existing temporary account (the cookie path
+      // above) is unaffected.
+      if (!(notifyEmail && isEmailVerified(emailVerifyToken, notifyEmail))) {
         return res.status(400).json({
           authenticated: false,
           error: 'EMAIL_VERIFICATION_REQUIRED',
@@ -1926,10 +1959,10 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
 
       setTempCookie(res, userId);
 
-      // Personal AS edition: the email is verified, so start the private AI
-      // now, in the background; its deploy overlaps the passkey, folder and
-      // join steps (§9). The setup checklist watches it finish.
-      if (getEdition() === 'personal-as' && userDoc.emailVerified) {
+      // The email is verified, so start the private AI now, in the
+      // background; its deploy overlaps the passkey, folder and join steps
+      // (§9). The setup checklist watches it finish.
+      if (userDoc.emailVerified) {
         ensureUserAgent(doClient, cloudant, userDoc).catch((e) =>
           console.warn(`[AGENT] Background start for ${userId} failed:`, e?.message || e));
       }
@@ -1956,7 +1989,7 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
   // verified email here: an address whose MAIA has a passkey signs in to it
   // (its MAIA ID is told only to whoever just proved the address); one whose
   // MAIA still has no passkey goes on to make it, in a session for it; any
-  // other starts a new MAIA (POST /api/temporary/start). Personal AS only.
+  // other starts a new MAIA (POST /api/temporary/start).
   const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const accountsForEmail = async (email) => {
     if (typeof cloudant.findDocuments !== 'function') return [];
@@ -1972,8 +2005,7 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
   };
   const newestFirst = (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
 
-  app.post('/api/phone-setup/email', async (req, res, next) => {
-    if (getEdition() !== 'personal-as') return next();
+  app.post('/api/phone-setup/email', async (req, res) => {
     if (refuseOnGroupOnlyHost(res)) return;
     try {
       const { email, verified } = emailTokenStatus(req.body?.token);
@@ -2077,6 +2109,14 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
   // Welcome page: session or temp cookie status (for [AUTH] status line and flow branching)
   app.get('/api/welcome-status', async (req, res) => {
     try {
+      // The MAIA that last signed in here, while its account exists (§6.12).
+      let lastUserId = readLastUserCookie(req);
+      if (lastUserId && !req.session?.userId) {
+        // Gone (null): forget it. A read that failed keeps the hint.
+        const lastDoc = await cloudant.getDocument('maia_users', lastUserId).catch(() => undefined);
+        if (lastDoc === null) { res.clearCookie(LAST_USER_COOKIE); lastUserId = null; }
+      }
+      const last = lastUserId ? { lastUserId } : {};
       if (req.session?.userId) {
         return res.json({
           authenticated: true,
@@ -2097,13 +2137,14 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
             tempCookieUserId: cookieUserId,
             tempCookieHasPasskey: hasPasskey,
             cloudFileCount,
-            cloudIndexedCount
+            cloudIndexedCount,
+            ...last
           });
         } catch (err) {
-          return res.json({ tempCookieUserId: cookieUserId, tempCookieHasPasskey: false });
+          return res.json({ tempCookieUserId: cookieUserId, tempCookieHasPasskey: false, ...last });
         }
       }
-      return res.json({});
+      return res.json({ ...last });
     } catch (error) {
       console.error('[AUTH] welcome-status error:', error?.message || error);
       res.status(500).json({});

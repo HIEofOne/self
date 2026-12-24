@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import MarkdownIt from 'markdown-it';
-import { clock, screenFor, setupRows, span, summaryPartHtml, uploadProblem, MAX_UPLOAD_BYTES, type RecordsProgress } from '../src/utils/phoneRecords';
+import { clock, needsSetupScreens, screenFor, setupRows, span, summaryPartHtml, uploadProblem, MAX_UPLOAD_BYTES, type RecordsProgress } from '../src/utils/phoneRecords';
 
 const stage = (status: RecordsProgress['stages']['lists']['status'], extra = {}) => ({ status, at: null, error: null, ...extra });
 const base: RecordsProgress = {
@@ -13,15 +13,27 @@ const base: RecordsProgress = {
 };
 
 describe('screenFor', () => {
-  it('S4, then S5 after Continue, while nothing is uploaded', () => {
-    expect(screenFor(base, false)).toBe('records');
-    expect(screenFor(base, true)).toBe('upload');
+  it('one screen asks for the file while nothing is uploaded (S4, §6.12)', () => {
+    expect(screenFor(base)).toBe('upload');
   });
   it('S6 once a file is uploaded, S7 once the draft is ready, then the encounter', () => {
-    const up = { ...base, files: [{ fileName: 'a.pdf', fileSize: 1 }] };
-    expect(screenFor(up, false)).toBe('setting-up');
-    expect(screenFor({ ...up, draft: '**Current Medications**\n- metformin' }, false)).toBe('summary');
-    expect(screenFor({ ...up, verified: true }, false)).toBe('verified');
+    const up = { ...base, files: [{ fileName: 'a.pdf', bucketKey: 'k', fileSize: 1 }] };
+    expect(screenFor(up)).toBe('setting-up');
+    expect(screenFor({ ...up, draft: '**Current Medications**\n- metformin' })).toBe('summary');
+    expect(screenFor({ ...up, verified: true })).toBe('verified');
+  });
+});
+
+describe('needsSetupScreens (a computer, §6.12)', () => {
+  const file = [{ fileName: 'a.pdf', bucketKey: 'k', fileSize: 1 }];
+  it('until the summary is verified, for a MAIA with no records or with records from this setup', () => {
+    expect(needsSetupScreens({ verified: false, files: [] })).toBe(true);
+    expect(needsSetupScreens({ verified: false, files: file, fromSetup: true })).toBe(true);
+    expect(needsSetupScreens({ verified: true, files: file, fromSetup: true })).toBe(false);
+  });
+  it('not for records that came from a folder: that MAIA finishes in the full MAIA', () => {
+    expect(needsSetupScreens({ verified: false, files: file, fromSetup: false })).toBe(false);
+    expect(needsSetupScreens({ verified: false, files: file })).toBe(false);
   });
 });
 

@@ -1,9 +1,9 @@
 /**
- * Edition routes (Documentation/group_requests.md §4.1).
+ * Feature routes (Documentation/group_requests.md §4.1).
  *
- * GET /api/edition — which edition this server runs and which features are
- * on. Public: the welcome page reads it before sign-in. With a session it
- * also reflects the user's own unlocks.
+ * GET /api/edition — this host's role and which features are on. Public:
+ * the welcome page reads it before sign-in. With a session it also
+ * reflects the user's own unlocks.
  *
  * POST /api/user-features — the user turns an unlockable feature on or
  * off. Only the user's own click writes this (I-27): the private AI can
@@ -12,7 +12,7 @@
  * change (records-index: the private AI stops, or resumes, searching an
  * index that already exists); it never blocks or undoes the user's choice.
  */
-import { describeEdition, featureMode } from '../edition.js';
+import { describeFeatures, featureMode } from '../edition.js';
 import { requestedUserId } from '../utils/api-guard.js';
 import { testEmailAddress } from '../emailVerification.js';
 
@@ -32,7 +32,7 @@ export default function setupEditionRoutes(app, cloudant, auditLog = null, { onF
     // Test apps only (MAIA_EMAIL_VERIFY_BYPASS): the address new accounts
     // sign up with, filled in and verified without asking.
     const testEmail = testEmailAddress();
-    res.json({ success: true, ...describeEdition(userDoc), ...(testEmail ? { testEmail } : {}) });
+    res.json({ success: true, ...describeFeatures(userDoc), ...(testEmail ? { testEmail } : {}) });
   });
 
   app.post('/api/user-features', async (req, res) => {
@@ -76,7 +76,7 @@ export default function setupEditionRoutes(app, cloudant, auditLog = null, { onF
             console.warn(`[edition] follow-up for ${feature} failed:`, e?.message || e);
           }
         }
-        return res.json({ success: true, ...describeEdition(doc) });
+        return res.json({ success: true, ...describeFeatures(doc) });
       }
       return res.status(409).json({ success: false, error: 'CONFLICT' });
     } catch (e) {

@@ -1,12 +1,9 @@
 /**
  * What the patient's private AI is told about them, server-assembled.
  *
- *   buildPolicyAdvisorContext   the full edition's Policy Advisor (Phase 1):
- *                               only when the patient opens it from Sharing
- *                               Policies.
- *   buildEditionAdvisorContext  the Personal AS edition (group_requests.md §9,
- *                               P10): every conversation with the patient's
- *                               own private AI. Their Patient Summary, their
+ *   buildEditionAdvisorContext  (group_requests.md §9, P10): every
+ *                               conversation with the patient's own private
+ *                               AI. Their Patient Summary, their
  *                               rules and whether sharing is on, their recent
  *                               requests, and the features they can turn on;
  *                               and, to help with MAIA itself, the state of
@@ -24,7 +21,7 @@
  * requester's self-reported name is quoted as data.
  */
 import { policySentence, POLICY_SCOPES, POLICY_PURPOSES, READ_SCOPES } from './routes/policies.js';
-import { FEATURES, featureMode, isFeatureEnabled, getEdition, combinedSummaryReview } from './edition.js';
+import { FEATURES, featureMode, isFeatureEnabled } from './edition.js';
 import { KIND_WORDS } from './gnap/documents.js';
 import { helpKnowledge, search } from './ask-maia.js';
 import path from 'path';
@@ -94,89 +91,15 @@ const DECISION_RULES = [
   '(spam deposit 5, evaluation payment 2, sharing payment 25; 100 credits = $2).'
 ];
 
-/**
- * Policy Advisor context (Phase 1): a server-assembled system block that
- * turns the patient's own private AI into an advisor on their sharing
- * policies. Anything the AI proposes travels as a fenced `policy-card`
- * JSON block that the client renders as a confirmable card and saves
- * through normalizeCard — malformed output simply won't validate.
- * Assembled server-side only (never trust client-supplied policy text),
- * and never for deep-link visitors.
- */
-export async function buildPolicyAdvisorContext(cloudant, userDoc) {
-  const cards = Array.isArray(userDoc.sharingPolicies) ? userDoc.sharingPolicies : [];
-  const cardLines = cards.length
-    ? cards.map((c, i) => {
-        const state = c.enabled === false ? ' [DISABLED]' : '';
-        const prov = typeof c.provenance === 'string' && c.provenance.startsWith('group:')
-          ? ' [suggested by their group]' : '';
-        return `${i + 1}. ${policySentence(c)}${state}${prov}\n   JSON: ${JSON.stringify({ outcome: c.outcome, denyMode: c.denyMode, elements: c.elements })}`;
-      }).join('\n')
-    : '(none — every request currently comes to the patient as a question)';
+// ── The advisor context (§9) ────────────────────────────────────────────
 
-  // Recent request log — the personalization that makes advice concrete.
-  let logLines = '(no requests yet)';
-  try {
-    const all = await cloudant.getAllDocuments('maia_as_requests');
-    const mine = (all || [])
-      .filter((r) => r && r.type === 'as_request' && r.userId === userDoc.userId)
-      .sort((a, b) => String(b.receivedAt).localeCompare(String(a.receivedAt)))
-      .slice(0, 15);
-    if (mine.length) {
-      logLines = mine.map((r) => {
-        const who = r.fromOutsider
-          ? `${r.requester?.name || 'an outside requester'}${r.requester?.organization ? ` (${r.requester.organization})` : ''} [outside the group]`
-          : (r.fromAlias || 'a group member');
-        const outcome = r.status === 'accepted' ? (r.autonomous ? 'auto-accepted' : 'accepted by the patient')
-          : r.status === 'declined' ? (r.autonomous ? 'auto-declined' : 'declined by the patient')
-          : r.status === 'blocked' ? 'blocked' : 'still awaiting the patient';
-        return `- ${r.receivedAt}: ${who} asked for ${requestedWords(r)} (${r.purpose || 'any'}) → ${outcome}`;
-      }).join('\n');
-    }
-  } catch { /* log stays generic */ }
-
-  const groups = (userDoc.groupMemberships || []).map((m) => m.groupName).filter(Boolean);
-  const profile = [
-    `- Groups: ${groups.length ? groups.join(', ') : 'none'}`,
-    `- Patient Summary: ${userDoc.patientSummaryVerifiedAt ? `VERIFIED (${userDoc.patientSummaryVerifiedAt})` : (userDoc.patientSummary ? 'exists but NOT verified' : 'none yet')}`,
-    `- Privacy-filtered summary: ${userDoc.privacyFilteredSummary ? `exists (${userDoc.privacyFilteredSummary.mappingCount || 0} pseudonym(s))` : 'none yet'} — the ONLY summary artifact that ever leaves automatically`,
-    `- Current Medications: ${userDoc.currentMedicationsVerifiedAt ? 'VERIFIED' : (userDoc.currentMedications ? 'exists but NOT verified' : 'none')}`
-  ].join('\n');
-
-  return [
-    '=== POLICY ADVISOR CONTEXT (server-assembled, authoritative) ===',
-    'In this conversation you are ALSO the patient\'s sharing-policy advisor. Explain their',
-    'policies as they relate to THEIR record and history below; identify gaps, redundancies,',
-    'and risks; and propose changes when asked. You NEVER change policies yourself — you draft',
-    'cards for the patient to confirm.',
-    '',
-    ...DECISION_RULES,
-    '',
-    'THE PATIENT\'S POLICY CARDS:',
-    cardLines,
-    '',
-    'RECENT REQUESTS (newest first):',
-    logLines,
-    '',
-    'RECORD PROFILE:',
-    profile,
-    '',
-    ...policyCardFormat(),
-    '=== END POLICY ADVISOR CONTEXT ==='
-  ].join('\n');
-}
-
-// ── The Personal AS edition (§9) ────────────────────────────────────────
-
-/** Should this chat turn carry an advisor context, and which one?
- *  → 'edition' | 'policy' | null. Never for a clinician's deep link or a
- *  shared chat: the context holds the owner's summary, rules and requests.
- *  In the edition only the patient's own private AI gets it — never a
- *  public AI's provider. */
-export function advisorContextKind({ edition = getEdition(), provider, policyAdvisor = false, isDeepLink = false, shareId = null, userId = null }) {
+/** Should this chat turn carry the advisor context? → 'edition' | null.
+ *  Only the patient's own private AI gets it, never a public AI's
+ *  provider, and never a clinician's deep link or a shared chat: the
+ *  context holds the owner's summary, rules and requests. */
+export function advisorContextKind({ provider, isDeepLink = false, shareId = null, userId = null }) {
   if (!userId || isDeepLink || shareId) return null;
-  if (edition === 'personal-as') return provider === 'digitalocean' ? 'edition' : null;
-  return policyAdvisor === true ? 'policy' : null;
+  return provider === 'digitalocean' ? 'edition' : null;
 }
 
 const quoted = (s, max = 80) => JSON.stringify(String(s || '').replace(/\s+/g, ' ').trim().slice(0, max));
@@ -249,8 +172,6 @@ export function maiaStateLines(userDoc) {
   if (String(d.patientSummary || '').trim()) {
     summary.push(`saved${d.patientSummaryVerifiedAt ? `, verified ${day(d.patientSummaryVerifiedAt)}` : ', NOT verified yet'}`);
     summary.push(`privacy-filtered copy ${d.privacyFilteredSummary ? 'made' : 'not made yet'}`);
-    // In the Personal AS edition the medications are verified with the summary.
-    if (!combinedSummaryReview()) summary.push(`medications ${d.currentMedicationsVerifiedAt ? `verified ${day(d.currentMedicationsVerifiedAt)}` : 'not verified'}`);
   } else {
     summary.push('none yet');
   }
@@ -323,7 +244,7 @@ export function helpSectionLines(question, { rootDir = REPO_ROOT, max = 3, chars
 }
 
 /**
- * Where things are in MAIA (the Personal AS edition), so the private AI
+ * Where things are in MAIA, so the private AI
  * points to real places. Keep in step with the Workbook's tabs
  * (MyStuffDialog.vue railTabs) and the buttons named here.
  */
