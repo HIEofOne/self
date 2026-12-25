@@ -83,11 +83,25 @@ describe('what a verified email opens', () => {
     expect((await agent.get('/whoami')).body.userId).toBeNull();
   });
 
-  it('with two MAIAs for one email, the one used last', async () => {
+  it('with two MAIAs for one email, the one used last, and the other named beside it', async () => {
     const newer = { ...ANN, _id: 'ann02', userId: 'ann02', credentialID: 'cred-ann2', email: 'ann@example.com', updatedAt: '2026-12-10T00:00:00.000Z' };
     const { server } = await makeApp([ANN, newer]);
     const r = await request(server).post('/api/phone-setup/email').send({ token: verified('ann@example.com') });
-    expect(r.body.userId).toBe('ann02');
+    expect(r.body).toEqual({ success: true, next: 'sign-in', userId: 'ann02', others: ['ann01'] });
+  });
+
+  it('"Make a new MAIA" passes over the MAIAs with a passkey: a new one, or the one still waiting for its passkey', async () => {
+    const { server } = await makeApp([ANN]);
+    const fresh = await request(server).post('/api/phone-setup/email').send({ token: verified('ann@example.com'), fresh: true });
+    expect(fresh.body).toEqual({ success: true, next: 'new' });
+    const waiting = { _id: 'ann03', userId: 'ann03', displayName: 'ann03', email: 'ann@example.com', emailVerified: true, temporaryAccount: true };
+    const { server: s2 } = await makeApp([ANN, waiting]);
+    const agent = request.agent(s2);
+    const again = await agent.post('/api/phone-setup/email').send({ token: verified('ann@example.com'), fresh: true });
+    expect(again.body).toMatchObject({ success: true, next: 'passkey', user: { userId: 'ann03' } });
+    expect((await agent.get('/whoami')).body.userId).toBe('ann03');
+    // Without it, the email still signs in to its MAIA.
+    expect((await request(s2).post('/api/phone-setup/email').send({ token: verified('ann@example.com') })).body.next).toBe('sign-in');
   });
 
   it('an email whose MAIA has no passkey yet goes on to make it, in a session for that MAIA', async () => {

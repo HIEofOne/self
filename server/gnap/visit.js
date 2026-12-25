@@ -74,7 +74,8 @@ export async function openVisit(cloudant, { userId, thread, subject = null, invi
   const visit = await saveVisit(cloudant, userId, {
     thread, subject, invitation: invitation || (same ? before.invitation : null), physicianName: String(physicianName || '').slice(0, 120),
     how: same ? before.how : how, anything: same ? !!before.anything : !!anything,
-    openedAt: same ? before.openedAt : iso(now), ...(same && before.returnedAt ? { returnedAt: before.returnedAt } : {}), activeAt: iso(now), listen
+    openedAt: same ? before.openedAt : iso(now), ...(same && before.returnedAt ? { returnedAt: before.returnedAt } : {}), activeAt: iso(now), listen,
+    ...(same && before.listenDeclinedAt ? { listenDeclinedAt: before.listenDeclinedAt } : {})
   });
   // The guest whose visit this replaces hears of it too: the write itself tells only this one's phones.
   if (before && before.subject !== subject) publishChange(userId, { id: 'visit', subject: before.subject });
@@ -104,6 +105,7 @@ export async function reopenVisit(cloudant, userId, subject, now = Date.now()) {
     if (!back) return false;
     delete d.endedAt;
     delete d.endedBy;
+    delete d.listenDeclinedAt;
     Object.assign(d, { activeAt: iso(now), returnedAt: iso(now), listen: null });
     return true;
   });
@@ -155,6 +157,22 @@ export async function noteListening(cloudant, userId, thread, change, now = Date
 }
 
 /**
+ * The patient's "Not now" to Activate listening: their phones stop asking for
+ * the rest of this visit (until a guest who signed out comes back). They ask
+ * until one of them is tapped, Activate or Not now (Phone_First_Setup.md §6.10).
+ */
+export async function declineListening(cloudant, userId, thread, now = Date.now()) {
+  let done = false;
+  await updateDoc(cloudant, visitIdFor(userId), (d) => {
+    done = !!currentVisit(d, now) && d.thread === thread;
+    if (!done || d.listenDeclinedAt) return false;
+    d.listenDeclinedAt = iso(now);
+    return true;
+  });
+  return done;
+}
+
+/**
  * Is the visit being listened to: 'on', 'paused' (interrupted, and its
  * phone should go on by itself), or 'off'. `enc` is its conversation.
  */
@@ -175,7 +193,7 @@ export const visitView = (visit, enc, { side, here = false, now = Date.now() }) 
   thread: visit.thread, physicianName: visit.physicianName || '', openedAt: visit.openedAt, ...(visit.returnedAt ? { returnedAt: visit.returnedAt } : {}),
   listening: listeningState(visit, enc, now),
   ...(side === 'patient' ? {
-    how: visit.how, anything: !!visit.anything, here, listened: !!visit.listen,
+    how: visit.how, anything: !!visit.anything, here, listened: !!visit.listen, ...(visit.listenDeclinedAt ? { declined: true } : {}),
     ...(visit.invitation ? { invitation: visit.invitation } : {}), ...(visit.listen?.device ? { device: visit.listen.device } : {})
   } : {})
 } : null);

@@ -706,7 +706,7 @@
 
               <!-- Send: to the other person, or to MAIA -->
               <!-- A guest just arrived: listen to the visit? The microphone opens from this tap (v0.22) -->
-              <div v-if="side === 'patient' && listenOffer" class="mp__sheet-back" @click.self="declineListening">
+              <div v-if="side === 'patient' && listenOffer" class="mp__sheet-back">
                 <div class="mp__card" role="alertdialog" aria-label="Activate listening">
                   <div class="mp__card-head"><span>Activate listening</span></div>
                   <div v-if="visit?.how === 'just-me'" class="mp__n mp__n--plain">Your phone listens to the conversation, in the room or on speaker, and writes out what is said. The first time each voice speaks, tap who it is: you, or someone else with their name.</div>
@@ -3209,19 +3209,24 @@ const turnOnListening = async () => {
   await listen(target, opened);
 };
 /**
- * A guest just arrived, or came back (in person, or let in): the patient's
- * phones ask once whether to listen to the visit (v0.22). From the visit,
- * so a phone that was asleep or reloaded asks too; only while it is new.
+ * A visit began (a guest in the room, or Just me), or a guest came back: the
+ * patient's phones ask whether to listen to it (v0.22), and go on asking until
+ * one of them gets an answer, Activate listening or Not now (Phone_First_Setup.md
+ * §6.10). From the visit, so a phone that was asleep or reloaded asks too; a tap
+ * beside the box isn't an answer. Not now is kept on the visit, for every phone.
  */
-const OFFER_MS = 15 * 60 * 1000;
 const declined = reactive(new Set<string>());
 const offerKey = () => `${visit.value?.thread}:${visit.value?.returnedAt || visit.value?.openedAt}`;
 const listenOffer = computed(() => {
   const v = visit.value;
-  if (!v || live.value || !speech.configured || v.listening !== 'off' || v.listened || hear.session || hear.starting || hear.paused || declined.has(offerKey())) return '';
-  return now.value - ms(v.returnedAt || v.openedAt) < OFFER_MS ? v.physicianName || 'Your physician' : '';
+  if (!v || live.value || !speech.configured || v.listening !== 'off' || v.listened || v.declined || hear.session || hear.starting || hear.paused || declined.has(offerKey())) return '';
+  return v.physicianName || 'Your physician';
 });
-const declineListening = () => { declined.add(offerKey()); };
+const declineListening = () => {
+  const thread = visit.value?.thread;
+  declined.add(offerKey());
+  if (thread) void post(stepUrl(thread, 'not-now'), {}).catch(() => null);
+};
 const activateListening = () => { const key = offerKey(); void turnOnListening().finally(() => { if (hear.error) declined.add(key); }); };
 /** Who said it, from either phone: one of a voice's statements names the whole voice (the server's nameStatement). */
 const nameSpeaker = async (c: Conv, s: Statement, speaker: Speaker, name = '') => {

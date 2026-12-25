@@ -140,14 +140,18 @@ export function welcomeAccounts(o: {
 export type EmailNext =
   | { next: 'new' }
   | { next: 'passkey'; userId: string; displayName: string }
-  | { next: 'sign-in'; userId: string };
+  | { next: 'sign-in'; userId: string; others: string[] };
 
 /** Read the server's answer; anything unexpected is null. */
 export function readEmailNext(d: unknown): EmailNext | null {
-  const r = d as { success?: boolean; next?: string; userId?: string; user?: { userId?: string; displayName?: string } } | null;
+  const r = d as { success?: boolean; next?: string; userId?: string; others?: unknown; user?: { userId?: string; displayName?: string } } | null;
   if (!r?.success) return null;
   if (r.next === 'new') return { next: 'new' };
-  if (r.next === 'sign-in' && r.userId && ID_RE.test(r.userId)) return { next: 'sign-in', userId: r.userId };
+  if (r.next === 'sign-in' && r.userId && ID_RE.test(r.userId)) {
+    // The email's other MAIAs, the one used last first: offered beside it.
+    const others = (Array.isArray(r.others) ? r.others : []).filter((id): id is string => typeof id === 'string' && ID_RE.test(id) && id !== r.userId).slice(0, 4);
+    return { next: 'sign-in', userId: r.userId, others };
+  }
   if (r.next === 'passkey' && r.user?.userId && ID_RE.test(r.user.userId)) {
     return { next: 'passkey', userId: r.user.userId, displayName: r.user.displayName || r.user.userId };
   }

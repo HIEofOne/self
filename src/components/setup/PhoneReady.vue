@@ -50,5 +50,7 @@ const doItNow = () => {
   display: flex; align-items: center; justify-content: center; padding: 20px;
 }
 .prd-card { width: 100%; max-width: 400px; background: #fff; border-radius: 16px; padding: 22px 20px 18px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2); }
-.prd-title { font-size: 20px; font-weight: 600; margin: 0 0 10px; color: #111; }
+/* Quasar gives an h2 a 60px line and its own letter spacing: this is a card's title. */
+.prd-title { font-size: 20px; line-height: 1.3; letter-spacing: normal; font-weight: 600; margin: 0 0 10px; color: #111; }
+.prd-card .pw-button { margin-top: 18px; }
 </style>

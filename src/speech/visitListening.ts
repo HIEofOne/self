@@ -17,7 +17,7 @@ import { spellMaia } from './question';
 /** The visit as the patient's phones are told of it (server/gnap/visit.js visitView). */
 export interface Visit {
   thread: string; physicianName: string; openedAt: string; returnedAt?: string; listening: 'on' | 'paused' | 'off';
-  how?: string; anything?: boolean; here?: boolean; listened?: boolean; invitation?: string; device?: string;
+  how?: string; anything?: boolean; here?: boolean; listened?: boolean; declined?: boolean; invitation?: string; device?: string;
 }
 /** What is listened to; `thread` follows the visit. */
 export interface ListenTarget { userId: string; thread: string; who: string; row?: string; invitation?: string }

@@ -26,7 +26,7 @@ import {
   newEncounter, loadEncounter, changeEncounter, listEncounters, deleteEncounter, encounterView,
   startListening, beat, stopListening, addStatements, nameVoice, nameStatement, needsDraft, setSuggestion, claimStatement, stopByCommand
 } from '../gnap/encounters.js';
-import { loadVisit, openVisit, endVisit, movePage, noteListening, listeningState, visitView, endedByPatient, visitIdFor } from '../gnap/visit.js';
+import { loadVisit, openVisit, endVisit, movePage, noteListening, listeningState, visitView, endedByPatient, visitIdFor, declineListening } from '../gnap/visit.js';
 import { isGuestHere } from '../gnap/events.js';
 import { SPEECH_PROVIDER } from '../speech.js';
 
@@ -34,9 +34,9 @@ const USERS_DB = 'maia_users';
 const AS_REQUESTS_DB = 'maia_as_requests';
 export const FEATURE = 'encounter-listening';
 const iso = (ms) => new Date(ms).toISOString();
-const OPS = new Set(['listen', 'beat', 'said', 'voice', 'stop', 'claim', 'page', 'end', 'just-me']);
-/** What works without the listening feature: ending things, and the visit itself. */
-const ALWAYS = new Set(['stop', 'claim', 'page', 'end', 'just-me']);
+const OPS = new Set(['listen', 'beat', 'said', 'voice', 'stop', 'claim', 'page', 'end', 'just-me', 'not-now']);
+/** What works without the listening feature: ending things, the visit itself, and saying no to listening. */
+const ALWAYS = new Set(['stop', 'claim', 'page', 'end', 'just-me', 'not-now']);
 /** A browser's own name for itself, so the one that was listening goes on (src/speech/visitListening.ts). */
 const deviceOf = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : null);
 
@@ -90,6 +90,12 @@ export default function setupEncounterRoutes(app, { cloudant, speech, drafter = 
     if (op === 'end') {
       if (side !== 'patient') return fail(res, 404, 'NOT_FOUND');
       return res.json({ success: await endVisit(cloudant, userId, { thread, by: 'patient' }, now) });
+    }
+    // "Not now" to Activate listening: the patient's phones stop asking for this visit.
+    if (op === 'not-now') {
+      if (side !== 'patient') return fail(res, 404, 'NOT_FOUND');
+      if (!(await declineListening(cloudant, userId, thread, now))) return fail(res, 409, 'NO_VISIT');
+      return res.json({ success: true });
     }
     // Just me (Phone_First_Setup.md §6.10): a visit with no guest, on a fresh page, for a conversation with someone who isn't on MAIA.
     // It takes the place of the visit going on, as the next guest's would. (Listening there is still the patient's choice.)
