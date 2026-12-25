@@ -61,13 +61,26 @@
           :disabled="checking"
           @input="onCodeInput(($event.target as HTMLInputElement).value)"
         />
-        <p v-if="ready?.kind === 'sign-in'" class="pw-text">
-          This email already has a MAIA, <strong>{{ ready.userId }}</strong>. Sign in with its passkey.
+        <template v-if="ready?.kind === 'sign-in'">
+          <p class="pw-text">
+            This email already has a MAIA, <strong>{{ ready.userId }}</strong>. Sign in with its passkey, or make a new MAIA.
+          </p>
+          <p v-if="otherMaias.length" class="pw-text pw-also">
+            It also has
+            <template v-for="(id, i) in otherMaias" :key="id">{{ i ? ', ' : '' }}<button class="pw-inline" type="button" :disabled="busy || checking" @click="switchTo(id)">{{ id }}</button></template>.
+          </p>
+        </template>
+        <p v-else-if="ready" class="pw-text">
+          Your email is verified. Now make the passkey that opens your {{ beside ? 'new ' : '' }}MAIA.{{ beside ? ' ' + beside + ' keeps this email too.' : '' }}
         </p>
-        <p v-else-if="ready" class="pw-text">Your email is verified. Now make the passkey that opens your MAIA.</p>
-        <button class="pw-button" type="button" :disabled="!ready || busy" @click="finish">
+        <button class="pw-button" type="button" :disabled="!ready || busy || checking" @click="finish">
           {{ busy ? 'One moment…' : (ready?.kind === 'sign-in' ? 'Sign in' : 'Set passkey') }}
         </button>
+        <div v-if="ready?.kind === 'sign-in'" class="pw-links">
+          <button class="pw-link" type="button" :disabled="busy || checking" @click="makeNew">Make a new MAIA</button>
+          <span aria-hidden="true">·</span>
+          <button class="pw-link" type="button" :disabled="busy" @click="changeEmail">Change email</button>
+        </div>
         <div v-if="!ready && !resuming" class="pw-links">
           <button class="pw-link" type="button" :disabled="busy || checking" @click="sendCode(true)">Send it again</button>
           <span aria-hidden="true">·</span>
@@ -117,6 +130,10 @@ type Ready =
   | { kind: 'register'; userId: string; options: PublicKeyCredentialCreationOptionsJSON }
   | { kind: 'sign-in'; userId: string; options: PublicKeyCredentialRequestOptionsJSON; at: number };
 const ready = ref<Ready | null>(null);
+/** The email's other MAIAs with a passkey, beside the one Welcome back names. */
+const otherMaias = ref<string[]>([]);
+/** "Make a new MAIA" was tapped beside this MAIA, which keeps the email too. */
+const beside = ref('');
 
 const OPTIONS_TTL_MS = 4 * 60 * 1000;
 /** Options for any passkey older than this are fetched again before anyone taps (refreshIfOld). */
@@ -165,6 +182,8 @@ const changeEmail = () => {
   devCode.value = '';
   code.value = '';
   ready.value = null;
+  otherMaias.value = [];
+  beside.value = '';
   error.value = '';
   note.value = '';
 };
@@ -197,13 +216,15 @@ const checkCode = async () => {
 
 // The code is right: what this email opens, and the passkey prompt's options,
 // fetched now so the button calls the passkey inside the tap (Safari).
-const afterCode = async () => {
+// `fresh`: the person tapped Make a new MAIA beside the one this email has.
+const afterCode = async (fresh = false) => {
   checking.value = true;
   try {
-    const { d } = await post('/api/phone-setup/email', { token: token.value });
+    const { d } = await post('/api/phone-setup/email', { token: token.value, ...(fresh ? { fresh: true } : {}) });
     const next = readEmailNext(d);
-    if (!next) { error.value = 'Something went wrong. Tap Send it again.'; return; }
+    if (!next) { error.value = fresh ? 'Something went wrong. Try again.' : 'Something went wrong. Tap Send it again.'; return; }
     if (next.next === 'sign-in') {
+      otherMaias.value = next.others;
       await prepareSignIn(next.userId);
       return;
     }
@@ -225,6 +246,31 @@ const afterCode = async () => {
     if (!r.ok || !o?.challenge) { error.value = o.error || 'The passkey couldn’t be started. Try again.'; return; }
     o.hints = ['client-device'];
     ready.value = { kind: 'register', userId, options: o };
+  } catch {
+    error.value = 'MAIA couldn’t be reached. Check your connection and try again.';
+  } finally {
+    checking.value = false;
+  }
+};
+
+// Welcome back's other choices: a new MAIA with this email (the one named
+// keeps it too), or another of its MAIAs, whose passkey Sign in then asks for.
+const makeNew = async () => {
+  const p = ready.value;
+  if (p?.kind !== 'sign-in') return;
+  error.value = '';
+  note.value = '';
+  beside.value = p.userId;
+  await afterCode(true);
+  if (ready.value?.kind !== 'register') beside.value = '';
+};
+const switchTo = async (userId: string) => {
+  const p = ready.value;
+  if (p?.kind !== 'sign-in' || busy.value) return;
+  error.value = '';
+  checking.value = true;
+  try {
+    if (await prepareSignIn(userId)) otherMaias.value = [p.userId, ...otherMaias.value.filter((id) => id !== userId)];
   } catch {
     error.value = 'MAIA couldn’t be reached. Check your connection and try again.';
   } finally {
@@ -397,6 +443,9 @@ const signIn = async () => {
 <style src="./phone-screens.css"></style>
 
 <style scoped>
+.pw-also { font-size: 15px; color: #555; }
+.pw-inline { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: #111; text-decoration: underline; cursor: pointer; }
+.pw-inline:disabled { color: #888; cursor: default; }
 .pw-menu { margin-left: -10px; width: 44px; height: 44px; border: 0; background: none; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .pw-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.25); z-index: 10; }
 .pw-sheet {

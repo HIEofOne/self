@@ -1,8 +1,8 @@
 # Phone-first setup — design and plan
 
-Status: **v0.26 (2026-12-24). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7), with three questions to ask (§6.11) and one setup on phones and computers alike, the welcome page's accounts at its top (§6.12); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
-Scope: the Personal AS edition (test.agropper.xyz). The full edition and
-group-only hosts (trustee.ai) keep their current welcome pages.
+Status: **v0.27 (2026-12-24). Phases A, B, B2 (*Me and my MAIA*, §6.9), C (the QR code and *Let them in*, §6.6) and C2 (visitors in person and remote, §6.10) built (§7), with three questions to ask (§6.11) and one setup on phones and computers alike, the welcome page's accounts at its top (§6.12); decisions D1–D14 made (§8); the doctor's record as a PDF saved from their phone built (§6.7), the rest of D (the sealed record) and E (MAIA's own Wallet card) set aside; F–G proposed.**
+Scope: every MAIA host with patients (test.agropper.xyz; one MAIA since
+v2.1.22). Group-only hosts (trustee.ai) keep their own welcome page.
 Related: `Blinded_Notary_Spec.md` (requests, policies, the encounter; when
 the pieces here are built, its sections on invitations and the encounter
 point here), `Setup_Sequence.md` (today's records pipeline),
@@ -109,7 +109,8 @@ Notes:
   names the passkey, so Google Password Manager passkeys appear too (issue 71).
   On a new device, *Use my email instead* sends a code, then names the passkey.
   An email that already has a MAIA goes on to S2 like any other; once the
-  code is right, S2 says so and signs in with that MAIA's passkey (§6.1).
+  code is right, S2 says so and signs in with that MAIA's passkey, or makes
+  a new MAIA with the same email (v0.27, §6.1).
 - **S2**: typing the sixth digit checks the code and fetches the passkey
   options at once, so **Set passkey** calls the passkey API inside the tap.
 - **S4**: *Open Health* uses the Health app's URL scheme, which Apple doesn't
@@ -184,10 +185,16 @@ attachment) · **Sign out**.
 S1 posts the email; the server sends the same code whether or not the
 address already has a MAIA on this host, so S1 doesn't reveal which
 addresses have accounts. Once the code is right, `POST /api/phone-setup/email`
-says what the address opens (one MAIA per verified email, decision D4):
+says what the address opens (decision D4):
 - a MAIA with a passkey: S2 becomes **Welcome back**, names its MAIA ID (told
   only to whoever just proved the address) and signs in with that passkey;
-  this is *Use my email instead* on a new device;
+  this is *Use my email instead* on a new device. (v0.27) It is the MAIA the
+  address used last; up to four others with a passkey are named beside it
+  ("It also has …"), and a tap on one names it for Sign in instead. Under
+  Sign in, **Make a new MAIA** makes another with the same email (told that
+  the one named keeps it too), or goes on to the passkey of one still waiting
+  for it, and **Change email** goes back to S1. Without them, someone who
+  typed an address an old test MAIA already had could only sign in to it;
 - a MAIA still waiting for its passkey: this browser is signed in to it and
   goes on to make the passkey;
 - otherwise a new MAIA, with a generated MAIA ID, by `/api/temporary/start`
@@ -634,7 +641,13 @@ they're in *Your guests*. Their first question or message replaces that
 page with their conversation. (v0.15) When the guest came in person (the
 in-person QR, or *Let them in*), a box over it asks **Activate listening**;
 the patient's tap opens the microphone there, and turns listening on first
-if it isn't yet, naming where the audio goes (spec §4.4). The guest's phone
+if it isn't yet, naming where the audio goes (spec §4.4). (v0.27) The box,
+here and for *Just me*, stays until the patient taps **Activate listening**
+or **Not now**, on whichever of their phones: people don't know to tap the
+microphone. A tap beside it isn't an answer, a phone that was asleep or
+reloaded asks again however long ago the visit began, and *Not now* is kept
+on the visit (`listenDeclinedAt`, op `not-now`), so no phone asks again in
+it until a guest who signed out comes back. The guest's phone
 follows that conversation from the start, before either has written: the
 invitation names them. A link may be used from anywhere, so it isn't
 offered then. The doctor's first screen isn't empty
@@ -1067,7 +1080,9 @@ Decided 2026-12-14:
   number and can't be undone), or a Pass Type ID under the organization's own
   membership issues new cards and patients add the card again. The card's name
   and colors are still to choose.
-- **D4 One MAIA per email** on a host.
+- **D4 An email opens the MAIA it used last** on a host. (v0.27) It was one
+  MAIA per email; now Welcome back names the address's other MAIAs and offers
+  a new one (§6.1).
 - **D5 The current welcome page stays the landing page,** on computers and
   phones, with a prominent **Get Started** that opens S1. Built in phase A.
 - **D6 The patient's later deletions leave the doctor's record as it was.**
@@ -1178,6 +1193,10 @@ Decided 2026-12-15 (after trying 2.1.9):
     many guests on a real iPhone.
 
 ## Change log
+- v0.27 (2026-12-24): Welcome back names an email's other MAIAs and offers
+  **Make a new MAIA** and **Change email** (§6.1, D4 revised); Activate
+  listening asked until the patient answers, Not now kept on the visit
+  (§6.10); the folder card's title spaced as a title.
 - v0.26 (2026-12-24): one setup on phones and computers, in any browser:
   email, code and passkey, the *Welcome to MAIA* email, one file with a
   35-second Apple Health video, the summary, then a MAIA Patient Folder

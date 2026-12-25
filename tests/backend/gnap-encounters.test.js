@@ -658,6 +658,33 @@ describe('listening at the endpoints', () => {
         expect(await visit()).toMatchObject({ thread, listened: false, returnedAt: new Date(clock).toISOString() });
       });
 
+      it('is asked about until the patient answers: Not now is kept for every phone, and asked again when the guest comes back', async () => {
+        const { phone, instanceId } = await joins('ruiz', 'Dr. Ana Ruiz');
+        const { thread } = await visit();
+        expect(await visit()).not.toHaveProperty('declined');
+        // Only the patient says it, about the visit going on; listening needn't be on.
+        expect((await theirs('ruiz', thread, 'not-now')).status).toBe(404);
+        expect((await step('elsewhere-0003', 'not-now')).body.error).toBe('NO_VISIT');
+        expect((await step(thread, 'not-now')).body).toEqual({ success: true });
+        expect(await visit()).toMatchObject({ thread, declined: true, listening: 'off' });
+        expect(await theirVisit('ruiz')).not.toHaveProperty('declined');
+        // A new page in the same visit keeps it.
+        expect((await step(thread, 'page', { to: 'same-visit-page-02' })).body.success).toBe(true);
+        expect(await visit()).toMatchObject({ thread: 'same-visit-page-02', declined: true });
+        // The guest signs out and comes back: asked again.
+        await signsOut('ruiz');
+        clock += 5 * MIN;
+        expect((await signed(phone, 'ruiz-2', 'POST', `/gnap/clinician/patients/${AS_ID}/claim`, { instanceId })).body.success).toBe(true);
+        expect(await theirVisit('ruiz-2')).toMatchObject({ thread: 'same-visit-page-02' });
+        const back = await visit();
+        expect(back).toMatchObject({ thread: 'same-visit-page-02', returnedAt: new Date(clock).toISOString() });
+        expect(back).not.toHaveProperty('declined');
+        // So is the next visit.
+        await step('same-visit-page-02', 'not-now');
+        await joins('kim', 'Dr. Kim Ito');
+        expect(await visit()).not.toHaveProperty('declined');
+      });
+
       it('gives way to the next guest\'s, and what the first one\'s phone hears is never in it', async () => {
         await turnOn();
         await joins('ruiz', 'Dr. Ana Ruiz');

@@ -1985,11 +1985,12 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
   });
 
   // Phone-first setup (Documentation/Phone_First_Setup.md §6.1, phase A):
-  // once the email code is right, what this address opens. One MAIA per
-  // verified email here: an address whose MAIA has a passkey signs in to it
-  // (its MAIA ID is told only to whoever just proved the address); one whose
-  // MAIA still has no passkey goes on to make it, in a session for it; any
-  // other starts a new MAIA (POST /api/temporary/start).
+  // once the email code is right, what this address opens. An address whose
+  // MAIA has a passkey signs in to it, the one used last, and names its other
+  // MAIAs (their IDs are told only to whoever just proved the address); one
+  // whose MAIA still has no passkey goes on to make it, in a session for it;
+  // any other starts a new MAIA (POST /api/temporary/start). `fresh` is the
+  // person's own "Make a new MAIA": the MAIAs with a passkey are passed over.
   const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const accountsForEmail = async (email) => {
     if (typeof cloudant.findDocuments !== 'function') return [];
@@ -2014,8 +2015,9 @@ export default function setupAuthRoutes(app, passkeyService, cloudant, doClient,
       }
       const accounts = await accountsForEmail(email);
       const withPasskey = accounts.filter((u) => u.credentialID).sort(newestFirst);
-      if (withPasskey.length) {
-        return res.json({ success: true, next: 'sign-in', userId: withPasskey[0].userId });
+      if (withPasskey.length && req.body?.fresh !== true) {
+        const others = withPasskey.slice(1, 5).map((u) => u.userId);
+        return res.json({ success: true, next: 'sign-in', userId: withPasskey[0].userId, ...(others.length ? { others } : {}) });
       }
       const waiting = accounts.filter((u) => u.temporaryAccount).sort(newestFirst);
       if (waiting.length) {

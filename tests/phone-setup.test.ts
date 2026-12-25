@@ -75,7 +75,10 @@ describe('the phone welcome helpers', () => {
 
   it('reads what a verified email opens', () => {
     expect(readEmailNext({ success: true, next: 'new' })).toEqual({ next: 'new' });
-    expect(readEmailNext({ success: true, next: 'sign-in', userId: 'ann01' })).toEqual({ next: 'sign-in', userId: 'ann01' });
+    expect(readEmailNext({ success: true, next: 'sign-in', userId: 'ann01' })).toEqual({ next: 'sign-in', userId: 'ann01', others: [] });
+    // Its other MAIAs: only well-formed IDs, not the one named, at most four.
+    expect(readEmailNext({ success: true, next: 'sign-in', userId: 'ann01', others: ['ann02', 'ann01', '../x', 7, 'bo03', 'cy04', 'dee05', 'eve06'] }))
+      .toEqual({ next: 'sign-in', userId: 'ann01', others: ['ann02', 'bo03', 'cy04', 'dee05'] });
     expect(readEmailNext({ success: true, next: 'passkey', user: { userId: 'cy03' } })).toEqual({ next: 'passkey', userId: 'cy03', displayName: 'cy03' });
     expect(readEmailNext({ success: false, next: 'new' })).toBeNull();
     expect(readEmailNext({ success: true, next: 'sign-in', userId: '../x' })).toBeNull();
